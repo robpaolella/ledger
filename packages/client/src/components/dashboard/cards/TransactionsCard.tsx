@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useCachedApi } from '../useCachedApi';
 import { VendorAvatar } from '../../primitives';
 import { getCategoryColorHex } from '../../../lib/categoryMeta';
@@ -60,10 +60,10 @@ export default function TransactionsCard({ dragHandleProps }: DashboardCardProps
           const vendor = t.merchant?.name ?? t.description;
           const transfer = (t.category?.type ?? t.splits?.[0]?.type) === 'transfer';
           return (
-            <div
+            <Link
               key={t.id}
-              onClick={() => navigate(`/transactions?review=${t.id}`)}
-              className="flex items-center gap-3.5 px-4 md:px-6 h-14 md:h-[46px] border-t border-line cursor-pointer hover:bg-surface-2/40"
+              to={`/transactions?review=${t.id}`}
+              className="flex items-center gap-3.5 px-4 md:px-6 h-14 md:h-[46px] border-t border-line cursor-pointer hover:bg-surface-2/40 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             >
               <VendorAvatar name={vendor} src={t.merchant?.logoUrl || undefined} color={color} size={28} />
               {/* desktop: the merchant keeps its full name (up to half the row) and the category gives way */}
@@ -83,7 +83,7 @@ export default function TransactionsCard({ dragHandleProps }: DashboardCardProps
               <svg className="flex-none text-content-3" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path d="m9 6 6 6-6 6" />
               </svg>
-            </div>
+            </Link>
           );
         })
       )}

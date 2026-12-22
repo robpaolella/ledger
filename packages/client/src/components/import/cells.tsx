@@ -133,14 +133,25 @@ export function ConfidenceLabel({ confidence, variant }: { confidence: number; v
 // Popover shell — full-screen overlay for outside-click + anchored menu.
 // Rendered inside a `position:relative` cell.
 // ─────────────────────────────────────────────────────────────────────────────
+// Keyboard: Escape closes; the arrow keys move between the search box and the
+// options (each option is a button, so Tab, Enter and Space also work).
 function PopoverMenu({
   onClose, width = 264, top = 40, left = 0, children,
 }: { onClose: () => void; width?: number; top?: number; left?: number; children: ReactNode }) {
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); return; }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const stops = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('input, button'));
+    const at = stops.indexOf(document.activeElement as HTMLElement);
+    const next = stops[e.key === 'ArrowDown' ? Math.min(at + 1, stops.length - 1) : Math.max(at - 1, 0)];
+    if (next) { e.preventDefault(); next.focus(); }
+  };
   return (
     <>
       <div className="fixed inset-0 z-[55]" onClick={(e) => { e.stopPropagation(); onClose(); }} />
       <div
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={onKeyDown}
         className="absolute z-[60] bg-elevated border border-line-strong rounded-[12px] shadow-md overflow-hidden cursor-default"
         style={{ width, top, left }}
       >
@@ -149,6 +160,28 @@ function PopoverMenu({
     </>
   );
 }
+
+// The cell that opens a picker: reachable with Tab, opened with Enter, Space or
+// the down arrow. Closing hands focus back to it (see `closePicker` in each cell),
+// so a keyboard user carries on from the same row after choosing or pressing Escape.
+function pickerTriggerProps(open: boolean, onOpen: () => void, label: string) {
+  return {
+    role: 'button',
+    tabIndex: 0,
+    'aria-haspopup': 'dialog' as const,
+    'aria-expanded': open,
+    'aria-label': label,
+    onClick: (e: React.MouseEvent) => { e.stopPropagation(); onOpen(); },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onOpen();
+    },
+  };
+}
+
+const FOCUS_RING = 'outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
 
 function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -179,35 +212,43 @@ export function VendorCell({
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const openPicker = () => { setOpen(true); setQ(''); };
+  const closePicker = () => { setOpen(false); triggerRef.current?.focus({ preventScroll: true }); };
   const opts = value && !options.includes(value) ? [value, ...options] : options;
   const filtered = opts.filter((o) => !q || o.toLowerCase().includes(q.trim().toLowerCase()));
   const color = vendorColor(value);
   return (
     <div className="flex-1 min-w-0 flex items-center gap-[11px] relative">
       <VendorAvatar name={value} src={logoSrc} color={color} size={30} />
-      <div
-        onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); setQ(''); }}
-        className="group/imp flex-1 min-w-0 cursor-pointer relative rounded-[8px] border border-transparent hover:border-line-strong hover:bg-surface-2 transition-colors"
-        style={{ padding: '4px 26px 4px 8px', marginLeft: -8 }}
-      >
-        <div className="font-semibold text-sm truncate text-content">{value}</div>
-        {note ? <div className="font-mono text-[11px] text-content-3 truncate">{note}</div> : null}
-        <svg className="opacity-0 group-hover/imp:opacity-100 transition-opacity absolute right-2 top-1/2 -translate-y-1/2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2"><path d="m6 9 6 6 6-6" /></svg>
+      <div className="flex-1 min-w-0 relative" style={{ marginLeft: -8 }}>
+        <div
+          ref={triggerRef}
+          {...pickerTriggerProps(open, openPicker, `Merchant: ${value}`)}
+          className={`group/imp cursor-pointer relative rounded-[8px] border border-transparent hover:border-line-strong hover:bg-surface-2 transition-colors ${FOCUS_RING}`}
+          style={{ padding: '4px 26px 4px 8px' }}
+        >
+          <div className="font-semibold text-sm truncate text-content">{value}</div>
+          {note ? <div className="font-mono text-[11px] text-content-3 truncate">{note}</div> : null}
+          <svg className="opacity-0 group-hover/imp:opacity-100 transition-opacity absolute right-2 top-1/2 -translate-y-1/2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2"><path d="m6 9 6 6 6-6" /></svg>
+        </div>
         {open && (
-          <PopoverMenu onClose={() => setOpen(false)} width={264} top={note ? 46 : 36} left={0}>
+          <PopoverMenu onClose={closePicker} width={264} top={note ? 46 : 36} left={0}>
             <SearchBox value={q} onChange={setQ} placeholder="Search vendors…" />
             <div className="imp-scroll max-h-[240px] overflow-y-auto p-1.5">
               {filtered.map((o) => {
                 const sel = o === value;
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={o}
-                    onClick={(e) => { e.stopPropagation(); onSelect(o); setOpen(false); }}
-                    className="px-[11px] py-[9px] rounded-[8px] text-sm font-medium cursor-pointer truncate"
+                    aria-pressed={sel}
+                    onClick={(e) => { e.stopPropagation(); onSelect(o); closePicker(); }}
+                    className={`block w-full text-left px-[11px] py-[9px] rounded-[8px] text-sm font-medium cursor-pointer truncate ${FOCUS_RING}`}
                     style={{ color: sel ? 'var(--primary)' : 'var(--text)', background: sel ? 'color-mix(in srgb, var(--primary) 12%, transparent)' : 'transparent' }}
                   >
                     {o}
-                  </div>
+                  </button>
                 );
               })}
               {filtered.length === 0 && <div className="px-[11px] py-2.5 text-[13px] text-content-3">{q.trim() ? <span className="block truncate">Nothing matches “{q.trim()}”</span> : 'No matches'}</div>}
@@ -255,6 +296,9 @@ export function CategoryCell({
   useCategoryEmojis(); // re-render when stored emoji overrides load
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const openPicker = () => { setOpen(true); setQ(''); };
+  const closePicker = () => { setOpen(false); triggerRef.current?.focus({ preventScroll: true }); };
   const current = categoryId != null ? categories.find((c) => c.id === categoryId) : undefined;
   const has = !!current;
 
@@ -286,28 +330,33 @@ export function CategoryCell({
   const OptionRow = ({ c, labelText }: { c: ImpCategory; labelText: string }) => {
     const sel = c.id === categoryId;
     return (
-      <div
-        onClick={(e) => { e.stopPropagation(); onSelect(c.id); setOpen(false); }}
-        className="flex items-center gap-2.5 px-[11px] py-[9px] rounded-[8px] text-sm font-medium cursor-pointer"
+      <button
+        type="button"
+        aria-pressed={sel}
+        onClick={(e) => { e.stopPropagation(); onSelect(c.id); closePicker(); }}
+        className={`flex w-full text-left items-center gap-2.5 px-[11px] py-[9px] rounded-[8px] text-sm font-medium cursor-pointer ${FOCUS_RING}`}
         style={{ color: sel ? 'var(--primary)' : 'var(--text)', background: sel ? 'color-mix(in srgb, var(--primary) 12%, transparent)' : 'transparent' }}
       >
         <span className="text-[15px] leading-none flex-none">{getCategoryEmoji(c.sub_name, c.group_name)}</span>
         <span className="truncate">{labelText}</span>
-      </div>
+      </button>
     );
   };
 
   return (
-    <div
-      onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); setQ(''); }}
-      className="group/imp flex-1 min-w-0 cursor-pointer relative flex items-center gap-2.5 h-[34px] rounded-[8px] border border-transparent hover:border-line-strong hover:bg-surface-2 transition-colors"
-      style={{ padding: '0 26px 0 10px' }}
-    >
-      <span className="flex-none text-[15px] leading-none" style={{ color: has ? undefined : 'var(--text-3)' }}>{emoji}</span>
-      <span className="truncate text-[13px] font-semibold" style={{ color: has ? 'var(--text)' : 'var(--text-3)' }}>{label}</span>
-      <svg className="opacity-0 group-hover/imp:opacity-100 transition-opacity absolute right-2 top-1/2 -translate-y-1/2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2"><path d="m6 9 6 6 6-6" /></svg>
+    <div className="flex-1 min-w-0 relative">
+      <div
+        ref={triggerRef}
+        {...pickerTriggerProps(open, openPicker, has ? `Category: ${current!.sub_name}` : 'Choose a category')}
+        className={`group/imp cursor-pointer relative flex items-center gap-2.5 h-[34px] rounded-[8px] border border-transparent hover:border-line-strong hover:bg-surface-2 transition-colors ${FOCUS_RING}`}
+        style={{ padding: '0 26px 0 10px' }}
+      >
+        <span className="flex-none text-[15px] leading-none" style={{ color: has ? undefined : 'var(--text-3)' }}>{emoji}</span>
+        <span className="truncate text-[13px] font-semibold" style={{ color: has ? 'var(--text)' : 'var(--text-3)' }}>{label}</span>
+        <svg className="opacity-0 group-hover/imp:opacity-100 transition-opacity absolute right-2 top-1/2 -translate-y-1/2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2"><path d="m6 9 6 6 6-6" /></svg>
+      </div>
       {open && (
-        <PopoverMenu onClose={() => setOpen(false)} width={grouped ? 264 : 248} top={38} left={0}>
+        <PopoverMenu onClose={closePicker} width={grouped ? 264 : 248} top={38} left={0}>
           <SearchBox value={q} onChange={setQ} placeholder="Search categories…" />
           <div className="imp-scroll max-h-[260px] overflow-y-auto p-1.5">
             {grouped
