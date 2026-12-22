@@ -181,7 +181,7 @@ function pickerTriggerProps(open: boolean, onOpen: () => void, label: string) {
   };
 }
 
-const FOCUS_RING = 'outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
+const FOCUS_RING = 'outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
 
 function SearchBox({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
   const ref = useRef<HTMLInputElement>(null);

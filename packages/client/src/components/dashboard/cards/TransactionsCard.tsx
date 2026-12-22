@@ -63,7 +63,7 @@ export default function TransactionsCard({ dragHandleProps }: DashboardCardProps
             <Link
               key={t.id}
               to={`/transactions?review=${t.id}`}
-              className="flex items-center gap-3.5 px-4 md:px-6 h-14 md:h-[46px] border-t border-line cursor-pointer hover:bg-surface-2/40 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+              className="flex items-center gap-3.5 px-4 md:px-6 h-14 md:h-[46px] border-t border-line cursor-pointer hover:bg-surface-2/40 outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             >
               <VendorAvatar name={vendor} src={t.merchant?.logoUrl || undefined} color={color} size={28} />
               {/* desktop: the merchant keeps its full name (up to half the row) and the category gives way */}

@@ -352,7 +352,7 @@ export default function AccountsPage() {
                 </button>
                 {!isCollapsed && rows.map((a) => (
                   <Link key={a.accountId} to={`/accounts/${a.accountId}`}
-                    className="flex items-center gap-3 md:gap-3.5 px-4 md:px-5 min-h-[74px] py-2.5 md:py-0 border-t border-line cursor-pointer hover:bg-surface-2/40 active:bg-surface-2 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+                    className="flex items-center gap-3 md:gap-3.5 px-4 md:px-5 min-h-[74px] py-2.5 md:py-0 border-t border-line cursor-pointer hover:bg-surface-2/40 active:bg-surface-2 outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                     <VendorAvatar name={a.institution || a.name} src={a.logoUrl || undefined} color={a.institutionColor || acctColor(a.classification)} size={40} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 min-w-0">
