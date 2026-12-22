@@ -45,8 +45,15 @@ import { migrateAmazon } from './migrate-amazon.js';
 import { migrateDailySync } from './migrate-daily-sync.js';
 import { migrateNotificationPrefs } from './migrate-notification-prefs.js';
 import { migrateUncategorizedReviews } from './migrate-uncategorized-reviews.js';
+import {
+  createBackupGate, savingsRetirePending, transferDedupePending, type MigrationOptions,
+} from './backup-before-destructive.js';
 
-export function runMigrations(sqlite: Database.Database): void {
+export function runMigrations(sqlite: Database.Database, options: MigrationOptions = {}): void {
+  // The two row-deleting migrations below run only once a verified copy of the database exists.
+  const backup = createBackupGate(sqlite, options);
+  backup.early();
+
   migrateAccountOwners(sqlite);
   migrateSimplefin(sqlite);
   migrateAssetsDepreciation(sqlite);
@@ -93,8 +100,8 @@ export function runMigrations(sqlite: Database.Database): void {
   } catch (err) {
     console.error('Transfer linking failed:', err instanceof Error ? err.message : err);
   }
-  migrateTransferCategoryDedupe(sqlite); // last — folds a duplicate Transfers > Transfer onto the canonical row
+  if (backup.allows(transferDedupePending(sqlite))) migrateTransferCategoryDedupe(sqlite); // last — folds a duplicate Transfers > Transfer onto the canonical row
   enforceTransferBudgetExclusion(sqlite); // invariant: transfers are never budgeted
-  migrateSavingsRetire(sqlite);         // fold the retired Savings section into Transfers
+  if (backup.allows(savingsRetirePending(sqlite))) migrateSavingsRetire(sqlite); // fold the retired Savings section into Transfers
   migrateUncategorizedReviews(sqlite);  // after linking + category folds — every uncategorized txn has an open Review item
 }

@@ -92,6 +92,8 @@ npm run db:restore backups/ledger-XXXXXX.db    # restore
 npm run db:reset                               # reset and re-seed (dev only)
 ```
 
+On start, if the database still holds the retired Savings section or a duplicate Transfers > Transfer category, Ledger saves a verified copy to `backups/` beside the database (`./data/backups/` in Docker) before the two migrations that delete rows run. If the copy fails, those migrations are skipped until the next start. To restore it, stop Ledger, remove `ledger.db`, `ledger.db-wal` and `ledger.db-shm`, and copy the backup in as `ledger.db`.
+
 The SQLite database is volume-mounted at `./data/` and persists across container rebuilds.
 
 ## License
