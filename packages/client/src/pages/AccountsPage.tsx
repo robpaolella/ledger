@@ -353,11 +353,12 @@ export default function AccountsPage() {
                 </button>
                 {!isCollapsed && rows.map((a) => (
                   <div key={a.accountId} onClick={() => navigate(`/accounts/${a.accountId}`)}
-                    className="flex items-center gap-3 md:gap-3.5 px-4 md:px-5 h-[74px] border-t border-line cursor-pointer hover:bg-surface-2/40 active:bg-surface-2">
+                    className="flex items-center gap-3 md:gap-3.5 px-4 md:px-5 min-h-[74px] py-2.5 md:py-0 border-t border-line cursor-pointer hover:bg-surface-2/40 active:bg-surface-2">
                     <VendorAvatar name={a.institution || a.name} src={a.logoUrl || undefined} color={a.institutionColor || acctColor(a.classification)} size={40} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-semibold text-[15px] truncate">{a.name}{a.lastFour ? ` (…${a.lastFour})` : ''}</span>
+                        {/* phones: a long name takes a second line rather than losing its end */}
+                        <span className="font-semibold text-[15px] line-clamp-2 md:line-clamp-1 [overflow-wrap:anywhere]">{a.name}{a.lastFour && <> <span className="whitespace-nowrap">(…{a.lastFour})</span></>}</span>
                         {/* owner badge beside the name on desktop, under it on phones */}
                         <span className="hidden md:inline-flex">{a.isShared ? <SharedBadge /> : a.owners[0] && <OwnerBadge user={a.owners[0]} />}</span>
                       </div>

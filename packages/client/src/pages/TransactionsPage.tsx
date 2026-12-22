@@ -230,6 +230,7 @@ function TransactionForm({
   onClose: () => void;
   duplicateMatch?: DuplicateMatch | null;
 }) {
+  const isMobile = useIsMobile();
   const [date, setDate] = useState(transaction?.date ?? todayYmd());
   const [accountId, setAccountId] = useState<number>(transaction?.account.id ?? (accounts[0]?.id ?? 0));
   const [merchant, setMerchant] = useState(transaction ? vendorLabel(transaction) : '');
@@ -453,7 +454,8 @@ function TransactionForm({
             <div className="relative">
               <button ref={dateRef} type="button" onClick={() => setDateOpen((o) => !o)} aria-haspopup="dialog" aria-expanded={dateOpen}
                 className={`${inputCls(!!errDate)} flex items-center justify-between text-left cursor-pointer`}>
-                <span className={`truncate ${date ? 'text-content' : 'text-content-3'}`}>{date ? new Date(date + 'T00:00:00').toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : 'Choose date…'}</span>
+                {/* phones: the half-width field fits "Dec 22, 2026" but cuts the year off "December 22, 2026" */}
+                <span className={`truncate ${date ? 'text-content' : 'text-content-3'}`}>{date ? new Date(date + 'T00:00:00').toLocaleDateString('en-US', { year: 'numeric', month: isMobile ? 'short' : 'long', day: 'numeric' }) : 'Choose date…'}</span>
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="1.8" strokeLinecap="round"><rect x="3" y="4.5" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>
               </button>
               {dateOpen && (
@@ -489,7 +491,7 @@ function TransactionForm({
         <div className="grid grid-cols-2 gap-4">
           <Field label="Statement">
             <input ref={descRef} value={description} onChange={(e) => setDescription(e.target.value)}
-              placeholder="Raw bank text (optional)" className={inputCls(false)} />
+              placeholder={isMobile ? 'Raw bank text' : 'Raw bank text (optional)'} className={inputCls(false)} />
           </Field>
           <Field label="Note">
             <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional"

@@ -66,7 +66,8 @@ export default function TransactionsCard({ dragHandleProps }: DashboardCardProps
               className="flex items-center gap-3.5 px-4 md:px-6 h-14 md:h-[46px] border-t border-line cursor-pointer hover:bg-surface-2/40"
             >
               <VendorAvatar name={vendor} src={t.merchant?.logoUrl || undefined} color={color} size={28} />
-              <div className="flex-1 min-w-0">
+              {/* desktop: the merchant keeps its full name (up to half the row) and the category gives way */}
+              <div className="flex-1 min-w-0 md:flex-none md:max-w-[50%]">
                 <div className="font-semibold text-[15px] truncate">{vendor}</div>
                 {/* phones: category drops under the name so neither is squeezed */}
                 <div className="md:hidden flex items-center gap-1.5 text-[12px] text-content-3 min-w-0">
@@ -74,9 +75,9 @@ export default function TransactionsCard({ dragHandleProps }: DashboardCardProps
                   <span className="truncate">{cat.label}</span>
                 </div>
               </div>
-              <div className="hidden md:flex flex-none items-center gap-2 text-sm text-content-2">
+              <div className="hidden md:flex flex-1 min-w-0 justify-end items-center gap-2 text-sm text-content-2">
                 <span className="w-[9px] h-[9px] rounded-full flex-none" style={{ background: color }} />
-                {cat.label}
+                <span className="truncate">{cat.label}</span>
               </div>
               <div className="md:w-[92px] flex-none text-right font-bold text-[15px] tabular-nums"><Money amount={t.amount} transfer={transfer} /></div>
               <svg className="flex-none text-content-3" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

@@ -19,6 +19,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import Dropdown from '../components/Dropdown';
 import Calendar from '../components/Calendar';
 import Popover from '../components/Popover';
+import { accountShortName } from '../lib/accounts';
 import MerchantPicker, { type MerchantOption } from '../components/MerchantPicker';
 
 type Kind = 'monthly' | 'semi_monthly' | 'biweekly' | 'weekly' | 'every_n_months' | 'custom_months';
@@ -217,7 +218,7 @@ export default function RecurringPage() {
           <div className="font-semibold text-[15px] truncate">{o.label}</div>
           <div className="text-[12px] text-content-3 flex items-center gap-1 min-w-0">
             <span className="shrink-0">{cadenceLabel(items.find((i) => i.id === o.itemId) ?? { freq_kind: o.frequency, interval: null, months_json: null })}</span>
-            {o.accountName && <span className="md:hidden flex items-center gap-1 min-w-0">· {acctAvatar(o, 16)}<span className="truncate">{o.accountName}</span></span>}
+            {o.accountName && <span className="md:hidden flex items-center gap-1 min-w-0">· {acctAvatar(o, 16)}<span className="truncate">{accountShortName({ name: o.accountName, lastFour: o.accountLastFour })}</span></span>}
           </div>
         </div>
         <div className="hidden md:block w-[92px] shrink-0">
