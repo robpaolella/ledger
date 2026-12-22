@@ -298,3 +298,12 @@ loaders that seed React state can't return `undefined`.
 like the problem.
 **Rule going forward:** Red over-budget styling goes only on actual spend values and
 progress indicators, never on budgeted amounts.
+
+### A name that may not be cut must not shrink (2026-12-22)
+**Problem:** Dashboard merchant names showed an ellipsis with room to spare: the row's flex
+layout shrank the name by under a pixel, which is enough for `truncate` to draw "…".
+`scrollWidth > clientWidth` checks miss this because both round to whole pixels.
+**Rule going forward:** Give the text that must stay whole a box that does not shrink
+(`flex-none`, capped with a `max-w-`), and let the secondary text take the rest and
+truncate. To find clipped text, compare a `Range` around its contents (fractional,
+unclipped width) with the element's box.

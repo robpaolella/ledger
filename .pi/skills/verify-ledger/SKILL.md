@@ -111,7 +111,12 @@ Use the latest snapshot's refs to fill **Enter username** and **Enter password**
 with `fillform`, then click **Sign In** using the NEW snapshot's ref. Wait for the
 Dashboard and confirm the signed-in name before navigating. Refs become stale
 after each action. If a tool action reports success without changing the page,
-re-snapshot; restart only your named browser session if it remains stuck.
+re-snapshot; restart only your named browser session if it remains stuck. Before
+reporting such a click as an app defect, check that the page received it: add a
+capture-phase `pointerdown` listener with `eval`, click again and read the listener's
+record. No event means the driver failed, not the app (ref clicks on Users & permissions
+and Security did this in two audits). Repeat the step with real mouse input from another
+driver, such as Puppeteer's `page.mouse.click`, before calling it a defect.
 
 | Role | Username | Password (synthetic only) | What to check |
 | --- | --- | --- | --- |
