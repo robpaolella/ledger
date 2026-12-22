@@ -421,12 +421,14 @@ export default function ReviewsPage() {
                         avatar={{ name: mLabel, src: t.merchant?.logoUrl, color: colorVar(mLabel), size: 34 }}
                         title={mLabel}
                         // The note gets its own line: beside the reason a phone has room for only a few letters of it.
+                        // Beside a wide amount and assignee the reason itself may not fit one line, so it wraps
+                        // rather than losing its end ("Low-confidence cat…").
                         subtitle={<span className="flex-1 flex flex-col gap-0.5">
-                          <span className="flex items-center gap-1.5">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--warning)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="flex-none"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4M12 17h.01" /></svg>
-                            <span className="font-semibold truncate" style={{ color: 'var(--warning)' }}>{reasonText}</span>
+                          <span className="flex items-start gap-1.5">
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--warning)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="flex-none mt-[3px]"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4M12 17h.01" /></svg>
+                            <span className="font-semibold min-w-0" style={{ color: 'var(--warning)' }}>{reasonText}</span>
                           </span>
-                          {noteText && <span className="truncate">{noteText}</span>}
+                          {noteText && <span className="line-clamp-2 [overflow-wrap:anywhere]">{noteText}</span>}
                         </span>}
                         amount={amt}
                         meta={r.assignee?.displayName ?? 'Unassigned'} />

@@ -780,7 +780,7 @@ export default function ReportsPage() {
                         ? <span className="shrink-0 text-base leading-none">{r.emoji}</span>
                         : <span className="shrink-0 w-3.5 h-3.5 rounded-[4px]" style={{ background: r.color }} />}
                       <div className={isMobile ? 'flex-1 min-w-0 flex flex-col gap-1.5' : 'contents'}>
-                      <span className={`${isMobile ? 'min-w-0' : 'w-[172px] shrink-0'} font-semibold text-[15px] truncate`}>{r.name}</span>
+                      <span className={`${isMobile ? `min-w-0 ${tlNameCls}` : 'w-[172px] shrink-0 truncate'} font-semibold text-[15px]`}>{tlName(r.name)}</span>
                       <div className={`${isMobile ? 'w-full' : 'flex-1'} h-2 rounded-full bg-surface-2 overflow-hidden`}><div className="h-full rounded-full" style={{ width: `${(r.pct * 100).toFixed(1)}%`, background: r.color }} /></div>
                       </div>
                       <span className={`${isMobile ? 'w-10' : 'w-14'} shrink-0 text-right text-[13px] text-content-3 tabular-nums`}>{(r.pct * 100).toFixed(0)}%</span>
@@ -791,7 +791,7 @@ export default function ReportsPage() {
                       <div key={sub.key} className="flex items-center gap-3 border-b border-line bg-surface-2/40" style={{ padding: isMobile ? '11px 16px 11px 40px' : '11px 26px 11px 64px' }}>
                         <span className="shrink-0 text-sm leading-none">{sub.emoji}</span>
                         <div className={isMobile ? 'flex-1 min-w-0 flex flex-col gap-1.5' : 'contents'}>
-                        <span className={`${isMobile ? 'min-w-0' : 'w-[150px] shrink-0'} text-sm text-content-2 truncate`}>{sub.name}</span>
+                        <span className={`${isMobile ? `min-w-0 ${tlNameCls}` : 'w-[150px] shrink-0 truncate'} text-sm text-content-2`}>{tlName(sub.name)}</span>
                         <div className={`${isMobile ? 'w-full' : 'flex-1'} h-1.5 rounded-full bg-surface overflow-hidden`}><div className="h-full rounded-full" style={{ width: `${(sub.pct * 100).toFixed(1)}%`, background: sub.color }} /></div>
                         </div>
                         <span className={`${isMobile ? 'w-10' : 'w-14'} shrink-0 text-right text-[13px] text-content-3 tabular-nums`}>{(sub.pct * 100).toFixed(0)}%</span>
