@@ -23,7 +23,6 @@
 - Account detail page header Filters link is icon-only on phones with no accessible name (found in #215, out of scope).
 - `migrate-savings-retire.ts` deletes budget, template, recurring and alert rows for savings categories, against "Data stays untouched" in PRODUCT.md; a v1.0.2 upgrade can't reach it, but needs its own risk:high issue (found in #111 review).
 - Account detail shows "View all in Transactions" on an account with no transactions, which opens an empty list; consider hiding it there (raised in the #231 design critique).
-- Reports Category breakdown on a 390px phone cuts off each row's amount (only the % shows); found during the #106 design.
 - Search-empty text in Settings (Merchants, Rules, SimpleFIN accounts, institutions) and the Bank Sync account picker still uses its own wording; move to "Nothing matches “{search}”" (left out of #101, found there).
 - Two-step setup recognises a wrong code by the server message starting "Invalid verification code" (`isWrongCodeError`); have the server return a stable error code and match on that (found in #227).
 - Recurring phone calendar: the "Today" button only changes the month, so it does not re-select today after another day is tapped (found in #258, not in the approved design).
@@ -89,3 +88,13 @@
 - Accounts on an empty app has a blank area where the account list goes, with no "No accounts yet" line (pre-release check, L3, #405).
 - At sign-in an expired two-step code and a wrong one both read "Invalid verification code"; the setup window's "Try the newest one" hint would help here too (pre-release check, L4, #405).
 - Setup two-step window keeps the old digits after a failed attempt, so typing over them does nothing until Backspace; Settings → Security and the sign-in step say "Two-factor authentication" where the rest of the app says "two-step" (pre-release check, L5, #405).
+- Release audit low (v2.0.0 fix head): Settings → Categories rows open Edit category only by mouse; Tab reaches just the drag handles, which have no accessible name.
+- Release audit low (v2.0.0 fix head): Edit category shows 🏷️ for a category with no stored icon while the list shows its usual icon (🚗 Fuel); pressing Save with no edits stores 🏷️ for the whole household. The editor's emoji default in `CategoriesPanel.tsx` should be the shown fallback.
+- Release audit low (v2.0.0 fix head): Settings → Accounts shows every account as "Not linked" when the SimpleFIN account lookups fail (500), while Bank sync says "1 account linked"; show that the status could not be checked instead.
+- Release audit low (v2.0.0 fix head): Desktop names cut with room to spare: the Transactions inline category picker ("Transporta…", "Laundry/Dry Cleani…"), the account detail transactions list (category column, long merchants) and the Budget Year category column ("Other Auto/Transport…").
+- Release audit low (v2.0.0 fix head): Phone text still cut: the Accounts institution · type line ("Bank of America · Ch…"), Dashboard Top movers holding names, the Settings → Accounts heading ("Your acco…"), and the Delete user reassign list, which hides each account's last four.
+- Release audit low (v2.0.0 fix head): On a 375px phone the Reports category breakdown breaks single long words mid-word ("Entertainme / nt") and still clamps "Auto/Transportation"; 390px is fine.
+- Release audit low (v2.0.0 fix head): Reports category breakdown shows "-0%" beside a small negative amount (Gifts, -$3).
+- Release audit low (v2.0.0 fix head): Users & permissions → Edit name or password labels the sign-in switch "Active", where the person window calls the same setting "Can sign in".
+- Release audit low (v2.0.0 fix head): `DELETE /api/users/:id/permanent` with no JSON body answers 500 instead of 400/403, because the body is read before the guards; the app always sends a body.
+- Release audit low (v2.0.0 fix head): On phones a limited member's disabled Add account and asset Add/Edit buttons explain why only in a hover title.
