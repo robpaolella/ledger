@@ -14,6 +14,7 @@ interface TotpCodeInputProps {
 /** Six-box one-time-code input (auto-advance, paste, backspace). */
 export default function TotpCodeInput({ value, onChange, autoFocus = false, disabled = false, invalid = false, alignStart = false }: TotpCodeInputProps) {
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const groupRef = useRef<HTMLDivElement>(null);
   const digits = value.padEnd(6, '').slice(0, 6).split('');
 
   const focusInput = useCallback((index: number) => {
@@ -30,6 +31,13 @@ export default function TotpCodeInput({ value, onChange, autoFocus = false, disa
       return () => clearTimeout(timer);
     }
   }, [autoFocus, focusInput]);
+
+  // A caller clears the code after a wrong attempt. The value has no gaps, so the
+  // next digit lands in the first box: focus has to move there too, or it stays
+  // on the last box while the new code fills in from the first.
+  useEffect(() => {
+    if (value === '' && groupRef.current?.contains(document.activeElement)) focusInput(0);
+  }, [value, focusInput]);
 
   const updateValue = useCallback((newDigits: string[]) => {
     onChange(newDigits.join('').replace(/\D/g, '').slice(0, 6));
@@ -76,7 +84,7 @@ export default function TotpCodeInput({ value, onChange, autoFocus = false, disa
   };
 
   return (
-    <div className={`flex gap-2 ${alignStart ? 'justify-center md:justify-start' : 'justify-center'}`} role="group" aria-label="Verification code">
+    <div ref={groupRef} className={`flex gap-2 ${alignStart ? 'justify-center md:justify-start' : 'justify-center'}`} role="group" aria-label="Verification code">
       {[0, 1, 2, 3, 4, 5].map((i) => (
         <input
           key={i}
