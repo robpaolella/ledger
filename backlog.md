@@ -17,8 +17,7 @@
 - Daily sync times mix server and browser clocks (RUNS vs NEXT SYNC/"Trying again at"); show one clock, same for the gave-up line in `banksync/status.ts`.
 - Client has no test runner; `dayTime`, `lastSyncText`, `nextSyncText` in `DailySyncCard.tsx` are untested.
 - Categories: two same-named categories with different stored emoji still collide, because stored emoji are looked up by name alone.
-- CSV review on phones can't rename a merchant or show match confidence (desktop only); needs a row detail sheet, so ask Robert first (#206).
-- Bank Sync review (`SyncReview.tsx`) still uses the wide table on phones; give it the same card rows as CSV review (#206).
+- CSV and Bank Sync review on phones can't rename a merchant or show match confidence (desktop only); needs a row detail sheet, so ask Robert first (#206).
 - Dashboard net worth values physical assets at the current moment (`dashboard.ts` calls `calculateCurrentValue` without `asOf`), while Accounts uses today's date, so the two differ by a dollar or two; pass the same `asOf`.
 - Account detail page header Filters link is icon-only on phones with no accessible name (found in #215, out of scope).
 - `migrate-savings-retire.ts` deletes budget, template, recurring and alert rows for savings categories, against "Data stays untouched" in PRODUCT.md; a v1.0.2 upgrade can't reach it, but needs its own risk:high issue (found in #111 review).
@@ -98,3 +97,14 @@
 - Release audit low (v2.0.0 fix head): Users & permissions → Edit name or password labels the sign-in switch "Active", where the person window calls the same setting "Can sign in".
 - Release audit low (v2.0.0 fix head): `DELETE /api/users/:id/permanent` with no JSON body answers 500 instead of 400/403, because the body is read before the guards; the app always sends a body.
 - Release audit low (v2.0.0 fix head): On phones a limited member's disabled Add account and asset Add/Edit buttons explain why only in a hover title.
+- Release re-audit low (v2.0.0): more controls work only with a mouse: Dashboard Top movers and Recurring card rows, Bank Sync type chips and group toggles, Reports drill-down rows, bar, legend, section toggles and sort options, Budget section headers and "Show N unbudgeted" (desktop), Budget category detail month bars, Investments benchmark tiles, Accounts filter options and holdings group headers, and phone Settings → Accounts rows.
+- Release re-audit low (v2.0.0): buttons without a usable name: the Recurring month arrows have none, and repeated row buttons read only "Expand", "Collapse", "Edit" or "Delete" without their item (Reports, Budget, Settings → Accounts, Merchants, Bank sync, Rules).
+- Release re-audit low (v2.0.0): the phone drawer's Settings link and Sign out button are 40×40, under the 44px rule for drawer rows.
+- Release re-audit low (v2.0.0): over-budget notification titles are cut ("Over budget: Daily Living: Dining/Eatin…"); the body repeats the full name.
+- Release re-audit low (v2.0.0): phone Settings → Merchants cuts long names beside the Edit button ("Larkspindle Property …"), and the phone Review detail sheet's header cuts the account name before its last four.
+- Release re-audit low (v2.0.0): after Escape, the Add user window returns focus to the page instead of the Add user button.
+- Release re-audit low (v2.0.0): Jane's Visa account chart steps its y-axis unevenly ($210, $211, $212, $213, $215) on a nearly flat balance.
+- Release re-audit low (v2.0.0): the Security password fields and the Profile username field have no accessible name, because the Settings `Field` label is a div; the app also has no main landmark or skip link.
+- Release re-audit low (v2.0.0): Edit merchant shows "No rule — categorize each time" for a merchant whose rule targets a transfer category, while its remove button and hint say a rule exists (sample: Larkspindle Finance).
+- Release re-audit low (v2.0.0): account detail's Summary still reads "Last update —" right after Update balance, and the Budget category detail cuts long merchant names with room to spare.
+- Release re-audit low (v2.0.0): on an empty app the desktop Review header shows the warning pill "⚠ 0 to review", and Recurring reads "$0.00 due date passed" for Income and Bills.
