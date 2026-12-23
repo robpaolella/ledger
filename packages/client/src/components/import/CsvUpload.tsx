@@ -63,11 +63,15 @@ export default function CsvUpload({
         </div>
       ) : (
       <div
+        role="button"
+        tabIndex={0}
+        aria-label="Choose a CSV file, or drop one here"
         onClick={() => inputRef.current?.click()}
+        onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); inputRef.current?.click(); } }}
         onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
         onDrop={(e) => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files[0]; if (f) onFile(f); }}
-        className={`rounded-[18px] flex flex-col items-center gap-1.5 cursor-pointer transition-colors border-[1.5px] border-dashed ${dragOver ? 'border-primary bg-surface-2' : 'border-line-strong bg-surface hover:border-primary'}`}
+        className={`rounded-[18px] flex flex-col items-center gap-1.5 cursor-pointer transition-colors border-[1.5px] border-dashed outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${dragOver ? 'border-primary bg-surface-2' : 'border-line-strong bg-surface hover:border-primary'}`}
         style={{ padding: '56px 24px' }}
       >
         {icon}

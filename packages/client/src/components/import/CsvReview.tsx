@@ -44,9 +44,9 @@ export default function CsvReview({
   return (
     <div>
       <div className="flex items-center gap-3.5 mb-4 flex-wrap">
-        <div onClick={onBack} className="inline-flex items-center gap-[7px] text-[13px] font-semibold text-primary cursor-pointer">
+        <button type="button" onClick={onBack} className="inline-flex items-center gap-[7px] text-[13px] font-semibold text-primary cursor-pointer">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M11 18l-6-6 6-6" /></svg>Back
-        </div>
+        </button>
         <span className="h-[26px] px-[11px] rounded-full inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold"
           style={{ background: 'color-mix(in srgb, var(--c-amber) 15%, transparent)', color: 'var(--c-amber)', border: '1px solid color-mix(in srgb, var(--c-amber) 35%, transparent)' }}>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2l2.4 7.4H22l-6 4.6 2.3 7.4-6.3-4.6L5.7 21l2.3-7.4-6-4.6h7.6z" /></svg>

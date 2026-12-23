@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { apiFetch, ApiError } from '../lib/api';
 import Spinner from '../components/Spinner';
@@ -53,6 +53,14 @@ const initialOf = (s: string) => (s.trim()[0] || '?').toUpperCase();
 const colorVar = (s: string) => `var(${AV_COLOR[initialOf(s)] || '--c-blue'})`;
 /** Sentinel id for the "Unassigned" bucket in the Users filter. */
 const UNASSIGNED = 0;
+const FOCUS_RING = 'outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
+/** Escape closes a row's picker and hands focus back to the button that opened it. */
+const closeOnEscape = (e: ReactKeyboardEvent<HTMLDivElement>, close: () => void) => {
+  if (e.key !== 'Escape') return;
+  e.stopPropagation();
+  close();
+  (e.currentTarget.parentElement?.querySelector(':scope > button') as HTMLElement | null)?.focus();
+};
 const tint = (v: string) => `color-mix(in srgb, ${v} 16%, transparent)`;
 const parseDate = (ymd: string) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1); };
 const isYmd = (v: string | null): v is string => {
@@ -435,7 +443,9 @@ export default function ReviewsPage() {
                     );
                   }
                   return (
-                    <div key={r.reviewId} onClick={() => openPanel(t.id)} className="group flex items-center gap-3.5 px-6 h-[60px] border-b border-line cursor-pointer hover:bg-surface-2 transition-colors">
+                    <div key={r.reviewId} role="button" tabIndex={0} onClick={() => openPanel(t.id)}
+                      onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openPanel(t.id); } }}
+                      className="group flex items-center gap-3.5 px-6 h-[60px] border-b border-line cursor-pointer hover:bg-surface-2 transition-colors outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                       <VendorAvatar name={mLabel} src={t.merchant?.logoUrl || undefined} color={colorVar(mLabel)} size={30} />
                       <div className="flex-[1.5] min-w-0">
                         <div className="font-semibold text-[15px] truncate">{mLabel}</div>
@@ -447,13 +457,14 @@ export default function ReviewsPage() {
                       </div>
                       {/* category (inline-editable) */}
                       <div className="flex-1 min-w-0 relative" onClick={(e) => { if (canEdit) { e.stopPropagation(); setEditCat((v) => (v === t.id ? null : t.id)); setCatSearch(''); setMenu(null); setEditAssign(null); } }}>
-                        <div className="flex items-center gap-2.5 h-9 px-2 -mx-2 rounded-[8px] text-[13px] text-content-2 border border-transparent hover:border-line-strong transition-colors" style={{ cursor: canEdit ? 'pointer' : 'default' }}>
+                        <button type="button" disabled={!canEdit} aria-haspopup="dialog" aria-expanded={editCat === t.id} aria-label={`Category: ${t.category?.subName ?? 'Uncategorized'}`}
+                          className={`w-full flex items-center gap-2.5 h-9 px-2 -mx-2 rounded-[8px] text-[13px] text-content-2 text-left border border-transparent hover:border-line-strong transition-colors disabled:hover:border-transparent ${FOCUS_RING}`} style={{ cursor: canEdit ? 'pointer' : 'default' }}>
                           <span className="flex-none text-[15px] leading-none">{t.category ? getCategoryEmoji(t.category.subName ?? t.category.groupName, t.category.groupName) : '🏷️'}</span>
                           <span className="truncate flex-1">{t.category?.subName ?? 'Uncategorized'}</span>
-                          {canEdit && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2" className="flex-none opacity-0 group-hover:opacity-100 transition-opacity"><path d="m6 9 6 6 6-6" /></svg>}
-                        </div>
+                          {canEdit && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2" className="flex-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"><path d="m6 9 6 6 6-6" /></svg>}
+                        </button>
                         {editCat === t.id && (
-                          <div onClick={(e) => e.stopPropagation()} className="absolute top-9 left-0 z-[60] w-64 bg-elevated border border-line-strong rounded-[12px] shadow-md overflow-hidden">
+                          <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => closeOnEscape(e, () => setEditCat(null))} className="absolute top-9 left-0 z-[60] w-64 bg-elevated border border-line-strong rounded-[12px] shadow-md overflow-hidden">
                             <div className="p-2 border-b border-line"><input autoFocus value={catSearch} onChange={(e) => setCatSearch(e.target.value)} placeholder="Search categories…" className="w-full h-9 px-3 rounded-lg bg-surface-2 border border-line text-content text-sm outline-none" /></div>
                             <div className="max-h-60 overflow-y-auto p-1.5">
                               {catMatches.map((c) => (
@@ -470,19 +481,22 @@ export default function ReviewsPage() {
                       </div>
                       {/* assignee / reassign */}
                       <div onClick={(e) => { e.stopPropagation(); if (canEdit) setEditAssign((v) => (v === t.id ? null : t.id)); setMenu(null); setEditCat(null); }}
-                        className="flex-1 min-w-0 relative flex items-center gap-2.5 h-[38px] px-2.5 rounded-[9px] border border-transparent hover:border-line-strong hover:bg-elevated transition-colors" style={{ cursor: canEdit ? 'pointer' : 'default' }}>
-                        {r.assignee ? <Avatar seed={r.assignee.displayName} color={ownerColor(r.assignee.id)} /> : <span className="w-6 h-6 flex-none rounded-full border border-dashed border-line-strong" />}
-                        <span className="text-[13.5px] font-semibold text-content-2 truncate">{r.assignee?.displayName ?? 'Unassigned'}</span>
-                        {canEdit && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2" className="flex-none"><path d="m6 9 6 6 6-6" /></svg>}
+                        className="flex-1 min-w-0 relative">
+                        <button type="button" disabled={!canEdit} aria-haspopup="dialog" aria-expanded={editAssign === t.id} aria-label={`Assigned to ${r.assignee?.displayName ?? 'nobody'}`}
+                          className={`w-full flex items-center gap-2.5 h-[38px] px-2.5 rounded-[9px] text-left border border-transparent hover:border-line-strong hover:bg-elevated disabled:hover:border-transparent disabled:hover:bg-transparent transition-colors ${FOCUS_RING}`} style={{ cursor: canEdit ? 'pointer' : 'default' }}>
+                          {r.assignee ? <Avatar seed={r.assignee.displayName} color={ownerColor(r.assignee.id)} /> : <span className="w-6 h-6 flex-none rounded-full border border-dashed border-line-strong" />}
+                          <span className="text-[13.5px] font-semibold text-content-2 truncate">{r.assignee?.displayName ?? 'Unassigned'}</span>
+                          {canEdit && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2" className="flex-none"><path d="m6 9 6 6 6-6" /></svg>}
+                        </button>
                         {editAssign === t.id && (
-                          <div onClick={(e) => e.stopPropagation()} className="absolute top-[42px] left-0 z-[60] w-[210px] bg-elevated border border-line-strong rounded-[12px] shadow-md p-1.5">
+                          <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => closeOnEscape(e, () => setEditAssign(null))} className="absolute top-[42px] left-0 z-[60] w-[210px] bg-elevated border border-line-strong rounded-[12px] shadow-md p-1.5">
                             <div className="px-2 pt-1 pb-1.5 font-mono text-[10px] tracking-[0.08em] uppercase text-content-3">Reassign to</div>
-                            {users.map((u) => {
+                            {users.map((u, ui) => {
                               const cur = r.assignee?.id === u.id;
                               return (
-                                <div key={u.id} onClick={() => reassign(t.id, u.id)} className="flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-sm font-semibold cursor-pointer" style={{ color: cur ? 'var(--primary)' : 'var(--text)', background: cur ? 'color-mix(in srgb, var(--primary) 12%, transparent)' : 'transparent' }}>
+                                <button type="button" key={u.id} autoFocus={ui === 0} aria-pressed={cur} onClick={() => reassign(t.id, u.id)} className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-sm font-semibold text-left cursor-pointer outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" style={{ color: cur ? 'var(--primary)' : 'var(--text)', background: cur ? 'color-mix(in srgb, var(--primary) 12%, transparent)' : 'transparent' }}>
                                   <Avatar seed={u.displayName} color={ownerColor(u.id)} size={22} font={10} />{u.displayName}
-                                </div>
+                                </button>
                               );
                             })}
                             {users.length === 0 && <div className="px-2.5 py-2 text-sm text-content-3">No users</div>}
@@ -491,10 +505,11 @@ export default function ReviewsPage() {
                       </div>
                       <div className="min-w-[112px] flex-none text-right font-bold text-[15px]">{amt}</div>
                       {canEdit && (
-                        <div onClick={(e) => { e.stopPropagation(); resolve([t.id]); }} className="w-9 h-9 flex-none flex items-center justify-center rounded-[10px] cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity" title="Mark reviewed"
+                        <button type="button" onClick={(e) => { e.stopPropagation(); resolve([t.id]); }} aria-label="Mark reviewed" title="Mark reviewed"
+                          className={`w-9 h-9 flex-none flex items-center justify-center rounded-[10px] cursor-pointer opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity ${FOCUS_RING}`}
                           style={{ background: 'color-mix(in srgb, var(--positive) 15%, transparent)', border: '1px solid color-mix(in srgb, var(--positive) 40%, transparent)', color: 'var(--positive)' }}>
                           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12l5 5L20 6" /></svg>
-                        </div>
+                        </button>
                       )}
                     </div>
                   );

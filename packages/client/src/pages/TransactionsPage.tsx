@@ -2365,11 +2365,14 @@ export default function TransactionsPage() {
                               else if (e.key === 'Escape') { e.stopPropagation(); amountCancelled.current = true; e.currentTarget.blur(); panelRef.current?.focus(); }
                             }}
                             className="w-44 h-11 px-3 rounded-[11px] bg-surface-2 border border-primary text-content text-[22px] font-extrabold tabular-nums text-right outline-none" />
+                        ) : !isSplit && canEdit ? (
+                          <button type="button" title="Edit amount"
+                            className="text-[28px] font-extrabold tracking-tight leading-none text-left cursor-pointer hover:opacity-80 rounded-[6px] outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                            onClick={() => { setDetailAmount(displayAmount(detail)); amountCancelled.current = false; setAmountEditing(true); }}>
+                            <Money amount={detail.amount} transfer={isTransfer} />
+                          </button>
                         ) : (
-                          <div
-                            className={`text-[28px] font-extrabold tracking-tight leading-none ${!isSplit && canEdit ? 'cursor-pointer hover:opacity-80' : ''}`}
-                            title={!isSplit && canEdit ? 'Click to edit amount' : undefined}
-                            onClick={() => { if (!isSplit && canEdit) { setDetailAmount(displayAmount(detail)); amountCancelled.current = false; setAmountEditing(true); } }}>
+                          <div className="text-[28px] font-extrabold tracking-tight leading-none">
                             <Money amount={detail.amount} transfer={isTransfer} />
                           </div>
                         )}
