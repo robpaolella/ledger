@@ -14,7 +14,7 @@ import SyncReview from '../components/import/SyncReview';
 import CsvUpload from '../components/import/CsvUpload';
 import CsvMap, { type CsvPreviewRow } from '../components/import/CsvMap';
 import CsvReview from '../components/import/CsvReview';
-import type { SyncAccount, ImpSyncRow, ImpCsvRow, AccountMeta } from '../components/import/types';
+import type { SyncAccount, ImpSyncRow, ImpCsvRow, AccountMeta, SyncFailure } from '../components/import/types';
 
 // ── Data shapes ─────────────────────────────────────────────────────────────
 interface EnrichedAccount {
@@ -117,6 +117,7 @@ export default function ImportPage() {
   // sync state
   const [syncStep, setSyncStep] = useState(1);
   const [syncRows, setSyncRows] = useState<ImpSyncRow[]>([]);
+  const [syncFailures, setSyncFailures] = useState<SyncFailure[]>([]);
   const [syncSelected, setSyncSelected] = useState<Set<number>>(new Set());
   const [fetching, setFetching] = useState(false);
   const [syncImporting, setSyncImporting] = useState(false);
@@ -382,7 +383,7 @@ export default function ImportPage() {
     setFetching(true);
     setFetchedRange({ startDate, endDate });
     try {
-      const res = await apiFetch<{ data: { transactions: (ImpSyncRow & { suggestedCategoryId: number | null; suggestedSource?: string })[] } }>(
+      const res = await apiFetch<{ data: { transactions: (ImpSyncRow & { suggestedCategoryId: number | null; suggestedSource?: string })[]; failures?: SyncFailure[] } }>(
         '/simplefin/sync',
         { method: 'POST', body: JSON.stringify({ accountIds, startDate, endDate }) },
       );
@@ -422,6 +423,7 @@ export default function ImportPage() {
       const sel = new Set(rows.map((_, i) => i));
       rows.forEach((t, i) => { if (t.duplicateStatus === 'exact' || t.categoryId == null || t.isDismissedTransfer) sel.delete(i); });
       setSyncRows(rows);
+      setSyncFailures(res.data.failures ?? []);
       setSyncSelected(sel);
       setSyncStep(2);
     } catch {
@@ -499,7 +501,7 @@ export default function ImportPage() {
       {mode === 'sync' && (!syncOk ? permMsg : (
         syncStep === 1
           ? <BankSyncSelect accounts={syncAccounts} fetching={fetching} onFetch={handleFetch} />
-          : <SyncReview rows={syncRows} setRows={setSyncRows} selected={syncSelected} setSelected={setSyncSelected} categories={categories} accountsById={accountsById} vendorOptions={vendorOptions} merchantLogos={merchantLogos} onBack={() => setSyncStep(1)} onImport={handleSyncImport} importing={syncImporting} />
+          : <SyncReview rows={syncRows} failures={syncFailures} setRows={setSyncRows} selected={syncSelected} setSelected={setSyncSelected} categories={categories} accountsById={accountsById} vendorOptions={vendorOptions} merchantLogos={merchantLogos} onBack={() => setSyncStep(1)} onImport={handleSyncImport} importing={syncImporting} />
       ))}
 
       {mode === 'csv' && (!csvOk ? permMsg : (
