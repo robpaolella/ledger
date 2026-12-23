@@ -234,7 +234,7 @@ export function VendorCell({
         </div>
         {open && (
           <PopoverMenu onClose={closePicker} width={264} top={note ? 46 : 36} left={0}>
-            <SearchBox value={q} onChange={setQ} placeholder="Search vendors…" />
+            <SearchBox value={q} onChange={setQ} placeholder="Search merchants…" />
             <div className="imp-scroll max-h-[240px] overflow-y-auto p-1.5">
               {filtered.map((o) => {
                 const sel = o === value;

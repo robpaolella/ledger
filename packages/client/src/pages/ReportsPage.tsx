@@ -600,7 +600,7 @@ export default function ReportsPage() {
     { id: 'amt_desc', label: 'Amount · high to low' }, { id: 'amt_asc', label: 'Amount · low to high' },
   ];
 
-  const catHint = focusObj ? `Sub-categories of ${focusObj.group.groupName}` : (catView === 'timeline' ? `Totals by ${nB > 0 && buckets[0].label.startsWith('Wk') ? 'week' : 'month'} · click a category to drill in` : 'Click a category to drill into sub-categories');
+  const catHint = focusObj ? `Sub-categories of ${focusObj.group.groupName}` : (catView === 'timeline' ? `Totals by ${nB > 0 && buckets[0].label.startsWith('Wk') ? 'week' : 'month'} · ${isMobile ? 'tap' : 'click'} a category to drill in` : `${isMobile ? 'Tap' : 'Click'} a category to drill into sub-categories`);
   const txnHint = pagingHint(txns.length, txnTotal) ?? (focusGroup ? `Activity in ${focusGroup} · ${txnTotal} transaction${txnTotal === 1 ? '' : 's'}` : 'Recent activity across all categories');
 
   return (

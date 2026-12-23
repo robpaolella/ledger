@@ -52,7 +52,7 @@ export default function CsvReview({
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2l2.4 7.4H22l-6 4.6 2.3 7.4-6.3-4.6L5.7 21l2.3-7.4-6-4.6h7.6z" /></svg>
           Auto-categorized
         </span>
-        <span className="text-[13px] text-content-3">Click any category to change it.</span>
+        <span className="text-[13px] text-content-3">{isMobile ? 'Tap' : 'Click'} any category to change it.</span>
       </div>
 
       <div className="border border-line rounded-[16px] bg-surface overflow-visible shadow-sm">

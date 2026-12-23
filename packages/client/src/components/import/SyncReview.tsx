@@ -77,7 +77,7 @@ export default function SyncReview({
         <div className="flex items-center gap-4 px-5 py-2.5 border-b border-line font-mono text-[10.5px] tracking-[0.06em] uppercase text-content-3">
           <ImpCheckbox checked={allOn} indeterminate={someOn} onClick={toggleAll} title="Select all" />
           <span className="w-[74px] flex-none">Date</span>
-          <span className="flex-[1.2] min-w-0">Vendor</span>
+          <span className="flex-[1.2] min-w-0">Merchant</span>
           <span className="flex-1 min-w-0">Account</span>
           <span className="w-[300px] flex-none">Category</span>
           <span className="w-[110px] flex-none text-right">Amount</span>
