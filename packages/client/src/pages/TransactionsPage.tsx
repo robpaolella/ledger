@@ -702,6 +702,8 @@ export default function TransactionsPage() {
   const [amountEditing, setAmountEditing] = useState(false);
   // Set by Escape so the blur that follows skips the commit.
   const amountCancelled = useRef(false);
+  // Set when Enter or Escape ends the amount edit, so the Edit amount button takes focus back.
+  const amountRefocus = useRef(false);
   const [detailCalOpen, setDetailCalOpen] = useState(false);
   // When a split leg is open in the detail panel, this is its split id (the
   // panel still holds the parent `detail`); null = viewing the parent itself.
@@ -2360,13 +2362,14 @@ export default function TransactionsPage() {
                         {!isSplit && canEdit && amountEditing ? (
                           <CurrencyInput allowNegative autoFocus value={detailAmount} onChange={setDetailAmount} onBlur={commitAmount}
                             onKeyDown={(e) => {
-                              // The input unmounts on blur, so hand focus to the panel rather than lose it.
-                              if (e.key === 'Enter') { e.currentTarget.blur(); panelRef.current?.focus(); }
-                              else if (e.key === 'Escape') { e.stopPropagation(); amountCancelled.current = true; e.currentTarget.blur(); panelRef.current?.focus(); }
+                              // The input unmounts on blur; the Edit amount button that replaces it takes focus.
+                              if (e.key === 'Enter') { amountRefocus.current = true; e.currentTarget.blur(); }
+                              else if (e.key === 'Escape') { e.stopPropagation(); amountCancelled.current = true; amountRefocus.current = true; e.currentTarget.blur(); }
                             }}
                             className="w-44 h-11 px-3 rounded-[11px] bg-surface-2 border border-primary text-content text-[22px] font-extrabold tabular-nums text-right outline-none" />
                         ) : !isSplit && canEdit ? (
                           <button type="button" title="Edit amount"
+                            ref={(el) => { if (el && amountRefocus.current) { amountRefocus.current = false; el.focus(); } }}
                             className="text-[28px] font-extrabold tracking-tight leading-none text-left cursor-pointer hover:opacity-80 rounded-[6px] outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                             onClick={() => { setDetailAmount(displayAmount(detail)); amountCancelled.current = false; setAmountEditing(true); }}>
                             <Money amount={detail.amount} transfer={isTransfer} />

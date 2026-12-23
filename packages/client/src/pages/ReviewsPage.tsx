@@ -11,6 +11,7 @@ import { ownerColor, initOwnerSlots } from '../components/badges';
 import PageHeader from '../components/PageHeader';
 import { ListRow } from '../components/ListRow';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { useDialogLayer } from '../hooks/useDialogLayer';
 import { formatMoney } from '@ledger/shared';
 import { Money } from '../components/Money';
 import LoadError from '../components/LoadError';
@@ -54,13 +55,17 @@ const colorVar = (s: string) => `var(${AV_COLOR[initialOf(s)] || '--c-blue'})`;
 /** Sentinel id for the "Unassigned" bucket in the Users filter. */
 const UNASSIGNED = 0;
 const FOCUS_RING = 'outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring';
+/** The button that opened a row's picker: the one beside the picker in its cell. */
+const pickerOpener = (inside: Element) =>
+  inside.closest('[data-row-picker]')?.parentElement?.querySelector<HTMLElement>(':scope > button') ?? null;
 /** Escape closes a row's picker and hands focus back to the button that opened it. */
 const closeOnEscape = (e: ReactKeyboardEvent<HTMLDivElement>, close: () => void) => {
   if (e.key !== 'Escape') return;
   e.stopPropagation();
   close();
-  (e.currentTarget.parentElement?.querySelector(':scope > button') as HTMLElement | null)?.focus();
+  pickerOpener(e.currentTarget)?.focus();
 };
+const reviewRowEl = (id: number | null) => (id == null ? null : document.querySelector<HTMLElement>(`[data-review-row="${id}"]`));
 const tint = (v: string) => `color-mix(in srgb, ${v} 16%, transparent)`;
 const parseDate = (ymd: string) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1); };
 const isYmd = (v: string | null): v is string => {
@@ -129,12 +134,35 @@ export default function ReviewsPage() {
   const [detailNote, setDetailNote] = useState('');
   const [detailReviewNote, setDetailReviewNote] = useState('');
 
+  // Desktop drawer as a dialog: focus moves in, Tab stays inside, and focus returns to its row.
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useDialogLayer(drawerRef, detail !== null && !isMobile, () => setDetail(null));
+
+  // Keyboard place in the desktop list. A row that leaves (categorized or marked reviewed)
+  // takes the focused control with it, so focus moves to the row that took its place.
+  const placeRef = useRef<{ id: number; next: number | null } | null>(null);
+  const notePlace = (id: number) => {
+    const ids = [...document.querySelectorAll<HTMLElement>('[data-review-row]')].map((el) => Number(el.dataset.reviewRow));
+    const i = ids.indexOf(id);
+    placeRef.current = { id, next: ids[i + 1] ?? ids[i - 1] ?? null };
+  };
+
   const closeAll = useCallback(() => { setMenu(null); setEditAssign(null); setEditCat(null); }, []);
   useEffect(() => {
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { if (detail) setDetail(null); else closeAll(); } };
     document.addEventListener('keydown', esc);
     return () => document.removeEventListener('keydown', esc);
   }, [closeAll, detail]);
+  const detailOpen = detail !== null;
+  useEffect(() => {
+    const place = placeRef.current;
+    if (!place || detailOpen) return;
+    placeRef.current = null;
+    // Only when the row went and took focus with it; never pull focus from where the person
+    // moved on to.
+    if (reviewRowEl(place.id) || (document.activeElement && document.activeElement !== document.body)) return;
+    reviewRowEl(place.next)?.focus();
+  }, [rows, detailOpen]);
 
   const loadSeqRef = useRef(0);
   const loadedRef = useRef(false);
@@ -274,7 +302,7 @@ export default function ReviewsPage() {
       setDetail(r.data); setDetailNote(r.data.note ?? ''); setDetailReviewNote(r.data.review?.note ?? '');
     } catch { /* leave panel */ }
   };
-  const openPanel = (id: number) => { setDetail({ id } as DetailTxn); refetchDetail(id); };
+  const openPanel = (id: number) => { notePlace(id); setDetail({ id } as DetailTxn); refetchDetail(id); };
 
   const resetFilters = () => { clearPeriod(); setDateFilter('all'); setSelUsers(new Set()); setSearch(''); setSearchOpen(false); };
   const periodLabel = period ? `${parseDate(period.from).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} – ${parseDate(period.to).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : '';
@@ -443,7 +471,7 @@ export default function ReviewsPage() {
                     );
                   }
                   return (
-                    <div key={r.reviewId} role="button" tabIndex={0} onClick={() => openPanel(t.id)}
+                    <div key={r.reviewId} data-review-row={t.id} role="button" tabIndex={0} onClick={() => openPanel(t.id)}
                       onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openPanel(t.id); } }}
                       className="group flex items-center gap-3.5 px-6 h-[60px] border-b border-line cursor-pointer hover:bg-surface-2 transition-colors outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                       <VendorAvatar name={mLabel} src={t.merchant?.logoUrl || undefined} color={colorVar(mLabel)} size={30} />
@@ -464,11 +492,11 @@ export default function ReviewsPage() {
                           {canEdit && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2" className="flex-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"><path d="m6 9 6 6 6-6" /></svg>}
                         </button>
                         {editCat === t.id && (
-                          <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => closeOnEscape(e, () => setEditCat(null))} className="absolute top-9 left-0 z-[60] w-64 bg-elevated border border-line-strong rounded-[12px] shadow-md overflow-hidden">
+                          <div data-row-picker onClick={(e) => e.stopPropagation()} onKeyDown={(e) => closeOnEscape(e, () => setEditCat(null))} className="absolute top-9 left-0 z-[60] w-64 bg-elevated border border-line-strong rounded-[12px] shadow-md overflow-hidden">
                             <div className="p-2 border-b border-line"><input autoFocus value={catSearch} onChange={(e) => setCatSearch(e.target.value)} placeholder="Search categories…" className="w-full h-9 px-3 rounded-lg bg-surface-2 border border-line text-content text-sm outline-none" /></div>
                             <div className="max-h-60 overflow-y-auto p-1.5">
                               {catMatches.map((c) => (
-                                <button key={c.id} onClick={() => setTxnCategory(t, c.id)} className="flex items-center gap-2.5 w-full text-left px-3 py-2 rounded-lg text-sm text-content hover:bg-surface-2">
+                                <button key={c.id} onClick={() => { notePlace(t.id); setTxnCategory(t, c.id); }} className="flex items-center gap-2.5 w-full text-left px-3 py-2 rounded-lg text-sm text-content hover:bg-surface-2">
                                   <span className="text-[15px] leading-none">{getCategoryEmoji(c.sub_name, c.group_name)}</span>
                                   <span className="truncate">{c.sub_name}</span>
                                   <span className="ml-auto text-xs text-content-3 truncate">{c.group_name}</span>
@@ -489,12 +517,12 @@ export default function ReviewsPage() {
                           {canEdit && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2" className="flex-none"><path d="m6 9 6 6 6-6" /></svg>}
                         </button>
                         {editAssign === t.id && (
-                          <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => closeOnEscape(e, () => setEditAssign(null))} className="absolute top-[42px] left-0 z-[60] w-[210px] bg-elevated border border-line-strong rounded-[12px] shadow-md p-1.5">
+                          <div data-row-picker onClick={(e) => e.stopPropagation()} onKeyDown={(e) => closeOnEscape(e, () => setEditAssign(null))} className="absolute top-[42px] left-0 z-[60] w-[210px] bg-elevated border border-line-strong rounded-[12px] shadow-md p-1.5">
                             <div className="px-2 pt-1 pb-1.5 font-mono text-[10px] tracking-[0.08em] uppercase text-content-3">Reassign to</div>
                             {users.map((u, ui) => {
                               const cur = r.assignee?.id === u.id;
                               return (
-                                <button type="button" key={u.id} autoFocus={ui === 0} aria-pressed={cur} onClick={() => reassign(t.id, u.id)} className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-sm font-semibold text-left cursor-pointer outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" style={{ color: cur ? 'var(--primary)' : 'var(--text)', background: cur ? 'color-mix(in srgb, var(--primary) 12%, transparent)' : 'transparent' }}>
+                                <button type="button" key={u.id} autoFocus={ui === 0} aria-pressed={cur} onClick={(e) => { notePlace(t.id); pickerOpener(e.currentTarget)?.focus(); reassign(t.id, u.id); }} className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-sm font-semibold text-left cursor-pointer outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" style={{ color: cur ? 'var(--primary)' : 'var(--text)', background: cur ? 'color-mix(in srgb, var(--primary) 12%, transparent)' : 'transparent' }}>
                                   <Avatar seed={u.displayName} color={ownerColor(u.id)} size={22} font={10} />{u.displayName}
                                 </button>
                               );
@@ -505,7 +533,7 @@ export default function ReviewsPage() {
                       </div>
                       <div className="min-w-[112px] flex-none text-right font-bold text-[15px]">{amt}</div>
                       {canEdit && (
-                        <button type="button" onClick={(e) => { e.stopPropagation(); resolve([t.id]); }} aria-label="Mark reviewed" title="Mark reviewed"
+                        <button type="button" onClick={(e) => { e.stopPropagation(); notePlace(t.id); resolve([t.id]); }} aria-label="Mark reviewed" title="Mark reviewed"
                           className={`w-9 h-9 flex-none flex items-center justify-center rounded-[10px] cursor-pointer opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity ${FOCUS_RING}`}
                           style={{ background: 'color-mix(in srgb, var(--positive) 15%, transparent)', border: '1px solid color-mix(in srgb, var(--positive) 40%, transparent)', color: 'var(--positive)' }}>
                           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12l5 5L20 6" /></svg>
@@ -622,7 +650,8 @@ export default function ReviewsPage() {
         return (
           <>
             <div className="fixed inset-0 z-[70]" style={{ background: 'var(--bg-modal)' }} onClick={() => setDetail(null)} />
-            <div className="fixed top-0 right-0 bottom-0 z-[80] w-[420px] max-w-[calc(100vw-24px)] bg-surface border-l border-line shadow-md overflow-y-auto">
+            <div ref={drawerRef} role="dialog" aria-modal="true" aria-label={loaded ? label : 'Transaction'}
+              className="fixed top-0 right-0 bottom-0 z-[80] w-[420px] max-w-[calc(100vw-24px)] bg-surface border-l border-line shadow-md overflow-y-auto">
               <div className="p-5">
             <div className="flex items-start justify-between gap-3 mb-5">
               <div className="flex items-center gap-3 min-w-0">
@@ -638,7 +667,7 @@ export default function ReviewsPage() {
                   )}
                 </div>
               </div>
-              <button onClick={() => setDetail(null)} className="shrink-0 w-8 h-8 flex items-center justify-center rounded-full bg-surface-2 border border-line-strong text-content-2"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+              <button onClick={() => setDetail(null)} aria-label="Close" className="shrink-0 w-8 h-8 flex items-center justify-center rounded-full bg-surface-2 border border-line-strong text-content-2"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
             </div>
 
                 {content}
