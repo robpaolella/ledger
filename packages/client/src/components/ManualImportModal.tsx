@@ -64,7 +64,7 @@ export default function ManualImportModal({ onClose, onImported }: { onClose: ()
 
     setBusy(true);
     try {
-      const sync = await apiFetch<{ data: { transactions: SyncCandidate[]; balanceUpdates: BalanceUpdate[]; holdingsUpdates: HoldingsUpdate[] } }>(
+      const sync = await apiFetch<{ data: { transactions: SyncCandidate[]; balanceUpdates: BalanceUpdate[]; holdingsUpdates: HoldingsUpdate[]; failures?: { label: string }[] } }>(
         '/simplefin/sync',
         { method: 'POST', body: JSON.stringify({ startDate, endDate }) },
       );
@@ -100,7 +100,15 @@ export default function ManualImportModal({ onClose, onImported }: { onClose: ()
       if (commit.data.transactionsImported > 0) parts.push(`${commit.data.transactionsImported} transaction${commit.data.transactionsImported === 1 ? '' : 's'}`);
       if (commit.data.balancesUpdated > 0) parts.push(`${commit.data.balancesUpdated} balance${commit.data.balancesUpdated === 1 ? '' : 's'}`);
       const dupeNote = skipped > 0 ? ` (${skipped} duplicate${skipped === 1 ? '' : 's'} skipped)` : '';
-      addToast(parts.length ? `Imported ${parts.join(' + ')}${dupeNote}` : `No new transactions in that range${dupeNote}`);
+      const summary = parts.length ? `Imported ${parts.join(' + ')}${dupeNote}` : `No new transactions in that range${dupeNote}`;
+      // A connection SimpleFIN could not reach contributes nothing, so "no new
+      // transactions" alone would hide the failure.
+      const failed = sync.data.failures ?? [];
+      if (failed.length > 0) {
+        addToast(`${summary}. ${failed.length === 1 ? '1 connection' : `${failed.length} connections`} could not be fetched: ${failed.map((f) => f.label).join(', ')}.`, 'error');
+      } else {
+        addToast(summary);
+      }
       onImported();
       onClose();
     } catch {
