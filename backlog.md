@@ -102,9 +102,11 @@
 - Release re-audit low (v2.0.0): the phone drawer's Settings link and Sign out button are 40×40, under the 44px rule for drawer rows.
 - Release re-audit low (v2.0.0): over-budget notification titles are cut ("Over budget: Daily Living: Dining/Eatin…"); the body repeats the full name.
 - Release re-audit low (v2.0.0): phone Settings → Merchants cuts long names beside the Edit button ("Larkspindle Property …"), and the phone Review detail sheet's header cuts the account name before its last four.
-- Release re-audit low (v2.0.0): after Escape, the Add user window returns focus to the page instead of the Add user button.
+- Release re-audit low (v2.0.0): after Escape, an Add user window opened from the keyboard returns focus to the page instead of the Add user button (opened by mouse it returns correctly); its name field takes focus before `useDialogLayer` reads the opener.
 - Release re-audit low (v2.0.0): Jane's Visa account chart steps its y-axis unevenly ($210, $211, $212, $213, $215) on a nearly flat balance.
 - Release re-audit low (v2.0.0): the Security password fields and the Profile username field have no accessible name, because the Settings `Field` label is a div; the app also has no main landmark or skip link.
 - Release re-audit low (v2.0.0): Edit merchant shows "No rule — categorize each time" for a merchant whose rule targets a transfer category, while its remove button and hint say a rule exists (sample: Larkspindle Finance).
 - Release re-audit low (v2.0.0): account detail's Summary still reads "Last update —" right after Update balance, and the Budget category detail cuts long merchant names with room to spare.
 - Release re-audit low (v2.0.0): on an empty app the desktop Review header shows the warning pill "⚠ 0 to review", and Recurring reads "$0.00 due date passed" for Income and Bills.
+- Release re-audit low (v2.0.0): Bank Sync review's notice counts connections ("7 connections could not be fetched") while the Fetch button above it counts accounts ("Fetch transactions (6)").
+- Release re-audit low (v2.0.0): right after choosing an "Always categorize as" category, Edit merchant keeps the "Pick a category…" hint and shows no remove-rule button until reopened, because `setRule` updates `rule_category_id` but not `rule_id`; the rule itself saves.
