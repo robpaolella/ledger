@@ -88,7 +88,9 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
 // `keepAlias` (default true) also records source.name → target in merchant_aliases,
 // so imports that normalize to the merged-away name keep landing on the target
 // instead of recreating it (see db/merchants.ts resolveMerchantId).
-router.post('/merge', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+// Merge and delete rewrite every past transaction of a merchant at once, so they need
+// bulk edit, not just edit (PRODUCT.md, Member permissions).
+router.post('/merge', requirePermission('transactions.bulk_edit'), (req: Request, res: Response) => {
   try {
     const body = req.body as { sourceId?: number | string; targetId?: number | string; keepAlias?: boolean };
     const sourceId = Number(body.sourceId), targetId = Number(body.targetId), keepAlias = body.keepAlias;
@@ -147,7 +149,7 @@ router.post('/merge', requirePermission('transactions.edit'), (req: Request, res
 });
 
 // DELETE /api/merchants/:id — unlink from transactions, then remove
-router.delete('/:id', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+router.delete('/:id', requirePermission('transactions.bulk_edit'), (req: Request, res: Response) => {
   try {
     const id = parseInt(req.params.id as string, 10);
     const existing = db.select().from(merchants).where(eq(merchants.id, id)).all();

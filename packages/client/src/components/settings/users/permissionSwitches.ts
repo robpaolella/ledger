@@ -4,9 +4,9 @@ export const PERMISSION_GROUPS: { label: string; permissions: { key: string; lab
     label: 'Transactions',
     permissions: [
       { key: 'transactions.create', label: 'Add transactions', desc: 'Enter transactions by hand' },
-      { key: 'transactions.edit', label: 'Edit transactions, merchants, rules and Review', desc: 'Change categories, notes and splits; edit and merge merchants; delete rules; resolve Review items' },
+      { key: 'transactions.edit', label: 'Edit transactions, merchants, rules and Review', desc: 'Change categories, notes and splits; edit merchants; set and delete rules for new transactions; resolve Review items' },
       { key: 'transactions.delete', label: 'Delete transactions', desc: 'Remove transactions for good' },
-      { key: 'transactions.bulk_edit', label: 'Edit many at once', desc: 'Select several transactions and change or delete them together' },
+      { key: 'transactions.bulk_edit', label: 'Edit many at once', desc: 'Select several transactions and change or delete them together; merge or delete merchants; apply a rule to past transactions' },
     ],
   },
   {

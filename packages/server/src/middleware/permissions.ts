@@ -111,6 +111,22 @@ export function requirePermission(permission: string) {
   return requireAnyPermission(permission);
 }
 
+/** Whether the user holds the permission, for a route that needs it only for one option of a request. */
+export function userHasPermission(user: { userId: number; role: string }, permission: string): boolean {
+  // Owners and admins have all permissions
+  if (user.role === 'owner' || user.role === 'admin') return true;
+  return loadPermissions(user.userId).get(permission) === true;
+}
+
+/** The 403 answer every permission check sends. */
+export function denyPermission(res: Response, permission: string): void {
+  res.status(403).json({
+    error: 'Forbidden',
+    message: "You don't have permission to perform this action",
+    requiredPermission: permission,
+  });
+}
+
 /** Middleware: require at least one of the permissions. Admins bypass all permission checks. */
 export function requireAnyPermission(...permissions: string[]) {
   return (req: Request, res: Response, next: NextFunction): void => {
@@ -119,22 +135,12 @@ export function requireAnyPermission(...permissions: string[]) {
       return;
     }
 
-    // Owners and admins have all permissions
-    if (req.user.role === 'owner' || req.user.role === 'admin') {
+    const user = req.user;
+    if (permissions.some((p) => userHasPermission(user, p))) {
       next();
       return;
     }
 
-    const perms = loadPermissions(req.user.userId);
-    if (permissions.some((p) => perms.get(p))) {
-      next();
-      return;
-    }
-
-    res.status(403).json({
-      error: 'Forbidden',
-      message: "You don't have permission to perform this action",
-      requiredPermission: permissions[0],
-    });
+    denyPermission(res, permissions[0]);
   };
 }

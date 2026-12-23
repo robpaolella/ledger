@@ -965,18 +965,22 @@ export default function TransactionsPage() {
   // Clear every active filter (search + date + filters) without opening a popover.
   const clearAll = () => { setSearch(''); setSearchOpen(false); clearDate(); clearFilters(); };
 
-  // Persist "always categorize {merchant} as {category}" + back-apply to existing rows.
+  // Persist "always categorize {merchant} as {category}". Back-applying it to existing
+  // rows changes many at once, so only people with bulk edit do that.
   const applyMerchantRule = async () => {
     if (!ruleSuggest) return;
-    const { merchantId, categoryId } = ruleSuggest;
+    const { merchantId, merchantName, categoryId } = ruleSuggest;
+    const applyToExisting = hasPermission('transactions.bulk_edit');
     setRuleSuggest(null);
     try {
       const res = await apiFetch<{ data: { affected: number } }>('/category-rules', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchType: 'merchant', pattern: String(merchantId), categoryId, applyToExisting: true }),
+        body: JSON.stringify({ matchType: 'merchant', pattern: String(merchantId), categoryId, applyToExisting }),
       });
       const n = res.data.affected;
-      addToast(`Rule saved — ${n} matching transaction${n === 1 ? '' : 's'} updated`, 'success');
+      addToast(applyToExisting
+        ? `Rule saved — ${n} matching transaction${n === 1 ? '' : 's'} updated`
+        : `Rule saved — new ${merchantName} transactions will use it`, 'success');
       await loadTransactions();
     } catch {
       addToast('Failed to save rule', 'error');
