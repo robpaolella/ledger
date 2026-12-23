@@ -2363,7 +2363,8 @@ export default function TransactionsPage() {
                           <CurrencyInput allowNegative autoFocus value={detailAmount} onChange={setDetailAmount} onBlur={commitAmount}
                             onKeyDown={(e) => {
                               // The input unmounts on blur; the Edit amount button that replaces it takes focus.
-                              if (e.key === 'Enter') { amountRefocus.current = true; e.currentTarget.blur(); }
+                              // preventDefault on Enter: otherwise the key's keypress lands on that button and reopens the edit.
+                              if (e.key === 'Enter') { e.preventDefault(); amountRefocus.current = true; e.currentTarget.blur(); }
                               else if (e.key === 'Escape') { e.stopPropagation(); amountCancelled.current = true; amountRefocus.current = true; e.currentTarget.blur(); }
                             }}
                             className="w-44 h-11 px-3 rounded-[11px] bg-surface-2 border border-primary text-content text-[22px] font-extrabold tabular-nums text-right outline-none" />

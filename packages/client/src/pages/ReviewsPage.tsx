@@ -163,6 +163,15 @@ export default function ReviewsPage() {
     if (reviewRowEl(place.id) || (document.activeElement && document.activeElement !== document.body)) return;
     reviewRowEl(place.next)?.focus();
   }, [rows, detailOpen]);
+  // Mark reviewed inside the open transaction removes its own button once the reviewed
+  // transaction reloads; focus then stays in that window instead of falling to the page.
+  const reviewedFrom = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const dialog = reviewedFrom.current;
+    if (!dialog || !detail || detail.needsReview) return;
+    reviewedFrom.current = null;
+    if (dialog.isConnected && (!document.activeElement || document.activeElement === document.body)) dialog.querySelector<HTMLElement>('button')?.focus();
+  }, [detail]);
 
   const loadSeqRef = useRef(0);
   const loadedRef = useRef(false);
@@ -601,7 +610,7 @@ export default function ReviewsPage() {
                 <div className="rounded-[12px] border p-3 mb-5" style={{ borderColor: d.needsReview ? 'color-mix(in srgb, var(--warning) 45%, var(--line))' : 'var(--line)', background: d.needsReview ? 'color-mix(in srgb, var(--warning) 8%, transparent)' : 'transparent' }}>
                   <div className="flex items-center justify-between gap-2 mb-3">
                     <span className="text-[13px] font-semibold" style={{ color: d.needsReview ? 'var(--warning)' : 'var(--text-2)' }}>{d.needsReview ? (REASON_LABEL[d.review?.reason ?? ''] ?? 'Marked to review') : 'No review needed'}</span>
-                    {d.needsReview && <button onClick={() => resolve([d.id])} className="h-8 max-md:h-11 px-3 rounded-lg bg-primary text-on-primary font-bold text-[13px] shrink-0">Mark reviewed</button>}
+                    {d.needsReview && <button onClick={(e) => { reviewedFrom.current = e.currentTarget.closest<HTMLElement>('[role=dialog]'); resolve([d.id]); }} className="h-8 max-md:h-11 px-3 rounded-lg bg-primary text-on-primary font-bold text-[13px] shrink-0">Mark reviewed</button>}
                   </div>
                   {d.needsReview && (
                     <>
