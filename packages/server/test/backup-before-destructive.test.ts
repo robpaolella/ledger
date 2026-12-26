@@ -111,6 +111,34 @@ describe('backup before the row-deleting startup migrations', () => {
     } finally { db.close(); }
   });
 
+  it('backs up a v1.0.2 database before the Contributions tables are added, and the copy upgrades cleanly', () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-backup-contrib-'));
+    const file = path.join(tmpDir, 'ledger.db');
+    fs.copyFileSync(FIXTURE, file);
+    const db = new Database(file);
+    db.pragma('foreign_keys = ON');
+    db.pragma('journal_mode = WAL');
+    const hasTable = (d: Database.Database, t: string) => count(d, `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${t}'`) === 1;
+    try {
+      db.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Savings', 'Vacation', 'Savings: Vacation', 'savings')").run();
+      expect(hasTable(db, 'contribution_setups')).toBe(false);
+      runMigrations(db);
+
+      expect(hasTable(db, 'contribution_setups')).toBe(true);
+      const [name] = backups(tmpDir);
+      const copy = path.join(tmpDir, 'restored.db');
+      fs.copyFileSync(path.join(tmpDir, 'backups', name), copy);
+      const r = new Database(copy);
+      try {
+        expect(count(r, SAVINGS_ROWS)).toBe(1);
+        expect(hasTable(r, 'contribution_setups')).toBe(false);
+        runMigrations(r, { backupDir: path.join(tmpDir, 'second-backups') });
+        expect(hasTable(r, 'contribution_setups')).toBe(true);
+        expect(count(r, SAVINGS_ROWS)).toBe(0);
+      } finally { r.close(); }
+    } finally { db.close(); }
+  }, 30_000);
+
   it.each([['savings' as Kind], ['twin' as Kind]])('takes a backup when only the %s migration has work', (kind) => {
     const { db, dir } = pendingDb([kind]);
     try {
