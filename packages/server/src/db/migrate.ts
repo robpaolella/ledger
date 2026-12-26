@@ -49,6 +49,8 @@ import {
   createBackupGate, savingsRetirePending, transferDedupePending, type MigrationOptions,
 } from './backup-before-destructive.js';
 
+import { migrateContributions } from './migrate-contributions.js';
+
 export function runMigrations(sqlite: Database.Database, options: MigrationOptions = {}): void {
   // The two row-deleting migrations below run only once a verified copy of the database exists.
   const backup = createBackupGate(sqlite, options);
@@ -90,6 +92,7 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   migrateTransferLinks(sqlite);         // transfer_links — the two legs of one money movement
   migrateDailySync(sqlite);             // simplefin_connections.sync_* (per-connection sync state)
   migrateNotificationPrefs(sqlite);     // users.over_budget_alerts (per-person alert choice)
+  migrateContributions(sqlite);         // contribution_setups (+ accounts): tracked Transfers categories; before the category folds below
 
   // Backfill/refresh transfer links on boot: cheap (bucketed by amount) and
   // self-healing, so history and anything imported outside a sync gets paired too.

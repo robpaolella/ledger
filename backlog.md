@@ -110,3 +110,7 @@
 - Release re-audit low (v2.0.0): on an empty app the desktop Review header shows the warning pill "⚠ 0 to review", and Recurring reads "$0.00 due date passed" for Income and Bills.
 - Release re-audit low (v2.0.0): Bank Sync review's notice counts connections ("7 connections could not be fetched") while the Fetch button above it counts accounts ("Fetch transactions (6)").
 - Release re-audit low (v2.0.0): right after choosing an "Always categorize as" category, Edit merchant keeps the "Pick a category…" hint and shows no remove-rule button until reopened, because `setRule` updates `rule_category_id` but not `rule_id`; the rule itself saves.
+- Count payroll contributions (401(k), HSA) from the investment accounts' own activity in Contributions (from #414).
+- Add a "Contribution" Type to the Reports CSV (from #414).
+- Show a destination on the Transactions page for one-sided contributions (from #414).
+- Settings → Contributions rows are `role="button"` containing a nested Edit button, which a screen reader may not announce; use a single labelled control per row (reviewer's follow-up, PR #439).
