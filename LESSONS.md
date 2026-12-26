@@ -298,3 +298,23 @@ loaders that seed React state can't return `undefined`.
 like the problem.
 **Rule going forward:** Red over-budget styling goes only on actual spend values and
 progress indicators, never on budgeted amounts.
+
+### A name that may not be cut must not shrink (2026-12-22)
+**Problem:** Dashboard merchant names showed an ellipsis with room to spare: the row's flex
+layout shrank the name by under a pixel, which is enough for `truncate` to draw "…".
+`scrollWidth > clientWidth` checks miss this because both round to whole pixels.
+**Rule going forward:** Give the text that must stay whole a box that does not shrink
+(`flex-none`, capped with a `max-w-`), and let the secondary text take the rest and
+truncate. To find clipped text, compare a `Range` around its contents (fractional,
+unclipped width) with the element's box.
+
+### A clickable row needs a link or button, and a ring that shows (2026-12-22)
+**Problem:** Account rows and the Dashboard transaction rows were `div`s with `onClick`, so
+Tab skipped them and keyboard users could not open an account at all. Rows that were
+focusable drew no focus ring: under Tailwind 4, `outline-none` sets the outline style to
+none, and `focus-visible:outline-2` only changes the width.
+**Rule going forward:** A row that navigates is a `Link`; a row or cell that opens
+something is a `button` (or `role="button"` with `tabIndex={0}` and Enter/Space). Write the
+ring as `outline-none focus-visible:outline-solid focus-visible:outline-2
+focus-visible:outline-ring`. Check with real Tab presses that focus reaches the row and
+the ring is visible.

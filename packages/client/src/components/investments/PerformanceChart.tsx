@@ -42,8 +42,9 @@ export default function PerformanceChart({ dates, series, height: heightProp }: 
     [series, dates],
   );
 
-  // Phones: smaller labels and room at the right so the last date is never cut off.
-  const pad = isMobile ? { left: 52, right: 28, top: 12, bottom: 30 } : { left: 70, right: 8, top: 12, bottom: 36 };
+  // The last date label is centred on the plot's right edge, so the right padding
+  // must hold half its width ("Dec 22" is about 42px at 13px) or it is cut off.
+  const pad = isMobile ? { left: 52, right: 28, top: 12, bottom: 30 } : { left: 70, right: 28, top: 12, bottom: 36 };
   const axisSize = isMobile ? 11 : 13;
   const plotW = Math.max(1, width - pad.left - pad.right);
   const plotH = Math.max(1, height - pad.top - pad.bottom);

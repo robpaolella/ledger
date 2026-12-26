@@ -32,6 +32,8 @@ function Avatar({ m, size = 40 }: { m: Merchant; size?: number }) {
 export default function MerchantsPanel() {
   const { hasPermission } = useAuth();
   const canEdit = hasPermission('transactions.edit');
+  // Merge, delete and applying a rule to past transactions change many rows at once.
+  const canBulk = hasPermission('transactions.bulk_edit');
   const { addToast } = useToast();
   const [merchants, setMerchants] = useState<Merchant[]>([]);
   const [loading, setLoading] = useState(true);
@@ -74,10 +76,10 @@ export default function MerchantsPanel() {
     try {
       const res = await apiFetch<{ data: { affected: number } }>('/category-rules', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchType: 'merchant', pattern: String(edit.id), categoryId, applyToExisting: true }),
+        body: JSON.stringify({ matchType: 'merchant', pattern: String(edit.id), categoryId, applyToExisting: canBulk }),
       });
       const n = res.data.affected;
-      addToast(`Rule saved — ${n} transaction${n === 1 ? '' : 's'} updated`, 'success');
+      addToast(canBulk ? `Rule saved — ${n} transaction${n === 1 ? '' : 's'} updated` : 'Rule saved for new transactions', 'success');
       await load();
       setEdit((prev) => (prev ? { ...prev, rule_category_id: categoryId } : prev));
     } catch { addToast('Failed to save rule', 'error'); }
@@ -162,10 +164,14 @@ export default function MerchantsPanel() {
     finally { setBusy(false); }
   };
 
+  const description = canBulk
+    ? 'Every merchant from your transaction history. Edit how one displays throughout Ledger, set a rule for how it’s categorized, or merge merchants you don’t need.'
+    : 'Every merchant from your transaction history. Edit how one displays throughout Ledger, or set a rule for how it’s categorized.';
+
   if (loadFailed) {
     return (
       <div className="flex flex-col gap-[22px]">
-        <PanelHeader title="Merchants" description="Every merchant from your transaction history. Edit how one displays throughout Ledger, set a rule for how it’s categorized, or merge merchants you don’t need." />
+        <PanelHeader title="Merchants" description={description} />
         <LoadError onRetry={load} />
       </div>
     );
@@ -174,7 +180,7 @@ export default function MerchantsPanel() {
   return (
     <div>
       <div className="mb-[22px]">
-        <PanelHeader title="Merchants" description="Every merchant from your transaction history. Edit how one displays throughout Ledger, set a rule for how it’s categorized, or merge merchants you don’t need." />
+        <PanelHeader title="Merchants" description={description} />
       </div>
 
       <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
@@ -229,7 +235,7 @@ export default function MerchantsPanel() {
         <ResponsiveModal isOpen onClose={() => setEdit(null)} title="Edit merchant" maxWidth="460px"
           footer={(
             <div className="flex items-center gap-2.5">
-              {!isMobile && <Button variant="danger" onClick={startMerge}>Merge &amp; delete</Button>}
+              {!isMobile && canBulk && <Button variant="danger" onClick={startMerge}>Merge &amp; delete</Button>}
               <div className={`ml-auto flex items-center gap-2.5 ${isMobile ? 'w-full' : ''}`}>
                 <Button variant="secondary" onClick={() => setEdit(null)} className={isMobile ? 'flex-1' : ''}>Cancel</Button>
                 <Button onClick={saveName} loading={busy} className={isMobile ? 'flex-1' : ''}>{busy ? 'Saving…' : 'Save changes'}</Button>
@@ -255,9 +261,13 @@ export default function MerchantsPanel() {
                 from the prompt after recategorizing a transaction. */}
             <Field
               label="Always categorize as"
-              hint={edit.rule_id != null
-                ? 'New and existing transactions from this merchant use this category. Clear it to choose per transaction again.'
-                : 'Pick a category to apply it to this merchant’s transactions from now on.'}
+              hint={!canBulk
+                ? (edit.rule_id != null
+                  ? 'New transactions from this merchant use this category. Clear it to choose per transaction again.'
+                  : 'Pick a category for this merchant’s new transactions. Past ones keep their category.')
+                : edit.rule_id != null
+                  ? 'New and existing transactions from this merchant use this category. Clear it to choose per transaction again.'
+                  : 'Pick a category to apply it to this merchant’s transactions from now on.'}
             >
               <div className="flex items-center gap-2">
                 <SelectShell className="flex-1 min-w-0">
@@ -298,7 +308,7 @@ export default function MerchantsPanel() {
                 </div>
               </Field>
             )}
-            {isMobile && (
+            {isMobile && canBulk && (
               <button type="button" onClick={startMerge} className="flex items-center gap-3 mt-1 px-3.5 py-3 min-h-11 rounded-[12px] text-negative text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                 <svg className="shrink-0" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3v6a6 6 0 0 0 6 6h6M15 12l3 3-3 3M6 21v-6" /></svg>
                 <span className="flex-1 min-w-0">

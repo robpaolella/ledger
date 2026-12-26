@@ -37,7 +37,7 @@ export function ListRow({
         e.preventDefault(); // Space must not scroll the page
         onClick();
       } : undefined}
-      className={`flex items-center gap-3 px-4 min-h-16 py-2.5 border-t border-line first:border-t-0 ${clickable ? 'cursor-pointer active:bg-surface-2 hover:bg-surface-2/40 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring' : ''} ${className}`}
+      className={`flex items-center gap-3 px-4 min-h-16 py-2.5 border-t border-line first:border-t-0 ${clickable ? 'cursor-pointer active:bg-surface-2 hover:bg-surface-2/40 outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring' : ''} ${className}`}
     >
       {leading ?? (avatar && <VendorAvatar name={avatar.name} src={avatar.src || undefined} color={avatar.color} size={avatar.size ?? 36} />)}
       <div className="flex-1 min-w-0">

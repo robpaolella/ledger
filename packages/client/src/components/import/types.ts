@@ -41,6 +41,13 @@ export interface ImpSyncRow {
   isDismissedTransfer: boolean;
 }
 
+/** A connection a Bank Sync fetch could not reach, as the server reports it. */
+export interface SyncFailure {
+  connectionId: number;
+  label: string;
+  message: string;           // a plain sentence, never the raw error
+}
+
 /** A candidate transaction from a CSV import (CSV review). */
 export interface ImpCsvRow {
   date: string;              // 'YYYY-MM-DD'

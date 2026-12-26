@@ -19,6 +19,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import Dropdown from '../components/Dropdown';
 import Calendar from '../components/Calendar';
 import Popover from '../components/Popover';
+import { accountShortName } from '../lib/accounts';
 import MerchantPicker, { type MerchantOption } from '../components/MerchantPicker';
 
 type Kind = 'monthly' | 'semi_monthly' | 'biweekly' | 'weekly' | 'every_n_months' | 'custom_months';
@@ -217,7 +218,7 @@ export default function RecurringPage() {
           <div className="font-semibold text-[15px] truncate">{o.label}</div>
           <div className="text-[12px] text-content-3 flex items-center gap-1 min-w-0">
             <span className="shrink-0">{cadenceLabel(items.find((i) => i.id === o.itemId) ?? { freq_kind: o.frequency, interval: null, months_json: null })}</span>
-            {o.accountName && <span className="md:hidden flex items-center gap-1 min-w-0">· {acctAvatar(o, 16)}<span className="truncate">{o.accountName}</span></span>}
+            {o.accountName && <span className="md:hidden flex items-center gap-1 min-w-0">· {acctAvatar(o, 16)}<span className="truncate">{accountShortName({ name: o.accountName, lastFour: o.accountLastFour })}</span></span>}
           </div>
         </div>
         <div className="hidden md:block w-[92px] shrink-0">
@@ -611,6 +612,7 @@ function RecurringModal({ item, cats, accts, merchants, onClose, onSaved }: {
   const [day2, setDay2] = useState<number>(initDays[1] ?? 15);
   const [interval, setIntervalN] = useState<number>(item?.interval ?? 3);
   const [months, setMonths] = useState<number[]>((() => { try { return JSON.parse(item?.months_json ?? '[]') as number[]; } catch { return []; } })());
+  const isMobile = useIsMobile();
   const [startDate, setStartDate] = useState<string>(item?.start_date ?? todayYmd());
   const [status, setStatus] = useState<'active' | 'paused'>(item?.status ?? 'active');
   const [saving, setSaving] = useState(false);
@@ -757,7 +759,7 @@ function RecurringModal({ item, cats, accts, merchants, onClose, onSaved }: {
             <div className="relative">
               <button type="button" onClick={() => setDateOpen((o) => !o)} aria-haspopup="dialog" aria-expanded={dateOpen}
                 className={`${fieldCls} flex items-center justify-between gap-2 text-left cursor-pointer`}>
-                <span className={`truncate ${startDate ? 'text-content' : 'text-content-3'}`}>{startDate ? new Date(startDate + 'T00:00:00').toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : 'Choose date…'}</span>
+                <span className={`truncate ${startDate ? 'text-content' : 'text-content-3'}`}>{startDate ? new Date(startDate + 'T00:00:00').toLocaleDateString('en-US', { year: 'numeric', month: isMobile ? 'short' : 'long', day: 'numeric' }) : 'Choose date…'}</span>
                 <svg className="shrink-0" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="1.8" strokeLinecap="round"><rect x="3" y="4.5" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>
               </button>
               {dateOpen && (

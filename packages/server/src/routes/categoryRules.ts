@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { sqlite } from '../db/index.js';
-import { requirePermission } from '../middleware/permissions.js';
+import { requirePermission, userHasPermission, denyPermission } from '../middleware/permissions.js';
 import { resolveReview } from '../services/reviews.js';
 import { unsafeRegexReason } from '../utils/validate.js';
 
@@ -55,6 +55,11 @@ router.post('/', requirePermission('transactions.edit'), (req: Request, res: Res
     const { matchType, pattern, categoryId, priority, applyToExisting } = req.body as {
       matchType?: string; pattern?: string; categoryId?: number; priority?: number; applyToExisting?: boolean;
     };
+    // Back-applying recategorizes every past match at once, so it needs bulk edit;
+    // a rule for new transactions alone needs only edit (PRODUCT.md, Member permissions).
+    if (applyToExisting && !userHasPermission(req.user!, 'transactions.bulk_edit')) {
+      return denyPermission(res, 'transactions.bulk_edit');
+    }
 
     if (!isMatchType(matchType)) return res.status(400).json({ error: 'matchType must be merchant | contains | regex' });
     const pat = (pattern ?? '').toString().trim();

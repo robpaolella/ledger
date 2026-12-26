@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { apiFetch } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../context/AuthContext';
@@ -83,7 +83,6 @@ const chkbox = (checked: boolean) => (
 export default function AccountsPage() {
   const { addToast } = useToast();
   const { hasPermission } = useAuth();
-  const navigate = useNavigate();
   const [data, setData] = useState<NetWorthData | null>(null);
   const [loadFailed, setLoadFailed] = useState(false); // first load failed: the page shows its own "Try again" card
   const [history, setHistory] = useState<HistoryPoint[]>([]);
@@ -352,12 +351,13 @@ export default function AccountsPage() {
                   </span>
                 </button>
                 {!isCollapsed && rows.map((a) => (
-                  <div key={a.accountId} onClick={() => navigate(`/accounts/${a.accountId}`)}
-                    className="flex items-center gap-3 md:gap-3.5 px-4 md:px-5 h-[74px] border-t border-line cursor-pointer hover:bg-surface-2/40 active:bg-surface-2">
+                  <Link key={a.accountId} to={`/accounts/${a.accountId}`}
+                    className="flex items-center gap-3 md:gap-3.5 px-4 md:px-5 min-h-[74px] py-2.5 md:py-0 border-t border-line cursor-pointer hover:bg-surface-2/40 active:bg-surface-2 outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
                     <VendorAvatar name={a.institution || a.name} src={a.logoUrl || undefined} color={a.institutionColor || acctColor(a.classification)} size={40} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-semibold text-[15px] truncate">{a.name}{a.lastFour ? ` (…${a.lastFour})` : ''}</span>
+                        {/* phones: a long name takes a second line rather than losing its end */}
+                        <span className="font-semibold text-[15px] line-clamp-2 md:line-clamp-1 [overflow-wrap:anywhere]">{a.name}{a.lastFour && <> <span className="whitespace-nowrap">(…{a.lastFour})</span></>}</span>
                         {/* owner badge beside the name on desktop, under it on phones */}
                         <span className="hidden md:inline-flex">{a.isShared ? <SharedBadge /> : a.owners[0] && <OwnerBadge user={a.owners[0]} />}</span>
                       </div>
@@ -370,7 +370,7 @@ export default function AccountsPage() {
                       <div className="font-bold text-[15px] tabular-nums">{acctBalance(a.balance, a.classification)}</div>
                       {a.lastUpdated && <div className="text-[12px] text-content-3">{timeAgo(a.lastUpdated)}</div>}
                     </div>
-                  </div>
+                  </Link>
                 ))}
               </div>
             );

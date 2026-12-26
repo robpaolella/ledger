@@ -230,6 +230,7 @@ function TransactionForm({
   onClose: () => void;
   duplicateMatch?: DuplicateMatch | null;
 }) {
+  const isMobile = useIsMobile();
   const [date, setDate] = useState(transaction?.date ?? todayYmd());
   const [accountId, setAccountId] = useState<number>(transaction?.account.id ?? (accounts[0]?.id ?? 0));
   const [merchant, setMerchant] = useState(transaction ? vendorLabel(transaction) : '');
@@ -453,7 +454,8 @@ function TransactionForm({
             <div className="relative">
               <button ref={dateRef} type="button" onClick={() => setDateOpen((o) => !o)} aria-haspopup="dialog" aria-expanded={dateOpen}
                 className={`${inputCls(!!errDate)} flex items-center justify-between text-left cursor-pointer`}>
-                <span className={`truncate ${date ? 'text-content' : 'text-content-3'}`}>{date ? new Date(date + 'T00:00:00').toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : 'Choose date…'}</span>
+                {/* phones: the half-width field fits "Dec 22, 2026" but cuts the year off "December 22, 2026" */}
+                <span className={`truncate ${date ? 'text-content' : 'text-content-3'}`}>{date ? new Date(date + 'T00:00:00').toLocaleDateString('en-US', { year: 'numeric', month: isMobile ? 'short' : 'long', day: 'numeric' }) : 'Choose date…'}</span>
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="1.8" strokeLinecap="round"><rect x="3" y="4.5" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>
               </button>
               {dateOpen && (
@@ -489,7 +491,7 @@ function TransactionForm({
         <div className="grid grid-cols-2 gap-4">
           <Field label="Statement">
             <input ref={descRef} value={description} onChange={(e) => setDescription(e.target.value)}
-              placeholder="Raw bank text (optional)" className={inputCls(false)} />
+              placeholder={isMobile ? 'Raw bank text' : 'Raw bank text (optional)'} className={inputCls(false)} />
           </Field>
           <Field label="Note">
             <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional"
@@ -700,6 +702,8 @@ export default function TransactionsPage() {
   const [amountEditing, setAmountEditing] = useState(false);
   // Set by Escape so the blur that follows skips the commit.
   const amountCancelled = useRef(false);
+  // Set when Enter or Escape ends the amount edit, so the Edit amount button takes focus back.
+  const amountRefocus = useRef(false);
   const [detailCalOpen, setDetailCalOpen] = useState(false);
   // When a split leg is open in the detail panel, this is its split id (the
   // panel still holds the parent `detail`); null = viewing the parent itself.
@@ -963,18 +967,22 @@ export default function TransactionsPage() {
   // Clear every active filter (search + date + filters) without opening a popover.
   const clearAll = () => { setSearch(''); setSearchOpen(false); clearDate(); clearFilters(); };
 
-  // Persist "always categorize {merchant} as {category}" + back-apply to existing rows.
+  // Persist "always categorize {merchant} as {category}". Back-applying it to existing
+  // rows changes many at once, so only people with bulk edit do that.
   const applyMerchantRule = async () => {
     if (!ruleSuggest) return;
-    const { merchantId, categoryId } = ruleSuggest;
+    const { merchantId, merchantName, categoryId } = ruleSuggest;
+    const applyToExisting = hasPermission('transactions.bulk_edit');
     setRuleSuggest(null);
     try {
       const res = await apiFetch<{ data: { affected: number } }>('/category-rules', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchType: 'merchant', pattern: String(merchantId), categoryId, applyToExisting: true }),
+        body: JSON.stringify({ matchType: 'merchant', pattern: String(merchantId), categoryId, applyToExisting }),
       });
       const n = res.data.affected;
-      addToast(`Rule saved — ${n} matching transaction${n === 1 ? '' : 's'} updated`, 'success');
+      addToast(applyToExisting
+        ? `Rule saved — ${n} matching transaction${n === 1 ? '' : 's'} updated`
+        : `Rule saved — new ${merchantName} transactions will use it`, 'success');
       await loadTransactions();
     } catch {
       addToast('Failed to save rule', 'error');
@@ -1593,7 +1601,7 @@ export default function TransactionsPage() {
         <div key={`${t.id}-split-${split.id}`}
           data-row-id={`${t.id}-split-${split.id}`} role={rowActive ? 'button' : undefined} tabIndex={rowActive ? 0 : undefined}
           onClick={(e) => activateRow(e, t, split)} onKeyDown={(e) => onRowKeyDown(e, t, split)}
-          className={`flex items-center gap-3.5 px-6 border-b border-line cursor-pointer hover:bg-surface-2/40 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${bulkMode ? 'select-none' : ''}`}
+          className={`flex items-center gap-3.5 px-6 border-b border-line cursor-pointer hover:bg-surface-2/40 outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${bulkMode ? 'select-none' : ''}`}
           style={{ height: 44, background: checked ? 'color-mix(in srgb, var(--primary) 8%, transparent)' : undefined, boxShadow: 'inset 3px 0 0 color-mix(in srgb, var(--primary) 30%, transparent)' }}>
           {bulkMode && (
             <span className="w-5 h-5 shrink-0 rounded-[6px] flex items-center justify-center border-[1.5px]" style={{ borderColor: checked ? 'var(--primary)' : 'var(--line-strong)', background: checked ? 'var(--primary)' : 'transparent' }}>
@@ -1630,7 +1638,7 @@ export default function TransactionsPage() {
       <div key={t.id}
         data-row-id={String(t.id)} role={rowActive ? 'button' : undefined} tabIndex={rowActive ? 0 : undefined}
         onClick={(e) => activateRow(e, t)} onKeyDown={(e) => onRowKeyDown(e, t)}
-        className={`flex items-center gap-3.5 px-6 border-b border-line cursor-pointer hover:bg-surface-2/40 outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${bulkMode ? 'select-none' : ''}`}
+        className={`flex items-center gap-3.5 px-6 border-b border-line cursor-pointer hover:bg-surface-2/40 outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${bulkMode ? 'select-none' : ''}`}
         style={{ height: 44, background: checked ? 'color-mix(in srgb, var(--primary) 8%, transparent)' : undefined }}>
         {bulkMode && (
           <span className="w-5 h-5 shrink-0 rounded-[6px] flex items-center justify-center border-[1.5px]" style={{ borderColor: checked ? 'var(--primary)' : 'var(--line-strong)', background: checked ? 'var(--primary)' : 'transparent' }}>
@@ -2354,16 +2362,21 @@ export default function TransactionsPage() {
                         {!isSplit && canEdit && amountEditing ? (
                           <CurrencyInput allowNegative autoFocus value={detailAmount} onChange={setDetailAmount} onBlur={commitAmount}
                             onKeyDown={(e) => {
-                              // The input unmounts on blur, so hand focus to the panel rather than lose it.
-                              if (e.key === 'Enter') { e.currentTarget.blur(); panelRef.current?.focus(); }
-                              else if (e.key === 'Escape') { e.stopPropagation(); amountCancelled.current = true; e.currentTarget.blur(); panelRef.current?.focus(); }
+                              // The input unmounts on blur; the Edit amount button that replaces it takes focus.
+                              // preventDefault on Enter: otherwise the key's keypress lands on that button and reopens the edit.
+                              if (e.key === 'Enter') { e.preventDefault(); amountRefocus.current = true; e.currentTarget.blur(); }
+                              else if (e.key === 'Escape') { e.stopPropagation(); amountCancelled.current = true; amountRefocus.current = true; e.currentTarget.blur(); }
                             }}
                             className="w-44 h-11 px-3 rounded-[11px] bg-surface-2 border border-primary text-content text-[22px] font-extrabold tabular-nums text-right outline-none" />
+                        ) : !isSplit && canEdit ? (
+                          <button type="button" title="Edit amount"
+                            ref={(el) => { if (el && amountRefocus.current) { amountRefocus.current = false; el.focus(); } }}
+                            className="text-[28px] font-extrabold tracking-tight leading-none text-left cursor-pointer hover:opacity-80 rounded-[6px] outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                            onClick={() => { setDetailAmount(displayAmount(detail)); amountCancelled.current = false; setAmountEditing(true); }}>
+                            <Money amount={detail.amount} transfer={isTransfer} />
+                          </button>
                         ) : (
-                          <div
-                            className={`text-[28px] font-extrabold tracking-tight leading-none ${!isSplit && canEdit ? 'cursor-pointer hover:opacity-80' : ''}`}
-                            title={!isSplit && canEdit ? 'Click to edit amount' : undefined}
-                            onClick={() => { if (!isSplit && canEdit) { setDetailAmount(displayAmount(detail)); amountCancelled.current = false; setAmountEditing(true); } }}>
+                          <div className="text-[28px] font-extrabold tracking-tight leading-none">
                             <Money amount={detail.amount} transfer={isTransfer} />
                           </div>
                         )}

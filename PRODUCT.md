@@ -70,6 +70,8 @@ Member permissions come in three presets, with individual switches under "Custom
 - **Everyday:** today's member defaults: add and edit transactions, CSV and bank-sync imports, edit budgets, and update balances.
 - **Everything except managing people:** every grantable permission. Managing users stays with the owner and admins.
 
+Edit transactions covers editing merchants and setting a category rule for new transactions. Anything that changes many past transactions at once needs bulk edit: merging or deleting a merchant, and applying a rule to past transactions. Without bulk edit, a rule applies only to new transactions (Robert, 2026-12-22).
+
 ## Operating Context
 
 - Runs on the household's own server as a single Docker image, with SQLite persistence. Browser access requires sign-in after first-run owner creation; there are no default user credentials.

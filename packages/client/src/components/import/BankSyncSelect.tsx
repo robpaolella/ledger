@@ -5,6 +5,7 @@ import { todayYmd } from '../../lib/formatters';
 import { ImpCheckbox } from './cells';
 import { BUCKETS, type SyncAccount } from './types';
 import { ownerColor } from '../badges';
+import { useIsMobile } from '../../hooks/useIsMobile';
 
 const RANGE_OPTIONS = [
   { value: 'last7', label: 'Last 7 days' },
@@ -52,6 +53,7 @@ export default function BankSyncSelect({
   fetching: boolean;
   onFetch: (args: { accountIds: number[]; startDate: string; endDate: string }) => void;
 }) {
+  const isMobile = useIsMobile();
   const [search, setSearch] = useState('');
   const [ownerFilter, setOwnerFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState<'all' | SyncAccount['bucket']>('all');
@@ -128,7 +130,7 @@ export default function BankSyncSelect({
         <div className="flex items-center gap-3 flex-wrap mb-4">
           <div className={`flex items-center gap-2.5 px-3.5 flex-1 min-w-[220px] ${fieldCls}`}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2" className="flex-none"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search accounts or institutions…" className="flex-1 min-w-0 bg-transparent border-none outline-none text-content font-sans text-sm" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={isMobile ? 'Search accounts…' : 'Search accounts or institutions…'} className="flex-1 min-w-0 bg-transparent border-none outline-none text-content font-sans text-sm" />
           </div>
           <div className="relative flex-none">
             <select value={ownerFilter} onChange={(e) => setOwnerFilter(e.target.value)} className={`appearance-none pl-3.5 pr-[38px] font-semibold text-[13px] cursor-pointer ${fieldCls}`}>
@@ -199,12 +201,13 @@ export default function BankSyncSelect({
                         <ImpCheckbox checked={on} disabled={off} onClick={(e) => { e.stopPropagation(); toggleAcct(a.id); }} />
                         <VendorAvatar name={a.institutionName || a.name} src={a.logoSrc} color={a.color} size={32} />
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2.5">
-                            <span className="font-semibold text-sm truncate text-content">{a.name}</span>
+                          {/* phones: wrap instead of cutting the name and bank short */}
+                          <div className="flex flex-wrap md:flex-nowrap items-center gap-x-2.5 gap-y-1">
+                            <span className="min-w-0 font-semibold text-sm [overflow-wrap:anywhere] md:truncate text-content">{a.name}</span>
                             <span className="h-[19px] px-[7px] flex-none rounded-[5px] flex items-center font-semibold text-[10.5px]" style={{ background: `color-mix(in srgb, ${oColor} 20%, transparent)`, color: oColor }}>{oLabel}</span>
                             {off && <span className="h-[19px] px-[7px] flex-none rounded-[5px] flex items-center font-semibold text-[10.5px] text-content-3 bg-surface-2 border border-line">Import off</span>}
                           </div>
-                          <div className="font-mono text-[11.5px] text-content-3 mt-0.5 truncate">{a.sfinName}{a.institutionName ? ` · ${a.institutionName}` : ''}</div>
+                          <div className="font-mono text-[11.5px] text-content-3 mt-0.5 [overflow-wrap:anywhere] md:truncate">{a.sfinName}{a.institutionName ? ` · ${a.institutionName}` : ''}</div>
                         </div>
                         <div className="flex-none text-right">
                           {a.lastFour && <div className="font-mono text-xs text-content-2">••{a.lastFour}</div>}

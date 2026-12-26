@@ -17,17 +17,14 @@
 - Daily sync times mix server and browser clocks (RUNS vs NEXT SYNC/"Trying again at"); show one clock, same for the gave-up line in `banksync/status.ts`.
 - Client has no test runner; `dayTime`, `lastSyncText`, `nextSyncText` in `DailySyncCard.tsx` are untested.
 - Categories: two same-named categories with different stored emoji still collide, because stored emoji are looked up by name alone.
-- CSV review on phones can't rename a merchant or show match confidence (desktop only); needs a row detail sheet, so ask Robert first (#206).
-- Bank Sync review (`SyncReview.tsx`) still uses the wide table on phones; give it the same card rows as CSV review (#206).
+- CSV and Bank Sync review on phones can't rename a merchant or show match confidence (desktop only); needs a row detail sheet, so ask Robert first (#206).
 - Dashboard net worth values physical assets at the current moment (`dashboard.ts` calls `calculateCurrentValue` without `asOf`), while Accounts uses today's date, so the two differ by a dollar or two; pass the same `asOf`.
 - Account detail page header Filters link is icon-only on phones with no accessible name (found in #215, out of scope).
 - `migrate-savings-retire.ts` deletes budget, template, recurring and alert rows for savings categories, against "Data stays untouched" in PRODUCT.md; a v1.0.2 upgrade can't reach it, but needs its own risk:high issue (found in #111 review).
 - Account detail shows "View all in Transactions" on an account with no transactions, which opens an empty list; consider hiding it there (raised in the #231 design critique).
-- Reports Category breakdown on a 390px phone cuts off each row's amount (only the % shows); found during the #106 design.
 - Search-empty text in Settings (Merchants, Rules, SimpleFIN accounts, institutions) and the Bank Sync account picker still uses its own wording; move to "Nothing matches “{search}”" (left out of #101, found there).
 - Two-step setup recognises a wrong code by the server message starting "Invalid verification code" (`isWrongCodeError`); have the server return a stable error code and match on that (found in #227).
 - Recurring phone calendar: the "Today" button only changes the month, so it does not re-select today after another day is tapped (found in #258, not in the approved design).
-- Keyboard focus rings never show on `ListRow` and the desktop transaction rows: `outline-none` cancels `focus-visible:outline-2` under Tailwind 4 (add `focus-visible:outline-solid`); #261 fixed it only for the phone Transactions rows (found in #261).
 - On phones the merchant picker's list is cramped inside a short bottom sheet (Bulk edit, about two rows show above the footer); consider letting the sheet grow while it's open (found in #261).
 - Desktop Transactions: pressing Escape while the bulk Edit transactions panel is open leaves bulk mode but keeps the panel open with 0 selected; Escape should close the panel first (found in #261).
 - Bulk edit/delete failures say only "Bulk operation failed"; say what failed and what to do, e.g. "Couldn't delete 3 transactions. Check your connection and try again." (found in #261's critique).
@@ -90,3 +87,26 @@
 - Accounts on an empty app has a blank area where the account list goes, with no "No accounts yet" line (pre-release check, L3, #405).
 - At sign-in an expired two-step code and a wrong one both read "Invalid verification code"; the setup window's "Try the newest one" hint would help here too (pre-release check, L4, #405).
 - Setup two-step window keeps the old digits after a failed attempt, so typing over them does nothing until Backspace; Settings → Security and the sign-in step say "Two-factor authentication" where the rest of the app says "two-step" (pre-release check, L5, #405).
+- Release audit low (v2.0.0 fix head): Settings → Categories rows open Edit category only by mouse; Tab reaches just the drag handles, which have no accessible name.
+- Release audit low (v2.0.0 fix head): Edit category shows 🏷️ for a category with no stored icon while the list shows its usual icon (🚗 Fuel); pressing Save with no edits stores 🏷️ for the whole household. The editor's emoji default in `CategoriesPanel.tsx` should be the shown fallback.
+- Release audit low (v2.0.0 fix head): Settings → Accounts shows every account as "Not linked" when the SimpleFIN account lookups fail (500), while Bank sync says "1 account linked"; show that the status could not be checked instead.
+- Release audit low (v2.0.0 fix head): Desktop names cut with room to spare: the Transactions inline category picker ("Transporta…", "Laundry/Dry Cleani…"), the account detail transactions list (category column, long merchants) and the Budget Year category column ("Other Auto/Transport…").
+- Release audit low (v2.0.0 fix head): Phone text still cut: the Accounts institution · type line ("Bank of America · Ch…"), Dashboard Top movers holding names, the Settings → Accounts heading ("Your acco…"), and the Delete user reassign list, which hides each account's last four.
+- Release audit low (v2.0.0 fix head): On a 375px phone the Reports category breakdown breaks single long words mid-word ("Entertainme / nt") and still clamps "Auto/Transportation"; 390px is fine.
+- Release audit low (v2.0.0 fix head): Reports category breakdown shows "-0%" beside a small negative amount (Gifts, -$3).
+- Release audit low (v2.0.0 fix head): Users & permissions → Edit name or password labels the sign-in switch "Active", where the person window calls the same setting "Can sign in".
+- Release audit low (v2.0.0 fix head): `DELETE /api/users/:id/permanent` with no JSON body answers 500 instead of 400/403, because the body is read before the guards; the app always sends a body.
+- Release audit low (v2.0.0 fix head): On phones a limited member's disabled Add account and asset Add/Edit buttons explain why only in a hover title.
+- Release re-audit low (v2.0.0): more controls work only with a mouse: Dashboard Top movers and Recurring card rows, Bank Sync type chips and group toggles, Reports drill-down rows, bar, legend, section toggles and sort options, Budget section headers and "Show N unbudgeted" (desktop), Budget category detail month bars, Investments benchmark tiles, Accounts filter options and holdings group headers, and phone Settings → Accounts rows.
+- Release re-audit low (v2.0.0): buttons without a usable name: the Recurring month arrows have none, and repeated row buttons read only "Expand", "Collapse", "Edit" or "Delete" without their item (Reports, Budget, Settings → Accounts, Merchants, Bank sync, Rules).
+- Release re-audit low (v2.0.0): the phone drawer's Settings link and Sign out button are 40×40, under the 44px rule for drawer rows.
+- Release re-audit low (v2.0.0): over-budget notification titles are cut ("Over budget: Daily Living: Dining/Eatin…"); the body repeats the full name.
+- Release re-audit low (v2.0.0): phone Settings → Merchants cuts long names beside the Edit button ("Larkspindle Property …"), and the phone Review detail sheet's header cuts the account name before its last four.
+- Release re-audit low (v2.0.0): after Escape, an Add user window opened from the keyboard returns focus to the page instead of the Add user button (opened by mouse it returns correctly); its name field takes focus before `useDialogLayer` reads the opener.
+- Release re-audit low (v2.0.0): Jane's Visa account chart steps its y-axis unevenly ($210, $211, $212, $213, $215) on a nearly flat balance.
+- Release re-audit low (v2.0.0): the Security password fields and the Profile username field have no accessible name, because the Settings `Field` label is a div; the app also has no main landmark or skip link.
+- Release re-audit low (v2.0.0): Edit merchant shows "No rule — categorize each time" for a merchant whose rule targets a transfer category, while its remove button and hint say a rule exists (sample: Larkspindle Finance).
+- Release re-audit low (v2.0.0): account detail's Summary still reads "Last update —" right after Update balance, and the Budget category detail cuts long merchant names with room to spare.
+- Release re-audit low (v2.0.0): on an empty app the desktop Review header shows the warning pill "⚠ 0 to review", and Recurring reads "$0.00 due date passed" for Income and Bills.
+- Release re-audit low (v2.0.0): Bank Sync review's notice counts connections ("7 connections could not be fetched") while the Fetch button above it counts accounts ("Fetch transactions (6)").
+- Release re-audit low (v2.0.0): right after choosing an "Always categorize as" category, Edit merchant keeps the "Pick a category…" hint and shows no remove-rule button until reopened, because `setRule` updates `rule_category_id` but not `rule_id`; the rule itself saves.
