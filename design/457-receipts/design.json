@@ -1,0 +1,55 @@
+{
+  "design_issue": 457,
+  "covers": [],
+  "covers_note": "Build issues 3 to 7 of #457 are not filed yet; list them here when they are.",
+  "revision": 1,
+  "versions": {
+    "approved": "index.html"
+  },
+  "states": [
+    "add-menu",
+    "add-camera",
+    "add-pages",
+    "add-several",
+    "add-done",
+    "inbox-needs",
+    "inbox-waiting",
+    "inbox-matched",
+    "inbox-aside",
+    "inbox-empty",
+    "receipt-pick",
+    "receipt-unread",
+    "receipt-waiting",
+    "receipt-edit",
+    "receipt-stale",
+    "receipt-matched",
+    "receipt-unmatch",
+    "receipt-rematch",
+    "receipt-cash",
+    "receipt-aside",
+    "txn-receipt",
+    "txn-none",
+    "review-auto",
+    "split-review",
+    "split-pick",
+    "split-applied",
+    "settings-index",
+    "settings-receipts",
+    "settings-extras",
+    "settings-extras-off"
+  ],
+  "role_variants": [
+    "member-settings-index",
+    "member-settings-receipts",
+    "member-receipt-matched",
+    "admin-settings-extras"
+  ],
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "widths": [
+    390,
+    1440
+  ]
+}
