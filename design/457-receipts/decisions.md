@@ -13,7 +13,7 @@ Each is open for Robert to change; the default shown is what the prototype draws
 | # | Decision | Drawn as | Alternative |
 | --- | --- | --- | --- |
 | 1 | Where Receipts lives | Its own sidebar page after Import, count = receipts needing you; phone: in the menu drawer, plus a camera button in the phone header | A tab inside Import |
-| 2 | Inbox layout | Four tabs with counts (Needs you, Waiting for the bank, Matched, Set aside), one list at a time, each with a one-line explanation | One long list grouped by headings |
+| 2 | Inbox layout | One list in four groups under Transactions-style group bands with counts, Needs you first, a warning strip like the Budget and Review notice, and a Status filter button (same Filters button and bottom sheet pattern as Transactions). Revised after Robert's review: the first version used a grid of four tabs, which Ledger has nowhere else | Tabs |
 | 3 | Receipt screen | A page (picture left, what was read, match and items right; stacked on phone) | A side window over the inbox |
 | 4 | Adding on desktop | Drop zone plus Choose files; the camera appears only on phone | A webcam option on desktop |
 | 5 | Several files | Each file becomes its own receipt; Combine into one receipt for pages of one receipt. Camera: one receipt with a page strip | Ask each time |
@@ -21,6 +21,10 @@ Each is open for Robert to change; the default shown is what the prototype draws
 | 7 | Item categories without AI | Item shows "Pick a category" in amber; picks are remembered per store; split waits | Put the item in an Uncategorized part and split anyway |
 | 8 | Settings | Receipts panel under Household, shown to people who can edit transactions (like Merchants and Rules), holding the two switches; AI receipt reader card under Optional extras (owner and admin) | Put the switches in Optional extras (admin only) |
 | 9 | Delete | Uploader, admin, owner or anyone with Delete transactions | Uploader only |
+
+## Revision after Robert's first look
+- The four-tab status grid was replaced with groups plus a Status filter, built from Ledger's own list bands, notice strip and filter button.
+- The confirmation message now matches Ledger's real toast (elevated card, tone icon, dismiss button, top right), not a white pill.
 
 ## Facts found while designing (where the plan needed care)
 - Ledger has no bottom tab bar on phones, only a drawer, so "snap right after buying" is two taps (menu, Receipts) plus Add receipt; the header camera button on Receipts is one tap once there. The later mobile app should put capture on its home screen.

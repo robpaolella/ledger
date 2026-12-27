@@ -190,8 +190,6 @@ button{font:inherit;color:inherit;cursor:pointer}svg{flex-shrink:0}
 .tbl td{padding:11px 20px;border-top:1px solid var(--line);vertical-align:middle}
 .tbl tr.sel td{background:color-mix(in srgb,var(--primary) 7%,transparent)}
 .tbl th.r,.tbl td.r{text-align:right}
-.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:12px 16px;border-radius:12px;font-weight:700;display:flex;gap:14px;align-items:center;z-index:150;box-shadow:var(--shadow-md);max-width:calc(100% - 24px)}
-.toast button{background:transparent;border:0;color:inherit;text-decoration:underline;font-weight:800}
 .camera{background:#000;color:#fff;position:fixed;inset:0;z-index:120;display:flex;flex-direction:column}
 .phone .camera{top:0}
 .cam-view{flex:1;background:linear-gradient(160deg,#2a2f38,#14171c);display:grid;place-items:center;position:relative;overflow:hidden}
@@ -214,6 +212,21 @@ button{font:inherit;color:inherit;cursor:pointer}svg{flex-shrink:0}
 .phone .seg{display:grid;grid-template-columns:1fr 1fr;width:100%;overflow:visible}
 .phone .seg button{justify-content:center;height:40px;padding:0 8px}
 .phone .tabrow{display:block}
+
+.toasts{position:fixed;top:20px;right:20px;z-index:9999;width:360px;max-width:calc(100vw - 40px)}
+.toast{display:flex;align-items:center;gap:12px;padding:12px 16px;border-radius:12px;background:var(--elevated);border:1px solid var(--line-strong);box-shadow:var(--shadow-md)}
+.toast .ti{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;background:color-mix(in srgb,var(--positive) 14%,transparent);color:var(--positive)}
+.toast .tm{flex:1;min-width:0;font-size:14px;font-weight:600;line-height:1.35}
+.toast .td{width:28px;height:28px;margin-right:-6px;border:0;border-radius:8px;background:transparent;color:var(--text-3);display:grid;place-items:center}
+.toolrow{display:flex;gap:10px;align-items:center;margin-bottom:12px}
+.fbtn{height:40px;padding:0 14px;display:inline-flex;gap:8px;align-items:center;border-radius:11px;border:1px solid var(--line-strong);background:var(--surface);font-weight:600;font-size:13.5px;color:var(--text-2)}
+.phone .fbtn{min-height:44px}
+.fbtn.act{border-color:var(--primary);color:var(--primary)}
+.fbtn .badge{background:var(--primary);color:var(--on-primary);border-radius:999px;font-size:11px;font-weight:700;padding:0 6px;min-width:18px;text-align:center}
+.strip{display:flex;align-items:center;gap:10px;padding:11px 16px;margin-bottom:12px;border-radius:12px;background:color-mix(in srgb,var(--warning) 12%,var(--surface));border:1px solid color-mix(in srgb,var(--warning) 30%,transparent);color:var(--warning);font-size:13px;cursor:pointer;font-weight:600}
+.grp{display:flex;justify-content:space-between;align-items:center;padding:9px 20px;background:var(--surface-2);border-top:1px solid var(--line);font-weight:700;font-size:13px;color:var(--text-2)}
+.grp:first-child{border-top:0}.grp .mono{font-size:12px;font-weight:500;color:var(--text-3)}
+.phone .grp{padding:9px 16px}
 </style></head>
 <body><div id="app"></div><script>(function(){'use strict';
 const $app=document.getElementById('app'),root=document.documentElement;
@@ -241,6 +254,7 @@ const IC={
  cash:'<rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="3"/>',spark:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
  gear:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
  moon:'<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',search:'<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+ filter:'<path d="M4 6h16M7 12h10M10 18h4"/>',
  flash:'<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>'
 };
 const ic=(k,s)=>I(IC[k],s);
@@ -272,22 +286,22 @@ const merchantMark=(n,col)=>`<span style="width:36px;height:36px;border-radius:5
 // ---------- state ----------
 const STATES=[
  ['add-menu','Add · choose how (phone)'],['add-camera','Add · camera, several pages (phone)'],['add-pages','Add · pages of one receipt'],['add-several','Add · several files at once'],['add-done','Add · done, now reading'],
- ['inbox-needs','Inbox · Needs you'],['inbox-waiting','Inbox · Waiting for the bank'],['inbox-matched','Inbox · Matched'],['inbox-aside','Inbox · Set aside'],['inbox-empty','Inbox · nothing yet'],
+ ['inbox-all','Inbox · all groups'],['inbox-status','Inbox · Status filter open'],['inbox-needs','Inbox · filtered to Needs you'],['inbox-waiting','Inbox · filtered to Waiting for the bank'],['inbox-matched','Inbox · filtered to Matched'],['inbox-aside','Inbox · filtered to Set aside'],['inbox-empty','Inbox · nothing yet'],
  ['receipt-pick','Receipt · two charges fit, pick'],['receipt-unread','Receipt · could not read'],['receipt-waiting','Receipt · waiting for the bank'],['receipt-edit','Receipt · correct what was read'],['receipt-stale','Receipt · 14 days, no charge'],
  ['receipt-matched','Receipt · matched'],['receipt-unmatch','Receipt · unmatch'],['receipt-rematch','Receipt · rematch to another charge'],['receipt-cash','Receipt · paid cash'],['receipt-aside','Receipt · set aside'],
  ['txn-receipt','Transaction · receipt panel'],['txn-none','Transaction · attach a receipt'],['review-auto','Review · matched by itself, Undo'],
  ['split-review','Split · review by item (AI on)'],['split-pick','Split · pick a category for an item'],['split-applied','Split · applied'],
  ['settings-index','Settings · menu'],['settings-receipts','Settings · Receipts'],['settings-extras','Settings · AI receipt reader set up'],['settings-extras-off','Settings · AI receipt reader not set up']
 ];
-const S={screen:'inbox',tab:'needs',rid:'target',ov:null,pick:null,edit:false,role:P.get('role')||'owner',theme:P.get('theme')==='dark'?'dark':'light',
+const S={screen:'inbox',tab:'all',rid:'target',ov:null,pick:null,edit:false,role:P.get('role')||'owner',theme:P.get('theme')==='dark'?'dark':'light',
  matched:{},cash:{},aside:{market:1},splitApplied:false,toast:null,sw:{match:true,split:true},ai:true,aiRead:true,catFor:null,cats:{},undone:false,cur:null,aiOn:true,pages:2,files:3,setPanel:'receipts',txnRid:'target'};
 const phone=()=>matchMedia('(max-width:767px)').matches;
 function preset(id){
- const base={screen:'inbox',tab:'needs',rid:'target',ov:null,pick:null,edit:false,matched:{},cash:{},aside:{market:1},splitApplied:false,toast:null,catFor:null,cats:{},aiOn:true,aiRead:true,setPanel:'receipts',drawer:false};
+ const base={screen:'inbox',tab:'all',rid:'target',ov:null,pick:null,edit:false,matched:{},cash:{},aside:{market:1},splitApplied:false,toast:null,catFor:null,cats:{},aiOn:true,aiRead:true,setPanel:'receipts',drawer:false};
  Object.assign(S,base);S.cur=id;
  const m={ // per state overrides
   'add-menu':{ov:'add'},'add-camera':{ov:'camera'},'add-pages':{ov:'pages'},'add-several':{ov:'several'},'add-done':{toast:'3 receipts added. Reading them now.'},
-  'inbox-needs':{},'inbox-waiting':{tab:'waiting'},'inbox-matched':{tab:'matched'},'inbox-aside':{tab:'aside'},'inbox-empty':{tab:'empty'},
+  'inbox-all':{},'inbox-status':{ov:'status'},'inbox-needs':{tab:'needs'},'inbox-waiting':{tab:'waiting'},'inbox-matched':{tab:'matched'},'inbox-aside':{tab:'aside'},'inbox-empty':{tab:'empty'},
   'receipt-pick':{screen:'receipt',rid:'target'},'receipt-unread':{screen:'receipt',rid:'photo'},'receipt-waiting':{screen:'receipt',rid:'publix'},'receipt-edit':{screen:'receipt',rid:'target',edit:true},'receipt-stale':{screen:'receipt',rid:'hardware'},
   'receipt-matched':{screen:'receipt',rid:'target',matched:{target:'c1'}},'receipt-unmatch':{screen:'receipt',rid:'target',matched:{target:'c1'},ov:'unmatch'},'receipt-rematch':{screen:'receipt',rid:'target',rematch:true},
   'receipt-cash':{screen:'receipt',rid:'panera',ov:'cash'},'receipt-aside':{screen:'receipt',rid:'market',aside:{market:1}},
@@ -348,16 +362,19 @@ function rowFor(id){
  return `<div class="rrow" data-a="open:${id}">${thumb(r)}<div class="grow"><div class="t">${name}</div><div class="s">${meta}</div>${phone()?`<div style="margin-top:7px">${chip}</div>`:''}</div>${phone()?'':chip}<div class="amt num">${amt}</div>${phone()?'':ic('chev',16)}</div>`;
 }
 function inbox(){
- const c=counts(),tab=S.tab==='empty'?'needs':S.tab;
- const empty=S.tab==='empty';
- const tabs=[['needs','Needs you'],['waiting','Waiting for the bank'],['matched','Matched'],['aside','Set aside']];
- const ids=empty?[]:LISTS[tab]().filter(i=>tab==='needs'?!S.matched[i]:tab==='aside'?true:!S.aside[i]);
- const lst=tab==='aside'&&S.aside.panera?['market','panera']:ids;
+ const c=counts(),empty=S.tab==='empty';
+ const GROUPS=[['needs','Needs you'],['waiting','Waiting for the bank'],['matched','Matched'],['aside','Set aside']];
+ const sel=S.tab==='all'||empty?null:S.tab;
+ const idsOf=t=>{const ids=LISTS[t]().filter(i=>t==='needs'?!S.matched[i]:t==='aside'?true:!S.aside[i]);return t==='aside'&&S.aside.panera?['market','panera']:ids};
  const help={needs:'Ledger couldn’t settle these on its own. Open one to pick a charge, fix what was read, or set it aside.',waiting:'Read and ready. Ledger checks after every bank sync; a posted charge usually shows up 1 to 3 days after you pay.',matched:'Attached to a transaction. Open one to see the match, split it by item, or unmatch it.',aside:'Kept but not matched: paid cash, or put aside on purpose. Open one to bring it back.'};
  let body=head('Receipts',empty?'Nothing added yet':`${c.needs} need you · ${c.waiting} waiting for the bank`,addBtn);
- body+=`<div class="tabrow"><div class="seg" role="tablist">${tabs.map(t=>`<button class="${t[0]===tab?'on':''}" data-a="tab:${t[0]}" role="tab">${t[1]} <span class="n">${empty?0:c[t[0]]}</span></button>`).join('')}</div>${phone()?'':`<div class="inp" style="width:260px;color:var(--text-3)">${ic('search',16)}<span class="grow">Search store, date or total</span></div>`}</div>`;
+ const filt=`<button class="fbtn ${sel?'act':''}" data-a="ov:status" aria-haspopup="listbox">${ic('filter',16)}<span>${sel?GROUPS.find(g=>g[0]===sel)[1]:'Status'}</span>${sel?'<span class="badge">1</span>':''}</button>`;
+ body+=`<div class="toolrow">${filt}${sel?`<button class="btn sm g" data-a="tab:all">Clear</button>`:''}<span class="grow"></span>${phone()?'':`<div class="inp" style="width:260px;color:var(--text-3)">${ic('search',16)}<span class="grow">Search store, date or total</span></div>`}</div>`;
  if(empty)body+=`<div class="card"><div class="cb" style="text-align:center;padding:40px 24px"><div style="width:56px;height:56px;border-radius:16px;background:color-mix(in srgb,var(--primary) 12%,transparent);color:var(--primary);display:grid;place-items:center;margin:0 auto 14px">${ic('receipt',28)}</div><div style="font-size:17px;font-weight:800">Snap a receipt right after you buy</div><div class="muted" style="max-width:440px;margin:6px auto 16px;line-height:1.5">Ledger reads it, waits for the bank’s charge, then attaches the two. For a mixed trip, it can split the charge by item, tax included. Photos, screenshots and PDFs all work.</div>${addBtn}</div></div>`;
- else body+=`<div class="note" style="margin-bottom:12px">${ic('receipt',18)}<span>${help[tab]}</span></div><div class="card">${lst.map(rowFor).join('')}</div>`;
+ else{
+  if(c.needs&&(!sel||sel==='needs'))body+=`<div class="strip" data-a="tab:needs">${ic('warn',16)}<span><b>${c.needs} receipts</b> need you</span><span class="grow"></span><span>Show ›</span></div>`;
+  body+=`<div class="card">${GROUPS.filter(g=>!sel||g[0]===sel).map(g=>{const ids=idsOf(g[0]);return `<div class="grp"><span>${g[1]}</span><span class="mono">${ids.length} ${ids.length===1?'receipt':'receipts'}</span></div>${ids.map(rowFor).join('')}`}).join('')}</div>`;
+ }
  return shell(body,'inbox','Receipts',{act:`<button class="ib" data-a="ov:add" aria-label="Add receipt" style="color:var(--primary)">${ic('cam',22)}</button>`});
 }
 // ---------- receipt detail ----------
@@ -471,6 +488,7 @@ function settings(){
 const modal=(t,sub,body,foot)=>`<div class="scrim" data-a="close"><div class="modal"><div class="grab"></div><div class="mh2"><div><h3>${t}</h3>${sub?`<div class="muted" style="margin-top:3px;line-height:1.45">${sub}</div>`:''}</div><button class="ib" data-a="close" aria-label="Close">${ic('x')}</button></div><div class="mb">${body}</div>${foot?`<div class="mf">${foot}</div>`:''}</div></div>`;
 function overlays(){
  const o=S.ov,out=[];
+ if(o==='status'){const c=counts();out.push(modal('Status','Show receipts in one group.',`<div class="pickgrp" style="padding:0" role="listbox">${[['all','All receipts',c.needs+c.waiting+c.matched+c.aside],['needs','Needs you',c.needs],['waiting','Waiting for the bank',c.waiting],['matched','Matched',c.matched],['aside','Set aside',c.aside]].map(x=>`<div class="pickrow ${S.tab===x[0]?'on':''}" role="option" data-a="setstatus:${x[0]}"><span class="grow">${x[1]}</span><span class="mono muted">${x[2]}</span>${S.tab===x[0]?ic('check',16):''}</div>`).join('')}</div>`,''))}
  if(o==='add'){
   const ph=phone();
   out.push(modal('Add a receipt',ph?'Right after you buy is best. Ledger waits for the bank.':'Drop files here, or choose them. Several at once is fine.',
@@ -499,7 +517,7 @@ function overlays(){
  if(o==='txn')out.push(txnModal(true));
  if(o==='txnnone')out.push(txnModal(false));
  if(S.catFor!=null)out.push(catPicker());
- if(S.toast)out.push(`<div class="toast">${S.toast}${S.toastUndo?`<button data-a="toastundo">Undo</button>`:''}</div>`);
+ if(S.toast)out.push(`<div class="toasts" aria-live="polite"><div class="toast"><span class="ti">${ic('check',14)}</span><span class="tm">${S.toast}</span><button class="td" data-a="toastundo" aria-label="Dismiss">${ic('x',14)}</button></div></div>`);
  return out.join('');
 }
 // ---------- render ----------
@@ -530,6 +548,7 @@ document.addEventListener('click',e=>{
  if(a==='drawer'){S.drawer=!S.drawer}
  else if(a==='nav'){S.ov=null;S.drawer=false;S.toast=null;S.catFor=null;if(v==='receiptm'){S.screen='receipt';S.rid='target'}else if(v==='split'){S.screen='split'}else S.screen=v==='x'?S.screen:v}
  else if(a==='tab'){S.tab=v}
+ else if(a==='setstatus'){S.tab=v;S.ov=null}
  else if(a==='open'){S.screen='receipt';S.rid=v;S.pick=null;S.edit=false;S.rematch=false}
  else if(a==='ov'){S.ov=v;S.toast=null}
  else if(a==='close'){S.ov=null}
@@ -541,7 +560,7 @@ document.addEventListener('click',e=>{
  else if(a==='aside'){S.aside[S.rid]=1;S.ov=null;S.toast='Set aside. You can bring it back from Set aside.'}
  else if(a==='restore'){delete S.aside[S.rid];S.toast='Back in the inbox.'}
  else if(a==='addtxn'){S.ov=null;S.aside[S.rid]=1;S.toast='Transaction added from the receipt.'}
- else if(a==='done'){S.ov=null;S.screen='inbox';S.tab='needs';S.toast=v==='1'?'1 receipt added. Reading it now.':v+' receipts added. Reading them now.'}
+ else if(a==='done'){S.ov=null;S.screen='inbox';S.tab='all';S.toast=v==='1'?'1 receipt added. Reading it now.':v+' receipts added. Reading them now.'}
  else if(a==='toastundo'){S.toast=null}
  else if(a==='catfor'){S.catFor=+v}
  else if(a==='catclose'){S.catFor=null}
@@ -554,7 +573,7 @@ document.addEventListener('click',e=>{
 });
 addEventListener('resize',render);
 const st0=P.get('state');
-preset(STATES.some(s=>s[0]===st0)?st0:'inbox-needs');
+preset(STATES.some(s=>s[0]===st0)?st0:'inbox-all');
 render();
 })();
 </script></body></html>

@@ -12,6 +12,8 @@
     "add-pages",
     "add-several",
     "add-done",
+    "inbox-all",
+    "inbox-status",
     "inbox-needs",
     "inbox-waiting",
     "inbox-matched",

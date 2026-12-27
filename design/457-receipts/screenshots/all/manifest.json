@@ -193,6 +193,38 @@
       "height": 844
     },
     {
+      "image": "inbox-all-dark-1440.png",
+      "state": "inbox-all",
+      "role": "owner",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "inbox-all-dark-390.png",
+      "state": "inbox-all",
+      "role": "owner",
+      "theme": "dark",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "inbox-all-light-1440.png",
+      "state": "inbox-all",
+      "role": "owner",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "inbox-all-light-390.png",
+      "state": "inbox-all",
+      "role": "owner",
+      "theme": "light",
+      "width": 390,
+      "height": 844
+    },
+    {
       "image": "inbox-aside-dark-1440.png",
       "state": "inbox-aside",
       "role": "owner",
@@ -315,6 +347,38 @@
     {
       "image": "inbox-needs-light-390.png",
       "state": "inbox-needs",
+      "role": "owner",
+      "theme": "light",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "inbox-status-dark-1440.png",
+      "state": "inbox-status",
+      "role": "owner",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "inbox-status-dark-390.png",
+      "state": "inbox-status",
+      "role": "owner",
+      "theme": "dark",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "inbox-status-light-1440.png",
+      "state": "inbox-status",
+      "role": "owner",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "inbox-status-light-390.png",
+      "state": "inbox-status",
       "role": "owner",
       "theme": "light",
       "width": 390,

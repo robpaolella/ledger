@@ -46,7 +46,9 @@ Themes: light and dark. Widths: 390×844 and 1440×900. Every state in every the
 | add-pages | One receipt, 2 photos (multi-photo), Add another photo | Done uses 1 receipt |
 | add-several | Three files chosen (HEIC, PNG screenshot, PDF) with upload progress; each is its own receipt unless combined | Add 3 receipts, Combine |
 | add-done | Back on the inbox with "3 receipts added. Reading them now." | |
-| inbox-needs / waiting / matched / aside | The four groups with counts and a one-line explanation each | Open a receipt |
+| inbox-all | One list in four groups (Needs you, Waiting for the bank, Matched, Set aside), each under a group band with its count, and a warning strip for what needs you | Open a receipt, Status filter |
+| inbox-status | The Status filter open (bottom sheet on phone) | Pick a group |
+| inbox-needs / waiting / matched / aside | The list filtered to one group; the Status button shows the filter | Clear |
 | inbox-empty | First-run empty state | Add receipt |
 | receipt-pick | Two charges fit (same card, same amount, two dates), clue chips, nothing preselected | Pick, Attach, Search other transactions |
 | receipt-unread | Built-in reader could not read the photos; type store, date, total, card digits | Save, Add another photo |
