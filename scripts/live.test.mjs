@@ -208,6 +208,23 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       finally { await new Promise(resolve => busy.close(resolve)); }
       assert.equal(fs.readdirSync(path.join(temp, 'backups')).filter(n => n.endsWith('.db')).length, 1);
     });
+    await t.test('a restart with a stopped deletion\'s original and preview still set aside backs them up and puts them back', async () => {
+      const picture = `ab${'0'.repeat(62)}`;
+      for (const name of ['jpg', 'preview.jpg']) {
+        fs.renameSync(path.join(live, 'receipts/ab', `${picture}.${name}`), path.join(live, 'receipts/ab', `${picture}.${name}.4242.removing.partial`));
+        fs.rmSync(path.join(temp, 'backups/receipts/ab', `${picture}.${name}`)); // the mirror holds only what the backup copies from the set-aside files
+      }
+      const output = good(cli('start'));
+      const url = output.match(/http:\/\/[\w.]+:\d+/)[0];
+      assert.equal(await healthStatus(`${url}/api/health`), 200);
+      assert.match(output, /Receipt files backed up \(2 new\)/);
+      assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', `${picture}.jpg`), 'utf8'), 'synthetic receipt picture');
+      assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', `${picture}.preview.jpg`), 'utf8'), 'synthetic reduced copy');
+      for (let i = 0; i < 100 && !fs.existsSync(path.join(live, 'receipts/ab', `${picture}.jpg`)); i++) await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', `${picture}.jpg`), 'utf8'), 'synthetic receipt picture');
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', `${picture}.preview.jpg`), 'utf8'), 'synthetic reduced copy');
+      assert.match(good(cli('stop')), /Ledger stopped/);
+    });
     await t.test('unrelated PID is never signalled; failed backup starts nothing', () => {
       unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
       const stat = fs.readFileSync(`/proc/${unrelated.pid}/stat`, 'utf8').split(') ').at(-1).split(' ');
