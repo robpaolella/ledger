@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { lanUrls } from './network.mjs';
-import { assertRestoreFinished, copyReceiptFiles, copySetAside, missingPictures, mirrorReceiptFiles, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { assertRestoreFinished, copyReceiptFiles, copySetAside, missingPictures, mirrorReceiptFiles, pictureShortfall, referencedPictures, restoreGeneration } from './receipts.mjs';
 
 process.umask(0o077);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -145,6 +145,7 @@ function mirrorReceipts(only, seen) {
 }
 async function backup() {
   assertPlain(database);
+  const generation = restoreGeneration(database);
   try { assertRestoreFinished(database); } catch (error) { fail(error.message); }
   fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
   assertPlain(backups, true);
@@ -171,7 +172,7 @@ async function backup() {
       if (incomplete.length) fail(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
       if (absent.length) console.log(`Note: ${absent.length} receipt picture file(s) were already missing, so they are not in this backup.`);
     } finally { copied.close(); }
-    try { assertRestoreFinished(database); } catch (error) { fail(error.message); } // a restore that began during the backup
+    try { assertRestoreFinished(database, generation); } catch (error) { fail(error.message); } // a restore that began during the backup, even one finished since
     fs.renameSync(`${target}.partial`, target);
   } finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
   const files = fs.readdirSync(backups).filter(name => /^ledger-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-\d+\.db$/.test(name)).sort().reverse();

@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { RECOVERY, assertNoStagedConflict, assertRestoreFinished, copyReceiptFiles, listReceiptFiles, mirrorReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { RECOVERY, RECOVERY_LAST, assertNoStagedConflict, assertRestoreFinished, copyReceiptFiles, listReceiptFiles, mirrorReceiptFiles, missingPictures, pictureShortfall, referencedPictures, restoreGeneration } from './receipts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const Database = createRequire(process.env.LEDGER_SQLITE_FROM ?? path.join(here, '../../packages/server/package.json'))('better-sqlite3');
@@ -76,6 +76,7 @@ async function pauseAt(stage) {
 
 async function backup() {
   plainFile(database);
+  const generation = restoreGeneration(database);
   assertRestoreFinished(database);
   fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
   const receipts = path.join(data, 'receipts');
@@ -99,8 +100,8 @@ async function backup() {
     const added = first === null ? null : first + second;
     const { incomplete, absent } = shortfall(staged, receipts, copy, { missing, seen });
     if (incomplete.length) throw new Error(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
-    // A restore that began while this backup ran writes its marker before it swaps: seen now, the snapshot may be of a half-swapped database.
-    assertRestoreFinished(database);
+    // A restore that began while this backup ran, even one that has finished since, may have left the snapshot half swapped.
+    assertRestoreFinished(database, generation);
     fs.renameSync(staged, target);
     console.log(`✓ Backed up to ${path.relative(process.cwd(), target)}`);
     if (added !== null) console.log(`✓ Receipt files backed up to backups/receipts (${added} new)`);
@@ -118,16 +119,22 @@ function holdOffline(file) {
   const exists = fs.existsSync(file);
   if (exists) plainFile(file);
   const db = new Database(file, { fileMustExist: exists, timeout: 0 });
+  let standIn = false;
   try {
     db.pragma('locking_mode = EXCLUSIVE');
     if (exists) db.exec('BEGIN IMMEDIATE; ROLLBACK;');
     else db.exec('CREATE TABLE restore_placeholder (x)'); // a first restore holds an empty database in the name's place
+    // One an earlier first restore left (it stopped before swapping) is still only that stand-in: never saved as the current database.
+    if (exists) {
+      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
+      standIn = tables.length === 1 && tables[0] === 'restore_placeholder';
+    }
   } catch (error) {
     db.close();
     if (!exists) fs.rmSync(file, { force: true });
     throw new Error(`The database is in use (${error.code ?? error.message}). Stop Ledger before restoring.`);
   }
-  return { db, placeholder: !exists };
+  return { db, placeholder: !exists || standIn };
 }
 
 /**
@@ -151,9 +158,11 @@ function claimName() {
     existed = fs.existsSync(marker);
     const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
     if (fs.existsSync(marker) && kept.length) {
-      throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. ${RECOVERY}`);
+      throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. ${RECOVERY}${RECOVERY_LAST}`);
     }
     fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
+    const count = `${database}.restore-count`;
+    fs.writeFileSync(count, String(Number(restoreGeneration(database) || 0) + 1), { mode: 0o600 });
   } catch (error) { owner.close(); throw error; }
   // `keep`: leave the marker (an unfinished swap, or one an earlier restore left that this run never began to replace).
   const release = (keep) => { if (!keep) fs.rmSync(marker, { force: true }); owner.close(); };
@@ -190,9 +199,17 @@ function publish(staged) {
   return aside.map(([, to]) => to);
 }
 
+/** Remove exactly the files a refused restore installed, and the folders it made for them once empty. */
+function undoCopies(created, root, rootExisted) {
+  for (const file of created) fs.rmSync(file, { force: true });
+  for (const file of created) { try { fs.rmdirSync(path.dirname(file)); } catch { /* not empty: others live there */ } }
+  if (!rootExisted) { try { fs.rmdirSync(root); } catch { /* not empty */ } }
+}
+
 async function restore(file) {
   const source = path.resolve(file);
   plainFile(source);
+  const generation = restoreGeneration(source);
   assertRestoreFinished(source); // refused before SQLite opens it: its main file may lack changes set aside with it
   verified(source);
   const saved = path.join(path.dirname(source), 'receipts');
@@ -208,6 +225,9 @@ async function restore(file) {
   let unresolved = false;
   const staged = `${database}.${process.pid}.restoring`;
   let previous = [];
+  const created = [];
+  const liveRoot = path.join(data, 'receipts');
+  const rootExisted = fs.existsSync(liveRoot);
   try {
     // Everything that can fail is done before the database is replaced: a staged, checked copy of the
     // backup (with any changes still in its write-ahead log), the pictures, and the current database saved.
@@ -242,13 +262,14 @@ async function restore(file) {
       } finally { for (const side of ['', '-wal', '-shm', '-journal']) fs.rmSync(`${savedCopy}.partial${side}`, { force: true }); }
       console.log('✓ Current database and its receipt pictures saved first');
     }
-    const added = hasPictures ? copyReceiptFiles(saved, path.join(data, 'receipts'), { only: incoming }) : 0;
+    const added = hasPictures ? copyReceiptFiles(saved, liveRoot, { only: incoming, created }) : 0;
     const { absent } = shortfall(staged, null, path.join(data, 'receipts'));
     if (process.env.LEDGER_BACKUP_TOOLS_PAUSE) {
       fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE, 'staged'); // tests only: everything is staged and copied, the swap has not begun
       while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
     }
-    assertRestoreFinished(source); // still settled after its last read, so what was staged and copied is what is published
+    // Still settled after its last read, so what was staged and copied is what is published; also when a restore of the source began and ended meanwhile.
+    assertRestoreFinished(source, generation);
     try { previous = publish(staged); } catch (error) { unresolved = Boolean(error.unresolved); throw error; }
     published = true;
     if (process.env.LEDGER_BACKUP_TOOLS_PAUSE_SWAPPED) { // tests only: stop after the swap, before the old files are cleaned up
@@ -262,6 +283,9 @@ async function restore(file) {
   } finally {
     // Closing writes the old database's last changes into its own (now set-aside) files, never into the new ones.
     held.db.close();
+    // A refused or failed restore leaves the data folder as it found it: the pictures this run installed are taken back
+    // (not when the swap could not be undone, which keeps everything as it is).
+    if (!published && !unresolved) undoCopies(created, liveRoot, rootExisted);
     if (held.placeholder && !published) for (const side of ['', '-journal']) fs.rmSync(`${database}${side}`, { force: true });
     for (const to of previous) fs.rmSync(to, { force: true });
     fs.rmSync(staged, { force: true });

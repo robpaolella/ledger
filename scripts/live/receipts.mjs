@@ -39,14 +39,17 @@ export function listReceiptFiles(root) {
  * `only` limits the copy to those names (a backup copies pictures a receipt refers to, never a file
  * an interrupted upload left behind); `seen` collects every name that was copied or found identical
  * to the source during this call, which is the only proof a backup accepts that a copy is whole.
+ * `created` collects the paths this call added, so a caller that is then refused can take back exactly those.
  */
-export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
+export function copyReceiptFiles(from, to, { only = null, seen = null, created = null } = {}) {
   // An empty file is no picture: it is never published into a copy (a later, repaired source would then differ from it).
   const files = listReceiptFiles(from).filter(relative => (!only || only.has(relative)) && fs.statSync(path.join(from, relative)).size > 0);
   fs.mkdirSync(to, { recursive: true, mode: 0o700 });
   plain(to, true);
   let added = 0;
-  for (const relative of files) if (copyOne(path.join(from, relative), path.join(to, relative), relative, seen)) added++;
+  for (const relative of files) {
+    if (copyOne(path.join(from, relative), path.join(to, relative), relative, seen)) { added++; created?.push(path.join(to, relative)); }
+  }
   return added;
 }
 
@@ -198,12 +201,30 @@ export function pictureShortfall(db, original, copy, known = null) {
   return { incomplete, absent };
 }
 
-export const RECOVERY = "Keep the marker and every kept file as they are. A kept ledger.db file together with the -wal and -shm files that share its ending is the previous database; a kept -wal or -shm file alone is not usable, and a kept database holding only a table named restore_placeholder is just the empty stand-in a first restore held, not data. Recover the previous database only from a complete matching set, or from the saved copy backups/ledger-pre-restore-*.db made by that same restore if it got that far. If neither exists, move the kept files and the marker into a folder of your own (do not delete them) and run the restore again from the backup file you chose.";
+export const RECOVERY = "Keep the marker and every kept file as they are, and change nothing while a restore may still be running. A kept ledger.db file together with the -wal and -shm files that share its ending is the previous database; a kept -wal or -shm file alone is not usable, and a kept database holding only a table named restore_placeholder is just the empty stand-in a first restore held, not data. Recover the previous database only from a complete matching set whose database is not that stand-in, or from the saved copy backups/ledger-pre-restore-*.db made by that same restore if it got that far.";
+/** Said only where no restore can be running (Ledger's start-up and a restore, both of which hold the name's lock). */
+export const RECOVERY_LAST = " If neither exists, move the kept files and the marker into a folder of your own (do not delete them) and run the restore again from the backup file you chose.";
 
-/** Refuse a database whose last restore did not finish: its main file may lack changes set aside with it. */
-export function assertRestoreFinished(database) {
+/**
+ * How many restores have claimed this database's name. A restore writes its marker and then counts itself
+ * here, and the count is never lowered, so a reader that sees the same count before and after its reads knows
+ * no restore began in between, even one that finished (and removed its marker) meanwhile.
+ */
+export function restoreGeneration(database) {
+  try { return fs.readFileSync(`${database}.restore-count`, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+}
+
+/**
+ * Refuse a database whose last restore did not finish: its main file may lack changes set aside with it.
+ * With the `generation` read before the first check, also refuse one a restore began on since, however it ended:
+ * what was read of it meanwhile may be half swapped.
+ */
+export function assertRestoreFinished(database, generation = null) {
   if (fs.existsSync(`${database}.restore-lock`)) {
-    throw new Error(`An earlier restore of ${database} did not finish, so it cannot be used as it is (see ${database}.restore-lock): its main file may lack changes kept in a file set aside with it. ${RECOVERY}`);
+    throw new Error(`An earlier restore of ${database} did not finish, or is still running, so it cannot be used as it is (see ${database}.restore-lock): its main file may lack changes kept in a file set aside with it. ${RECOVERY}`);
+  }
+  if (generation !== null && restoreGeneration(database) !== generation) {
+    throw new Error(`A restore of ${database} ran while it was being read, so what was read may be half swapped; nothing was published. Run this again when no restore is running.`);
   }
 }
 

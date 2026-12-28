@@ -237,7 +237,7 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', `${picture}.preview.jpg`), 'utf8'), 'synthetic reduced copy');
       assert.match(good(cli('stop')), /Ledger stopped/);
     });
-    await t.test('a database whose restore did not finish is not backed up at start, nor when its restore replaces the database during the backup', async () => {
+    await t.test('a database whose restore did not finish is not backed up at start, nor when a restore replaces it or runs during the backup', async () => {
       // A matched pair: the main file lacks a row that only its write-ahead log holds.
       const pair = path.join(temp, 'pair');
       fs.mkdirSync(pair);
@@ -262,6 +262,7 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       const kept = path.join(live, 'ledger.db-wal.20260101-1.previous');
       const main = path.join(live, 'ledger.db');
       const originalMain = fs.readFileSync(main);
+      const originalSides = ['-wal', '-shm'].map(side => (fs.existsSync(`${main}${side}`) ? fs.readFileSync(`${main}${side}`) : null));
       const count = () => fs.readdirSync(path.join(temp, 'backups')).filter(n => /^ledger-.*\.db$/.test(n)).length;
       const bytes = file => fs.readFileSync(file).toString('hex');
       const before = count();
@@ -269,6 +270,7 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       try {
         // Already marked when the backup starts.
         fs.rmSync(mirrored);
+        for (const side of ['-wal', '-shm']) fs.rmSync(`${main}${side}`, { force: true }); // the saved sidecars come back at the end
         fs.copyFileSync(path.join(pair, 'main.bin'), main);
         fs.copyFileSync(path.join(pair, 'log.bin'), kept);
         fs.writeFileSync(marker, '999999');
@@ -282,29 +284,56 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
         fs.rmSync(marker); fs.rmSync(kept);
         fs.writeFileSync(main, originalMain);
 
-        // A restore replaces the database after the backup's snapshot, and its cleanup is interrupted.
-        const flag = path.join(temp, 'launcher-pause');
-        const child = spawn('bash', [script, 'start'], { env: { ...env, LEDGER_LIVE_TEST_PAUSE: flag }, stdio: ['ignore', 'pipe', 'pipe'] });
-        let errors = '';
-        child.stderr.on('data', c => { errors += c; });
-        const exited = new Promise(resolve => child.on('exit', resolve));
-        try {
-          for (let i = 0; i < 1500 && !fs.existsSync(flag); i++) await new Promise(resolve => setTimeout(resolve, 20));
-          assert.equal(fs.existsSync(flag), true, errors);
-          fs.renameSync(main, `${main}.20260101-1.previous`); // the old database set aside
-          fs.copyFileSync(path.join(pair, 'main.bin'), main); // the replacement
-          fs.copyFileSync(path.join(pair, 'log.bin'), kept); // its old log is kept
+        // The matched old pair is the live database; a restore replaces it while the backup reads it, and its cleanup is interrupted.
+        const oldLog = `${main}-wal`;
+        const launch = async (during) => {
+          const flag = path.join(temp, `launcher-pause-${Math.random().toString(36).slice(2)}`);
+          const child = spawn('bash', [script, 'start'], { env: { ...env, LEDGER_LIVE_TEST_PAUSE: flag }, stdio: ['ignore', 'pipe', 'pipe'] });
+          let errors = '';
+          child.stderr.on('data', c => { errors += c; });
+          const exited = new Promise(resolve => child.on('exit', resolve));
+          try {
+            for (let i = 0; i < 1500 && !fs.existsSync(flag); i++) await new Promise(resolve => setTimeout(resolve, 20));
+            assert.equal(fs.existsSync(flag), true, errors);
+            during();
+          } finally { fs.writeFileSync(`${flag}.go`, ''); }
+          return { code: await exited, errors };
+        };
+        fs.copyFileSync(path.join(pair, 'main.bin'), main);
+        fs.copyFileSync(path.join(pair, 'log.bin'), oldLog);
+        fs.rmSync(`${main}-shm`, { force: true });
+        let marked;
+        result = await launch(() => {
+          fs.renameSync(main, `${main}.20260101-1.previous`); // the old database set aside with its log
+          fs.renameSync(oldLog, kept);
+          assert.equal(bytes(kept), bytes(path.join(pair, 'log.bin')), 'the kept log is the old database\'s own');
+          fs.writeFileSync(main, originalMain); // the replacement, a different database
           fs.rmSync(`${main}.20260101-1.previous`); // the interrupted cleanup removed the old main file first
           fs.writeFileSync(marker, '999999');
-        } finally { fs.writeFileSync(`${flag}.go`, ''); }
-        const marked = [main, kept, marker].map(bytes);
-        assert.equal(await exited, 1, errors);
-        assert.match(errors, /did not finish/);
+          marked = [main, kept, marker].map(bytes);
+        });
+        assert.equal(result.code, 1, result.errors);
+        assert.match(result.errors, /did not finish/);
         assert.equal(count(), before, 'a restore that replaced the database during the backup stops its publication');
         assert.equal(fs.readdirSync(path.join(temp, 'backups')).some(n => n.endsWith('.partial')), false);
         assert.deepEqual([main, kept, marker].map(bytes), marked, 'the marker and recovery files are as the restore left them');
+        fs.rmSync(marker); fs.rmSync(kept);
+
+        // A restore that began and finished (marker gone) while the backup read the database is also seen: what was read may be half swapped.
+        fs.copyFileSync(path.join(pair, 'main.bin'), main);
+        fs.copyFileSync(path.join(pair, 'log.bin'), oldLog);
+        result = await launch(() => {
+          fs.writeFileSync(`${main}.restore-count`, '1');
+          fs.writeFileSync(marker, '999999');
+          fs.rmSync(marker);
+        });
+        assert.equal(result.code, 1, result.errors);
+        assert.match(result.errors, /ran while it was being read/);
+        assert.equal(count(), before, 'no backup is published after a restore ran during it');
       } finally {
         fs.rmSync(marker, { force: true }); fs.rmSync(kept, { force: true });
+        fs.rmSync(`${main}.restore-count`, { force: true });
+        ['-wal', '-shm'].forEach((side, i) => { if (originalSides[i]) fs.writeFileSync(`${main}${side}`, originalSides[i]); else fs.rmSync(`${main}${side}`, { force: true }); });
         fs.writeFileSync(main, originalMain);
       }
     });
