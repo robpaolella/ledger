@@ -27,4 +27,5 @@ if (dbPath !== ':memory:') {
   if (fs.existsSync(marker)) refuse(`An earlier restore did not finish (${marker}); the database may be half swapped. Run the restore again before starting Ledger.`);
 }
 
-export const databaseOwner = owner;
+/** Kept referenced for the life of the process: closing or collecting the connection would drop the lock. */
+export const databaseOwner: { close(): unknown } | null = owner;
