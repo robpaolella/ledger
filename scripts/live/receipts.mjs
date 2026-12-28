@@ -46,31 +46,38 @@ export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
   fs.mkdirSync(to, { recursive: true, mode: 0o700 });
   plain(to, true);
   let added = 0;
-  for (const relative of files) {
-    const dir = path.join(to, path.dirname(relative));
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    plain(dir, true);
-    const target = path.join(to, relative);
-    if (fs.existsSync(target) || isLink(target)) {
-      plain(target, false);
-      // A name hashes the uploaded bytes, not the stored re-encoded files, so only comparing the bytes shows a copy is whole.
-      if (!fs.readFileSync(target).equals(fs.readFileSync(path.join(from, relative)))) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
-      if (fs.statSync(target).size > 0) seen?.add(relative);
-      continue;
-    }
-    const partial = `${target}.${process.pid}.partial`;
-    try {
-      fs.copyFileSync(path.join(from, relative), partial, fs.constants.COPYFILE_EXCL);
-      fs.chmodSync(partial, 0o600);
-      fs.renameSync(partial, target);
-    } catch (error) {
-      fs.rmSync(partial, { force: true });
-      throw error;
-    }
-    seen?.add(relative);
-    added++;
-  }
+  for (const relative of files) if (copyOne(path.join(from, relative), path.join(to, relative), relative, seen)) added++;
   return added;
+}
+
+/**
+ * Put one file into a copy under its own name, whole or not at all. A file already there must be an
+ * ordinary, non-empty file with the same bytes (it is then only noted in `seen`); anything else is refused,
+ * and never replaced. The destination's folder must be an ordinary one. Returns whether a file was added.
+ */
+function copyOne(source, target, relative, seen) {
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  plain(dir, true);
+  if (fs.existsSync(target) || isLink(target)) {
+    plain(target, false);
+    // A name hashes the uploaded bytes, not the stored re-encoded files, so only comparing the bytes shows a copy is whole.
+    const existing = fs.readFileSync(target);
+    if (!existing.equals(fs.readFileSync(source))) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
+    if (existing.length > 0) seen?.add(relative);
+    return false;
+  }
+  const partial = `${target}.${process.pid}.partial`;
+  try {
+    fs.copyFileSync(source, partial, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(partial, 0o600);
+    fs.renameSync(partial, target);
+  } catch (error) {
+    fs.rmSync(partial, { force: true });
+    throw error;
+  }
+  seen?.add(relative);
+  return true;
 }
 
 const EXTENSION = { jpeg: 'jpg', png: 'png', webp: 'webp', pdf: 'pdf' };
@@ -105,19 +112,37 @@ export function missingPictures(db, original) {
   return referencedPictures(db).filter(name => !ordinaryIn(original, name) && !setAside(original, name));
 }
 
-/** Copy pictures a deletion that never committed has set aside (their receipts still exist) under their own names; returns how many. */
-export function copySetAside(from, to, names) {
+/**
+ * Copy pictures a deletion that never committed has set aside (their receipts still exist) under their
+ * own names, with the same checks as any other copy; returns how many were added. A name whose original
+ * is an ordinary file is left to copyReceiptFiles.
+ */
+export function copySetAside(from, to, names, { seen = null } = {}) {
+  fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+  plain(to, true);
   let added = 0;
   for (const name of names) {
-    const target = path.join(to, name);
-    if (ordinaryIn(from, name) || fs.existsSync(target)) continue;
+    if (ordinaryIn(from, name)) continue;
     const staged = setAside(from, name);
-    if (!staged || !fs.lstatSync(staged).isFile() || fs.statSync(staged).size === 0) continue;
-    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    const partial = `${target}.${process.pid}.partial`;
-    try { fs.copyFileSync(staged, partial, fs.constants.COPYFILE_EXCL); fs.chmodSync(partial, 0o600); fs.renameSync(partial, target); added++; } catch (error) { fs.rmSync(partial, { force: true }); throw error; }
+    if (!staged) continue;
+    plain(staged, false);
+    if (fs.statSync(staged).size === 0) continue; // never certified: the picture stays incomplete in the check
+    if (copyOne(staged, path.join(to, name), name, seen)) added++;
   }
   return added;
+}
+
+/** The names of every picture with a file set aside in `root`, as paths relative to it (an import that takes the whole folder, not only what a database names). */
+export function setAsideNames(root) {
+  const found = [];
+  for (const folder of fs.readdirSync(root)) {
+    if (!FOLDER.test(folder)) continue;
+    for (const entry of fs.readdirSync(path.join(root, folder))) {
+      const match = /^(.*)\.\d+\.removing\.partial$/.exec(entry);
+      if (match && FILE.test(match[1])) found.push(path.join(folder, match[1]));
+    }
+  }
+  return found;
 }
 
 function setAside(root, name) {

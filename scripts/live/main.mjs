@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { lanUrls } from './network.mjs';
-import { copyReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { copyReceiptFiles, copySetAside, missingPictures, setAsideNames, pictureShortfall, referencedPictures } from './receipts.mjs';
 
 process.umask(0o077);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -90,7 +90,12 @@ function initialize() {
       if (fs.existsSync(path.join(original, name))) copyPrivate(path.join(original, name), path.join(staging, name));
     }
     if (fs.existsSync(path.join(original, 'receipts'))) {
-      try { copyReceiptFiles(path.join(original, 'receipts'), path.join(staging, 'receipts')); }
+      // A picture set aside by a deletion that stopped before it committed comes along under its own name:
+      // the receipt may still exist, and a copy that dropped it would lose the only bytes.
+      try {
+        copyReceiptFiles(path.join(original, 'receipts'), path.join(staging, 'receipts'));
+        copySetAside(path.join(original, 'receipts'), path.join(staging, 'receipts'), setAsideNames(path.join(original, 'receipts')));
+      }
       catch (error) { fail(error.message); }
     }
     fs.renameSync(staging, dir);

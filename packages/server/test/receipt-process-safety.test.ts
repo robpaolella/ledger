@@ -11,6 +11,18 @@ import { prepareFile, recoverStagedFiles, stageRemoval, writeReceiptFile, Receip
 // are cleaned up when Ledger stops, however it stops; and the heaviest decoding runs one at a time.
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (done: () => boolean, ms: number) => { for (let t = 0; t < ms && !done(); t += 20) await new Promise((r) => setTimeout(r, 20)); };
+/**
+ * End a fixture server and whatever it started, whatever state the test failed in: the children are
+ * listed first (when listing is impossible the pid the child printed, if any, is still ended, and its
+ * own bounded loop ends it otherwise), then the server is killed without waiting.
+ */
+function reap(server: { pid?: number; kill: (signal: NodeJS.Signals) => boolean }, printed: string, lister = 'pgrep'): void {
+  let kids: number[] = [];
+  try { kids = (spawnSync(lister, ['-P', String(server.pid)], { encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean).map(Number); } catch { /* enumeration unavailable */ }
+  try { server.kill('SIGKILL'); } catch { /* already gone */ }
+  if (/^\d+$/.test(printed.trim())) kids.push(Number(printed.trim()));
+  for (const kid of kids) if (alive(kid)) { try { process.kill(kid, 'SIGKILL'); } catch { /* gone meanwhile */ } }
+}
 const BUSY = "process.on('message', () => { for (;;) { /* never yields */ } });";
 
 describe('reading processes end with the server', () => {
@@ -81,13 +93,25 @@ describe('a child that starts after its server has already gone', () => {
       expect(alive(pid())).toBe(false);
     } finally {
       // Whatever failed above, neither the server nor its stuck child may outlive the test.
-      // The child spins for at most twenty seconds on its own; this ends it now, also when its pid was never printed.
-      const kids = spawnSync('pgrep', ['-P', String(server.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).map(Number);
-      server.kill('SIGKILL');
-      for (const kid of kids) if (alive(kid)) process.kill(kid, 'SIGKILL');
-      if (/^\d+$/.test(out.trim()) && alive(pid())) process.kill(pid(), 'SIGKILL');
+      reap(server, out);
     }
   }, 30_000);
+});
+
+describe('cleaning up after a test that failed early', () => {
+  it('still ends the server and the child it printed when processes cannot be listed', async () => {
+    const server = spawn(process.execPath, ['-e', "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000);"], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    server.stdout.on('data', (c) => { out += c; });
+    await until(() => /\d+\s*$/.test(out), 5000);
+    const child = Number(out.trim());
+    expect(alive(server.pid!)).toBe(true);
+    expect(alive(child)).toBe(true);
+    reap(server, out, 'no-such-process-lister');
+    await until(() => !alive(server.pid!) && !alive(child), 3000);
+    expect(alive(server.pid!)).toBe(false);
+    expect(alive(child)).toBe(false);
+  });
 });
 
 describe('files left half-done by a stop', () => {

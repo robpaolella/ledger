@@ -342,10 +342,10 @@ test('a restore holds the database name from the start, also when there is no da
     assert.equal(fs.existsSync(lock), true, output);
     const second = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
     assert.notEqual(second.status, 0);
-    assert.match(second.stderr + second.stdout, /Another restore is running/);
+    assert.match(second.stderr + second.stdout, /another restore is running/);
     const start = startServer(path.join(data, 'ledger.db'));
     assert.equal(start.status, 1, start.stderr);
-    assert.match(start.stderr, /restore is replacing the database/);
+    assert.match(start.stderr, /running or starting on this database, or a restore is replacing it/);
   } finally {
     fs.writeFileSync(`${marker}2.go`, '');
   }
@@ -412,7 +412,7 @@ test('three restores started together on a dead lock leave one finished restore,
     child.stdin.end('y\n');
     child.on('exit', code => resolve({ code, output }));
   })));
-  for (const r of results) if (r.code !== 0) assert.match(r.output, /Another restore/, r.output);
+  for (const r of results) if (r.code !== 0) assert.match(r.output, /another restore is running/, r.output);
   assert.ok(results.some(r => r.code === 0), results.map(r => r.output).join('\n'));
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
   assert.equal(fs.existsSync(path.join(data, 'ledger.db.restore-lock')), false);
@@ -540,41 +540,82 @@ test('an older database restored, Ledger started, then the saved database restor
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['older', 'newer']);
 });
 
-test('a start that died while opening the database does not block the next start, and the start lock is gone once it is up', async () => {
-  const dir = scratch(); scripts(dir);
-  const data = path.join(dir, 'packages/server/data');
-  const lock = path.join(data, 'ledger.db.restore-lock');
-  fs.writeFileSync(lock, 'start 999999');
-  let up = false;
-  const output = await runServer(path.join(data, 'ledger.db'), () => { up = fs.existsSync(path.join(data, 'ledger.db')) && !fs.existsSync(lock); return up; });
-  assert.equal(up, true, output);
-});
+/** A real Ledger start-up as far as it takes the database name (its own guard module), left holding it; stopped with `stop`. */
+async function startHolder(database) {
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "await import('./src/services/restoreGuard.ts'); console.log('held'); setInterval(() => {}, 1000);"], {
+    cwd: path.join(repo, 'packages/server'), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DATABASE_PATH: database },
+  });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  child.exited = new Promise(resolve => child.on('exit', resolve));
+  for (let i = 0; i < 1500 && !/held/.test(output) && child.exitCode === null; i++) await new Promise(r => setTimeout(r, 20));
+  assert.match(output, /held/, output);
+  return child;
+}
+const stopHolder = async child => { child.kill('SIGKILL'); await child.exited; };
 
-test('a restore does not begin while Ledger is opening the database, and a start does not begin during a restore', () => {
+test('a Ledger that is alive keeps a restore and another start out however long it has held the name, and a killed one holds nothing', async () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
-  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  const database = path.join(data, 'ledger.db');
+  const current = liveDb(database, ['current']); current.close();
   fs.mkdirSync(path.join(dir, 'backups'));
   const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
-  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), `start ${process.pid}`); // a live process, as a server mid-start
-  const out = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
-  assert.notEqual(out.status, 0);
-  assert.match(out.stderr + out.stdout, /Ledger is starting/);
-  assert.deepEqual(values(path.join(data, 'ledger.db')), ['current']);
+  const holder = await startHolder(database);
+  try {
+    // Neither the owner's age nor its process number says anything: only whether it still runs.
+    const old = new Date(Date.now() - 3 * 3600_000); fs.utimesSync(`${database}.owner-lock`, old, old);
+    process.kill(holder.pid, 'SIGSTOP'); // paused, as a start stuck before it opens SQLite
+    const refused = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr + refused.stdout, /running or starting/);
+    assert.deepEqual(values(database), ['current']);
+    const start = startServer(database);
+    assert.equal(start.status, 1, start.stderr);
+    assert.match(start.stderr, /running or starting/);
+    assert.equal(fs.existsSync(`${database}.restore-lock`), false, 'a refused restore leaves no marker');
+  } finally { await stopHolder(holder); }
+  // Killed without a chance to clean up: the next restore and the next start need nothing cleared by hand.
+  const restored = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.equal(restored.status, 0, restored.stderr + restored.stdout);
+  assert.deepEqual(values(database), ['restored']);
+  const second = await startHolder(database);
+  await stopHolder(second);
+  const again = await startHolder(database); // a restarted container: a new process taking the name its predecessor held
+  await stopHolder(again);
 });
 
-test('a dead lock is not cleared while another process is already clearing it', () => {
+test('a start or a second restore that arrives while a restore is between the swap and its cleanup does not touch the name', async () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
-  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  const database = path.join(data, 'ledger.db');
+  const current = liveDb(database, ['current']); current.close();
   fs.mkdirSync(path.join(dir, 'backups'));
   const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
-  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), '999999');
-  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock.takeover'), String(process.pid));
-  const out = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
-  assert.notEqual(out.status, 0);
-  assert.match(out.stderr + out.stdout, /clearing a dead restore lock/);
-  assert.equal(fs.readFileSync(path.join(data, 'ledger.db.restore-lock'), 'utf8'), '999999');
+  const swapped = path.join(dir, 'swapped.marker');
+  const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env: { ...env, LEDGER_BACKUP_TOOLS_PAUSE_SWAPPED: swapped }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  child.stdin.end('y\n');
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  for (let i = 0; i < 500 && !fs.existsSync(swapped); i++) await new Promise(r => setTimeout(r, 20));
+  try {
+    assert.equal(fs.existsSync(swapped), true, output);
+    assert.deepEqual(values(database), ['restored']); // the swap is done; the old files are still set aside
+    assert.ok(fs.readdirSync(data).some(n => n.endsWith('.previous')));
+    const late = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+    assert.notEqual(late.status, 0);
+    assert.match(late.stderr + late.stdout, /another restore is running/);
+    const start = startServer(database);
+    assert.equal(start.status, 1, start.stderr);
+    assert.match(start.stderr, /running or starting/);
+    assert.equal(fs.existsSync(`${database}.restore-lock`), true, 'the marker stays until the restore has finished');
+  } finally { fs.writeFileSync(`${swapped}.go`, ''); }
+  assert.equal(await exited, 0, output);
+  assert.equal(fs.existsSync(`${database}.restore-lock`), false);
+  assert.equal(fs.readdirSync(data).some(n => n.endsWith('.previous')), false);
+  const up = await startHolder(database);
+  await stopHolder(up);
 });
 
 test('a restore that cannot put the old database back keeps its lock, so Ledger does not start on a half-swapped database', async () => {
@@ -619,28 +660,57 @@ test('the command-line backup is refused when a referenced picture or its previe
   }
 });
 
-test('a start lock that names the starting process itself, or is old, is a leftover and does not block (a container restarts as process 1)', async () => {
-  const dir = scratch();
-  const data = path.join(dir, 'data'); fs.mkdirSync(data);
-  const lock = path.join(data, 'ledger.db.restore-lock');
-  // The guard run as a process whose number equals the one in the lock, as a restarted container's Ledger is.
-  fs.writeFileSync(lock, `start ${process.pid}`);
-  const own = spawnSync(process.execPath, ['--import', 'tsx', '-e', `Object.defineProperty(process, 'pid', { value: ${process.pid} }); await import('./src/services/restoreGuard.ts'); console.log('started');`, '--input-type=module'], {
-    cwd: path.join(repo, 'packages/server'), encoding: 'utf8', env: { ...process.env, DATABASE_PATH: path.join(data, 'ledger.db') },
+for (const variant of ['jpg', 'preview.jpg']) {
+  test(`a set-aside ${variant === 'jpg' ? 'original' : 'preview'} that cannot be saved whole first stops the restore with the current database in place, and a retry succeeds once the saved copy is clean`, () => {
+    for (const fault of ['other bytes', 'empty', 'linked folder']) {
+      const dir = scratch(); scripts(dir);
+      const data = path.join(dir, 'packages/server/data');
+      const receipts = path.join(data, 'receipts');
+      const current = liveDb(path.join(data, 'ledger.db'), ['current']);
+      withPictureRow(current, hash('a'), 'jpeg', 1); current.close();
+      put(receipts, hash('a'), 'jpg', 'original bytes'); put(receipts, hash('a'), 'preview.jpg', 'preview bytes');
+      const name = `${hash('a')}.${variant}`;
+      fs.renameSync(path.join(receipts, 'aa', name), path.join(receipts, 'aa', `${name}.4242.removing.partial`)); // its deletion stopped before committing
+      fs.mkdirSync(path.join(dir, 'backups')); fs.mkdirSync(path.join(dir, 'from')); // the backup being restored has no pictures beside it
+      const good = liveDb(path.join(dir, 'from/ledger-1.db'), ['restored']); good.close();
+      const mirror = path.join(dir, 'backups/receipts');
+      if (fault === 'linked folder') {
+        fs.mkdirSync(path.join(dir, 'elsewhere')); fs.mkdirSync(mirror); fs.symlinkSync(path.join(dir, 'elsewhere'), path.join(mirror, 'aa'));
+      } else {
+        put(mirror, hash('a'), variant, fault === 'empty' ? '' : 'something else entirely');
+      }
+      const first = run(dir, 'db-restore.sh', ['from/ledger-1.db'], 'y\n');
+      assert.notEqual(first.status, 0, `${fault}: ${first.stdout}`);
+      assert.deepEqual(values(path.join(data, 'ledger.db')), ['current'], fault);
+      assert.equal(fs.existsSync(path.join(receipts, 'aa', `${name}.4242.removing.partial`)), true, `${fault}: the only bytes are still there`);
+      assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')), [], `${fault}: no saved database that its pictures cannot match`);
+      assert.equal(fs.existsSync(`${path.join(data, 'ledger.db')}.restore-lock`), false, fault);
+      // The copy is repaired by hand; the same restore then goes through.
+      if (fault === 'linked folder') fs.rmSync(path.join(mirror, 'aa')); else fs.rmSync(path.join(mirror, 'aa', name));
+      const second = run(dir, 'db-restore.sh', ['from/ledger-1.db'], 'y\n');
+      assert.equal(second.status, 0, `${fault}: ${second.stderr}${second.stdout}`);
+      assert.equal(fs.readFileSync(path.join(mirror, 'aa', name), 'utf8'), variant === 'jpg' ? 'original bytes' : 'preview bytes');
+      assert.equal(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')).length, 1, fault);
+      assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored'], fault);
+    }
   });
-  assert.equal(own.status, 0, own.stderr);
-  assert.match(own.stdout, /started/);
-  // An old lock of a live process (its number may have been reused) is not believed either.
-  fs.writeFileSync(lock, `start ${process.pid}`);
-  const old = new Date(Date.now() - 10 * 60_000); fs.utimesSync(lock, old, old);
-  const aged = startServerBriefly(path.join(data, 'ledger.db'));
-  assert.doesNotMatch(await aged, /Another Ledger is starting/);
-});
-
-/** Start the real server and stop it as soon as it has either refused or been up for a moment; returns its output. */
-async function startServerBriefly(database) {
-  return runServer(database, () => !fs.existsSync(`${database}.restore-lock`) && fs.existsSync(database));
 }
+
+test('a set-aside picture that is empty cannot be saved, so the restore stops before the database is replaced', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const receipts = path.join(data, 'receipts');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']);
+  withPictureRow(current, hash('a'), 'jpeg', 0); current.close();
+  put(receipts, hash('a'), 'jpg.4242.removing.partial', '');
+  fs.mkdirSync(path.join(dir, 'from'));
+  const good = liveDb(path.join(dir, 'from/ledger-1.db'), ['restored']); good.close();
+  const out = run(dir, 'db-restore.sh', ['from/ledger-1.db'], 'y\n');
+  assert.notEqual(out.status, 0, out.stdout);
+  assert.match(out.stderr + out.stdout, /could not all be saved first/);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['current']);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')), []);
+});
 
 test('a failed backup over an empty picture leaves nothing wrong in the backup folder, and a retry succeeds once the picture is repaired', () => {
   const dir = scratch(); scripts(dir);
@@ -672,7 +742,8 @@ test('stopping the real server with a reading child active ends the child with i
   let output = '';
   server.stdout.on('data', c => { output += c; }); server.stderr.on('data', c => { output += c; });
   const exited = new Promise(resolve => server.on('exit', (code, signal) => resolve({ code, signal })));
-  const kids = () => spawnSync('pgrep', ['-P', String(server.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).map(Number);
+  // Listing can fail (no pgrep): that must never stop the cleanup below from ending the server.
+  const kids = () => { try { return (spawnSync('pgrep', ['-P', String(server.pid)], { encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean).map(Number); } catch { return []; } };
   const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
   let spawned = [];
   try {
@@ -696,7 +767,8 @@ test('stopping the real server with a reading child active ends the child with i
     for (let i = 0; i < 15 && spawned.some(alive); i++) await new Promise(r => setTimeout(r, 20));
     assert.deepEqual(spawned.filter(alive), []);
   } finally {
+    const stragglers = [...spawned, ...kids()]; // listed while the server still exists, then the server goes unconditionally
     server.kill('SIGKILL');
-    for (const pid of [...spawned, ...kids()]) if (alive(pid)) process.kill(pid, 'SIGKILL');
+    for (const pid of [...stragglers, ...kids()]) if (alive(pid)) process.kill(pid, 'SIGKILL');
   }
 });

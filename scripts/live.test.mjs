@@ -92,6 +92,10 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
     fs.mkdirSync(path.join(source, 'receipts/ab'), { recursive: true });
     fs.writeFileSync(path.join(source, 'receipts/ab', `ab${'0'.repeat(62)}.jpg`), 'synthetic receipt picture');
     fs.writeFileSync(path.join(source, 'receipts/ab', `ab${'0'.repeat(62)}.preview.jpg`), 'synthetic reduced copy');
+    // A deletion that stopped after setting its pictures aside, before its receipt row committed: the first copy keeps them under their own names.
+    fs.mkdirSync(path.join(source, 'receipts/cd'));
+    fs.writeFileSync(path.join(source, 'receipts/cd', `cd${'0'.repeat(62)}.jpg.4242.removing.partial`), 'synthetic set-aside original');
+    fs.writeFileSync(path.join(source, 'receipts/cd', `cd${'0'.repeat(62)}.preview.jpg.4242.removing.partial`), 'synthetic set-aside reduced copy');
     fs.writeFileSync(path.join(source, 'do-not-copy.txt'), 'unrelated source file');
     good(run(process.execPath, [helper, 'cleanup', evidence]));
     wal = new Database(path.join(source, 'ledger.db'));
@@ -161,6 +165,8 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
       assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
       assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture.replace('.jpg', '.preview.jpg')), 'utf8'), 'synthetic reduced copy');
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/cd', `cd${'0'.repeat(62)}.jpg`), 'utf8'), 'synthetic set-aside original');
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/cd', `cd${'0'.repeat(62)}.preview.jpg`), 'utf8'), 'synthetic set-aside reduced copy');
       const url = output.match(/http:\/\/[\w.]+:\d+/)[0];
       assert.equal(await healthStatus(`${url}/api/health`), 200);
       assert.deepEqual(hashes(source), before);

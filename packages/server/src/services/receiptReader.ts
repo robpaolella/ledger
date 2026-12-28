@@ -193,12 +193,15 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // only line at that price when it is also the only model line there. A built-in line claimed by two
     // model lines, or a model line that fits none, is left unconfirmed (no tax mark taken). A model line
     // is added as a new purchase only when every built-in line at its price is already claimed by another
-    // model line and it shares no word with any of them; otherwise it is left out, and the receipt can
-    // only be accepted if it adds up without it.
+    // model line and it shares no word with any of them; otherwise it is left out. Several such additions
+    // at one price are all added or none: the result is kept only if the whole page then adds up, so when
+    // just one of two competing lines would balance, neither is chosen by the order they came in.
     const wordsOf = (text: string): Set<string> => new Set((text.toLowerCase().match(/[a-z]{3,}/g) ?? []));
     const mergePage = (builtin: ParsedItem[], model: ParsedItem[]): ParsedItem[] => {
       const out = builtin.map((it) => ({ ...it }));
       const atPrice = (line: { amount: number }) => out.map((_, k) => k).filter((k) => Math.abs(out[k].amount - line.amount) <= 0.005);
+      // Fixed from the start: lines added below must not change which lines a later model line is judged against.
+      const builtinAtPrice = (line: { amount: number }) => atPrice(line).filter((k) => k < builtin.length);
       const targets = model.map((line) => {
         const here = atPrice(line);
         if (!here.length) return { kind: 'new' as const };
@@ -216,7 +219,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         const t = targets[i];
         if (t.kind === 'new') out.push(...fromModel([{ ...line }]));
         else if (t.kind === 'line' && claims.get(t.at) === 1 && out[t.at].taxed === null) out[t.at].taxed = line.taxed;
-        else if (t.kind === 'unclear' && !t.shares && atPrice(line).every((k) => claims.get(k) === 1 && k < builtin.length)) out.push(...fromModel([{ ...line }]));
+        else if (t.kind === 'unclear' && !t.shares && builtinAtPrice(line).every((k) => claims.get(k) === 1)) out.push(...fromModel([{ ...line }]));
       });
       return out;
     };

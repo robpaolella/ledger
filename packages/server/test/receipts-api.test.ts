@@ -786,6 +786,36 @@ describe('optional local vision model', () => {
     expect(seen[0]).toContainEqual(['WHOLE MILK', null]);
   });
 
+  it('adds neither of two unsupported same-price lines when only one would balance, whichever order the model lists them in', async () => {
+    // Review of the receipt reader: response order must not decide which purchase goes into the receipt.
+    const lines = [{ description: 'WHOLE MILK', amount: 5, taxed: true }, { description: 'SOAP', amount: 5, taxed: false }, { description: 'EGGS', amount: 5, taxed: false }];
+    const orders = [lines, [lines[1], lines[0], lines[2]], [...lines].reverse()];
+    for (const [i, order] of orders.entries()) {
+      const pic = await textPicture([`CORNER STORE ${i}`, 'WHOLE MILK 5.00', 'SUBTOTAL 10.00', 'TOTAL 10.00']); // one more $5 item was not read
+      replies = [
+        () => ({ status: 200, content: JSON.stringify({ items: order }) }),
+        () => ({ status: 200, content: '{"results":[]}' }),
+      ];
+      const up = await post('editor', [{ name: `competing-${i}.png`, data: pic }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      expect(r.items.map((it: Detail['items'][number]) => [it.description, it.taxed, it.source])).toEqual([['WHOLE MILK', null, 'builtin']]);
+      expect(r.readError).toMatch(/do not add up/);
+    }
+    // When the receipt itself says two purchases are missing, both are kept, in any order.
+    for (const [i, order] of [lines, [...lines].reverse()].entries()) {
+      const pic = await textPicture([`CORNER STORE B${i}`, 'WHOLE MILK 5.00', 'SUBTOTAL 15.00', 'TOTAL 15.00']);
+      replies = [
+        () => ({ status: 200, content: JSON.stringify({ items: order }) }),
+        () => ({ status: 200, content: '{"results":[]}' }),
+      ];
+      const up = await post('editor', [{ name: `both-${i}.png`, data: pic }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      expect(r.items.map((it: Detail['items'][number]) => it.description).sort()).toEqual(['EGGS', 'SOAP', 'WHOLE MILK']);
+    }
+  });
+
   it('says so, and keeps what it has, when the item lines still do not add up', async () => {
     const one = await textPicture(['CORNER SHOP', 'PEARS 10.00', 'SUBTOTAL 99.00', 'TOTAL 99.00']);
     replies = [

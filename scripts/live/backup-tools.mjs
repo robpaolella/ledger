@@ -2,8 +2,8 @@
 // Run from the repository root. Backup: snapshot the database (WAL included), copy the pictures the
 // snapshot refers to (never a file no receipt refers to), compare each with its original while copying,
 // and publish the snapshot only once every one was copied or found identical in this run. Restore: hold the database offline, stage
-// and check the restored copy, copy the pictures, save the current database, swap, and undo the
-// swap if it fails.
+// and check the restored copy, copy the pictures, save the current database with its pictures (the
+// pair is verified before the copy is kept), swap, and undo the swap if it fails.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -126,55 +126,33 @@ function holdOffline(file) {
 }
 
 /**
- * Keep every other start and restore away from the database name for the whole restore: a lock
- * file created exclusively, held until the swap is finished or undone, also when no database
- * exists yet (see holdOffline). Ledger's server takes the same lock while it opens the database and
- * refuses to start while a restore holds it (services/restoreGuard.ts); a restore likewise waits for a
- * start. A lock whose restore died is cleared by one process at a time, and only if it is still the lock
- * that was read; if that restore had already moved the old database aside and not put it back, nothing is
- * touched and the kept files are named. A restore whose rollback could not finish keeps its lock.
+ * Keep every other start and restore away from the database name for the whole restore, also when no
+ * database exists yet (see holdOffline). The hold is an exclusive SQLite lock on `<database>.owner-lock`,
+ * the same one Ledger's server takes at start and keeps while it runs (services/restoreGuard.ts): the
+ * operating system releases it when its owner's process ends, so a live owner is never taken for a dead
+ * one by a process number or a file's age. A marker file `<database>.restore-lock` records that a swap
+ * may be unfinished; it is removed once the swap is finished or undone, and kept when the rollback could
+ * not finish or this process died, so Ledger does not start on a half-swapped database.
  */
 function claimName() {
-  const lock = `${database}.restore-lock`;
-  const mine = String(process.pid);
-  // Only the owner's own text is ever removed: a delayed release can never take down a later owner's lock.
-  const release = () => { try { if (fs.readFileSync(lock, 'utf8') === mine) fs.rmSync(lock, { force: true }); } catch { /* already gone */ } };
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      fs.writeFileSync(lock, mine, { flag: 'wx', mode: 0o600 });
-      return release;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-    }
-    let text;
-    try { text = fs.readFileSync(lock, 'utf8'); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    const starting = text.startsWith('start '); // Ledger itself, while it opens the database (services/restoreGuard.ts)
-    const holder = Number(starting ? text.slice(6) : text);
-    let running = false;
-    try { process.kill(holder, 0); running = true; } catch (error) { running = error.code === 'EPERM'; }
-    // As in the server's guard: a start lock is only believed for two minutes (a process number can be reused).
-    if (starting && Date.now() - fs.statSync(lock).mtimeMs > 120_000) running = false;
-    if (running) throw new Error(starting ? `Ledger is starting (process ${holder}); wait for it to finish.` : `Another restore is running (process ${holder}); wait for it to finish.`);
-    const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
-    if (!starting && !fs.existsSync(database) && kept.length) {
-      throw new Error(`An earlier restore stopped part-way and the previous database is kept as ${kept.map(name => path.join(data, name)).join(', ')}. Put it back by name (remove the ".<time>-<process>.previous" ending), delete ${lock}, and run the restore again.`);
-    }
-    // One process at a time clears a dead lock, and only if it is still the lock that was read:
-    // nobody else can have replaced it meanwhile, as a new lock needs the name to be free.
-    const mutex = `${lock}.takeover`;
-    try { fs.writeFileSync(mutex, mine, { flag: 'wx', mode: 0o600 }); } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      try { if (Date.now() - fs.statSync(mutex).mtimeMs > 120_000) { fs.rmSync(mutex, { force: true }); continue; } } catch { continue; }
-      throw new Error(`Another process is clearing a dead restore lock (${mutex}); try again in a moment.`);
-    }
-    try {
-      let now = null;
-      try { now = fs.readFileSync(lock, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      if (now !== null && now !== text) throw new Error('Another restore started just now; wait for it to finish.');
-      if (now !== null) fs.rmSync(lock);
-    } finally { fs.rmSync(mutex, { force: true }); }
+  const marker = `${database}.restore-lock`;
+  const owner = new Database(`${database}.owner-lock`, { timeout: 0 });
+  let existed = false;
+  try { owner.exec('BEGIN EXCLUSIVE'); } catch (error) {
+    owner.close();
+    throw new Error(`Ledger is running or starting, or another restore is running (${error.code ?? error.message}); stop it or wait for it to finish.`);
   }
-  throw new Error(`Could not take the restore lock ${lock}.`);
+  try {
+    existed = fs.existsSync(marker);
+    const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
+    if (fs.existsSync(marker) && !fs.existsSync(database) && kept.length) {
+      throw new Error(`An earlier restore stopped part-way and the previous database is kept as ${kept.map(name => path.join(data, name)).join(', ')}. Put it back by name (remove the ".<time>-<process>.previous" ending), delete ${marker}, and run the restore again.`);
+    }
+    fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
+  } catch (error) { owner.close(); throw error; }
+  // `keep`: leave the marker (an unfinished swap, or one an earlier restore left that this run never began to replace).
+  const release = (keep) => { if (!keep) fs.rmSync(marker, { force: true }); owner.close(); };
+  return { release, existed };
 }
 
 /** Put the staged database in place. The current files stay beside it until the new one is in, and come back if anything fails. */
@@ -216,9 +194,9 @@ async function restore(file) {
   if (hasPictures) listReceiptFiles(saved);
 
   fs.mkdirSync(data, { recursive: true });
-  const release = claimName();
+  const { release, existed } = claimName();
   let held = null;
-  try { held = holdOffline(database); } catch (error) { release(); throw error; }
+  try { held = holdOffline(database); } catch (error) { release(existed); throw error; }
   let published = false;
   let unresolved = false;
   const staged = `${database}.${process.pid}.restoring`;
@@ -236,21 +214,33 @@ async function restore(file) {
     fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
     if (!held.placeholder) {
       const savedCopy = path.join(backups, `ledger-pre-restore-${stamp()}.db`);
-      await held.db.backup(`${savedCopy}.partial`);
-      verified(`${savedCopy}.partial`);
-      fs.renameSync(`${savedCopy}.partial`, savedCopy);
-      // The saved database must come back with its pictures: the restored (older) database may not refer to
-      // pictures only the current one does, and Ledger removes pictures no receipt refers to when it starts.
-      const live = path.join(data, 'receipts');
-      if (fs.existsSync(live)) {
-        const names = referencedPictures(held.db);
-        copyReceiptFiles(live, path.join(backups, 'receipts'), { only: new Set(names) });
-        copySetAside(live, path.join(backups, 'receipts'), names); // a deletion stopped before it committed: its receipt still needs them
-      }
+      try {
+        await held.db.backup(`${savedCopy}.partial`);
+        verified(`${savedCopy}.partial`);
+        // The saved database must come back with its pictures: the restored (older) database may not refer to
+        // pictures only the current one does. The pair is checked before the database copy is kept and before
+        // the current database is replaced, so a picture the copy cannot hold whole stops the restore here.
+        const live = path.join(data, 'receipts');
+        if (fs.existsSync(live)) {
+          const copy = path.join(backups, 'receipts');
+          const seen = new Set();
+          const names = referencedPictures(held.db);
+          const missing = new Set(missingPictures(held.db, live));
+          copyReceiptFiles(live, copy, { only: new Set(names), seen });
+          copySetAside(live, copy, names, { seen }); // a deletion stopped before it committed: its receipt still needs them
+          const { incomplete } = shortfall(`${savedCopy}.partial`, live, copy, { missing, seen });
+          if (incomplete.length) throw new Error(`The current receipt pictures could not all be saved first (${incomplete.length} missing or unusable); the database was not replaced.`);
+        }
+        fs.renameSync(`${savedCopy}.partial`, savedCopy);
+      } finally { for (const side of ['', '-wal', '-shm', '-journal']) fs.rmSync(`${savedCopy}.partial${side}`, { force: true }); }
       console.log('✓ Current database and its receipt pictures saved first');
     }
     try { previous = publish(staged); } catch (error) { unresolved = Boolean(error.unresolved); throw error; }
     published = true;
+    if (process.env.LEDGER_BACKUP_TOOLS_PAUSE_SWAPPED) { // tests only: stop after the swap, before the old files are cleaned up
+      fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE_SWAPPED, 'swapped');
+      while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE_SWAPPED}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
+    }
     console.log(`✓ Database restored from ${file}`);
     if (!hasPictures) console.log('Only the database was restored: no receipt files were found beside the backup, so receipts show "Picture missing" unless their pictures are still in the data folder.');
     else if (absent.length) console.log(`✓ Receipt files copied (${added} new), but the restored database refers to ${absent.length} picture file(s) that are not in the data folder; those receipts show "Picture missing".`);
@@ -262,7 +252,7 @@ async function restore(file) {
     for (const to of previous) fs.rmSync(to, { force: true });
     fs.rmSync(staged, { force: true });
     fs.rmSync(`${database}.partial`, { force: true });
-    if (!unresolved) release(); // an unresolved rollback keeps the lock (its owner is then gone), so Ledger does not start on it
+    release(unresolved); // an unresolved rollback keeps the marker, so Ledger does not start on it
   }
 }
 
