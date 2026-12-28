@@ -128,37 +128,48 @@ function holdOffline(file) {
 /**
  * Keep every other start and restore away from the database name for the whole restore: a lock
  * file created exclusively, held until the swap is finished or undone, also when no database
- * exists yet (see holdOffline). Ledger's server refuses to start while it exists
- * (services/restoreGuard.ts). A lock whose restore died is taken over, unless that restore had
- * already moved the old database aside and not put it back: then nothing is touched and the kept
- * files are named. The takeover moves the dead lock away in one step, so two restores cannot both take it.
+ * exists yet (see holdOffline). Ledger's server takes the same lock while it opens the database and
+ * refuses to start while a restore holds it (services/restoreGuard.ts); a restore likewise waits for a
+ * start. A lock whose restore died is cleared by one process at a time, and only if it is still the lock
+ * that was read; if that restore had already moved the old database aside and not put it back, nothing is
+ * touched and the kept files are named. A restore whose rollback could not finish keeps its lock.
  */
 function claimName() {
   const lock = `${database}.restore-lock`;
+  const mine = String(process.pid);
+  // Only the owner's own text is ever removed: a delayed release can never take down a later owner's lock.
+  const release = () => { try { if (fs.readFileSync(lock, 'utf8') === mine) fs.rmSync(lock, { force: true }); } catch { /* already gone */ } };
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      fs.writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
-      return () => fs.rmSync(lock, { force: true });
+      fs.writeFileSync(lock, mine, { flag: 'wx', mode: 0o600 });
+      return release;
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
     }
-    let holder;
-    try { holder = Number(fs.readFileSync(lock, 'utf8')); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    let text;
+    try { text = fs.readFileSync(lock, 'utf8'); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    const starting = text.startsWith('start '); // Ledger itself, while it opens the database (services/restoreGuard.ts)
+    const holder = Number(starting ? text.slice(6) : text);
     let running = false;
     try { process.kill(holder, 0); running = true; } catch (error) { running = error.code === 'EPERM'; }
-    if (running) throw new Error(`Another restore is running (process ${holder}); wait for it to finish.`);
+    if (running) throw new Error(starting ? `Ledger is starting (process ${holder}); wait for it to finish.` : `Another restore is running (process ${holder}); wait for it to finish.`);
     const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
-    if (!fs.existsSync(database) && kept.length) {
+    if (!starting && !fs.existsSync(database) && kept.length) {
       throw new Error(`An earlier restore stopped part-way and the previous database is kept as ${kept.map(name => path.join(data, name)).join(', ')}. Put it back by name (remove the ".<time>-<process>.previous" ending), delete ${lock}, and run the restore again.`);
     }
-    const tomb = `${lock}.${process.pid}.stale`;
-    try { fs.renameSync(lock, tomb); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    const taken = Number(fs.readFileSync(tomb, 'utf8'));
-    fs.rmSync(tomb);
-    if (taken !== holder) { // that was another restore's new lock, not the dead one
-      try { fs.writeFileSync(lock, String(taken), { flag: 'wx', mode: 0o600 }); } catch { /* it has been claimed again meanwhile */ }
-      throw new Error('Another restore started just now; wait for it to finish.');
+    // One process at a time clears a dead lock, and only if it is still the lock that was read:
+    // nobody else can have replaced it meanwhile, as a new lock needs the name to be free.
+    const mutex = `${lock}.takeover`;
+    try { fs.writeFileSync(mutex, mine, { flag: 'wx', mode: 0o600 }); } catch (error) {
+      if (error.code === 'EEXIST') throw new Error(`Another process is clearing a dead restore lock (${mutex}); try again in a moment, or delete that file if nothing is running.`);
+      throw error;
     }
+    try {
+      let now = null;
+      try { now = fs.readFileSync(lock, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (now !== null && now !== text) throw new Error('Another restore started just now; wait for it to finish.');
+      if (now !== null) fs.rmSync(lock);
+    } finally { fs.rmSync(mutex, { force: true }); }
   }
   throw new Error(`Could not take the restore lock ${lock}.`);
 }
@@ -177,13 +188,17 @@ function publish(staged) {
       aside.push([file, to]);
     }
     if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'after-aside') throw new Error('Injected failure (tests only)');
+    if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'after-aside-stuck') { // tests only: the old name is taken, so it cannot be put back
+      fs.mkdirSync(path.join(database, 'blocker'), { recursive: true });
+      throw new Error('Injected failure (tests only)');
+    }
     fs.renameSync(staged, database);
   } catch (error) {
     const stuck = [];
     for (const [file, to] of aside.reverse()) {
       try { fs.renameSync(to, file); } catch { stuck.push(to); }
     }
-    if (stuck.length) throw new Error(`${error.message}. The previous database could not be put back by name; its files are kept as: ${stuck.join(', ')}`);
+    if (stuck.length) throw Object.assign(new Error(`${error.message}. The previous database could not be put back by name; its files are kept as: ${stuck.join(', ')}`), { unresolved: true });
     throw error;
   }
   return aside.map(([, to]) => to);
@@ -202,6 +217,7 @@ async function restore(file) {
   let held = null;
   try { held = holdOffline(database); } catch (error) { release(); throw error; }
   let published = false;
+  let unresolved = false;
   const staged = `${database}.${process.pid}.restoring`;
   let previous = [];
   try {
@@ -220,9 +236,13 @@ async function restore(file) {
       await held.db.backup(`${savedCopy}.partial`);
       verified(`${savedCopy}.partial`);
       fs.renameSync(`${savedCopy}.partial`, savedCopy);
-      console.log('✓ Current database saved first');
+      // The saved database must come back with its pictures: the restored (older) database may not refer to
+      // pictures only the current one does, and Ledger removes pictures no receipt refers to when it starts.
+      const live = path.join(data, 'receipts');
+      if (fs.existsSync(live)) copyReceiptFiles(live, path.join(backups, 'receipts'), { only: new Set(referencedPictures(held.db)) });
+      console.log('✓ Current database and its receipt pictures saved first');
     }
-    previous = publish(staged);
+    try { previous = publish(staged); } catch (error) { unresolved = Boolean(error.unresolved); throw error; }
     published = true;
     console.log(`✓ Database restored from ${file}`);
     if (!hasPictures) console.log('Only the database was restored: no receipt files were found beside the backup, so receipts show "Picture missing" unless their pictures are still in the data folder.');
@@ -235,7 +255,7 @@ async function restore(file) {
     for (const to of previous) fs.rmSync(to, { force: true });
     fs.rmSync(staged, { force: true });
     fs.rmSync(`${database}.partial`, { force: true });
-    release();
+    if (!unresolved) release(); // an unresolved rollback keeps the lock (its owner is then gone), so Ledger does not start on it
   }
 }
 

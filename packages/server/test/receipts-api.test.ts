@@ -754,6 +754,19 @@ describe('optional local vision model', () => {
     expect(u.items.map((i: Detail['items'][number]) => [i.description, i.taxed])).toEqual([['BREAD', null], ['MILK', null], ['EGGS', null], ['JUICE', false]]);
   });
 
+  it('does not turn a repeated model line into a second purchase just because it makes the total balance', async () => {
+    const one = await textPicture(['CORNER GROCER', 'MILK 5.00', 'SUBTOTAL 10.00', 'TOTAL 10.00']); // a second $5 item was not read
+    replies = [
+      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5, taxed: false }, { description: 'ORGANIC MILK', amount: 5, taxed: false }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'repeated-milk.png', data: one }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['MILK']);
+    expect(r.readError).toMatch(/do not add up/);
+  });
+
   it('says so, and keeps what it has, when the item lines still do not add up', async () => {
     const one = await textPicture(['CORNER SHOP', 'PEARS 10.00', 'SUBTOTAL 99.00', 'TOTAL 99.00']);
     replies = [

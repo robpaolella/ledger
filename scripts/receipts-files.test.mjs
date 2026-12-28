@@ -10,7 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { copyReceiptFiles, listReceiptFiles, missingPictures, pictureShortfall } from './live/receipts.mjs';
+import { copyReceiptFiles, listReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './live/receipts.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const Database = createRequire(path.join(repo, 'packages/server/package.json'))('better-sqlite3');
@@ -472,4 +472,141 @@ test('a backup copies the pictures its database refers to, never a file an inter
   const out = run(dir, 'db-backup.sh');
   assert.equal(out.status, 0, out.stderr + out.stdout);
   assert.deepEqual(listReceiptFiles(path.join(dir, 'backups/receipts')), [path.join('aa', `${hash('a')}.jpg`)]);
+});
+
+/** Start the real server on a scratch database and stop it when `done()` holds (or after a minute); returns its output. */
+async function runServer(database, done) {
+  const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
+    cwd: path.join(repo, 'packages/server'), stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, DATABASE_PATH: database, PORT: '0', JWT_SECRET: 'x'.repeat(48), NODE_ENV: 'test' },
+  });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  const exited = new Promise(resolve => child.on('exit', code => resolve(code)));
+  try {
+    for (let i = 0; i < 3000 && !done() && child.exitCode === null; i++) await new Promise(r => setTimeout(r, 20));
+  } finally {
+    child.kill('SIGTERM');
+    setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+  }
+  await exited;
+  return output;
+}
+
+test('an older database restored, Ledger started, then the saved database restored again: the pictures only the newer one had come back', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const receipts = path.join(data, 'receipts');
+  // The real start-up creates the real tables; then rows are added to them the way an upload would.
+  const database = path.join(data, 'ledger.db');
+  await runServer(database, () => { try { const d = new Database(database, { readonly: true }); try { return d.prepare("SELECT 1 FROM sqlite_master WHERE name = 'receipt_files'").get() !== undefined; } finally { d.close(); } } catch { return false; } });
+  const live = new Database(database);
+  live.pragma('journal_mode = WAL'); live.pragma('wal_autocheckpoint = 0');
+  live.exec('CREATE TABLE t (v TEXT)'); live.prepare('INSERT INTO t VALUES (?)').run('older');
+  const addReceipt = (sha, preview) => {
+    const id = live.prepare('INSERT INTO receipts DEFAULT VALUES').run().lastInsertRowid;
+    live.prepare("INSERT INTO receipt_files (receipt_id, sha256, kind, bytes, has_preview) VALUES (?, ?, 'jpeg', 1, ?)").run(id, sha, preview);
+  };
+  addReceipt(hash('a'), 0); put(receipts, hash('a'), 'jpg', 'older picture');
+  assert.equal(run(dir, 'db-backup.sh').status, 0);
+  const older = backupFile(dir);
+  live.prepare('INSERT INTO t VALUES (?)').run('newer');
+  addReceipt(hash('b'), 1); // added after the backup, so no backup has these pictures
+  put(receipts, hash('b'), 'jpg', 'newer original'); put(receipts, hash('b'), 'preview.jpg', 'newer preview');
+  live.close();
+
+  const restored = run(dir, 'db-restore.sh', [`backups/${older}`], 'y\n');
+  assert.equal(restored.status, 0, restored.stderr + restored.stdout);
+  assert.ok(fs.existsSync(path.join(dir, 'backups/receipts/bb', `${hash('b')}.preview.jpg`)), 'the saved database keeps its pictures');
+
+  // The real start-up removes pictures no receipt refers to.
+  const output = await runServer(path.join(data, 'ledger.db'), () => !fs.existsSync(path.join(receipts, 'bb', `${hash('b')}.jpg`)));
+  assert.equal(fs.existsSync(path.join(receipts, 'bb', `${hash('b')}.jpg`)), false, output);
+  assert.equal(fs.existsSync(path.join(receipts, 'aa', `${hash('a')}.jpg`)), true);
+
+  const saved = fs.readdirSync(path.join(dir, 'backups')).find(n => n.startsWith('ledger-pre-restore-'));
+  const back = run(dir, 'db-restore.sh', [`backups/${saved}`], 'y\n');
+  assert.equal(back.status, 0, back.stderr + back.stdout);
+  assert.equal(fs.readFileSync(path.join(receipts, 'bb', `${hash('b')}.jpg`), 'utf8'), 'newer original');
+  assert.equal(fs.readFileSync(path.join(receipts, 'bb', `${hash('b')}.preview.jpg`), 'utf8'), 'newer preview');
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['older', 'newer']);
+});
+
+test('a start that died while opening the database does not block the next start, and the start lock is gone once it is up', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const lock = path.join(data, 'ledger.db.restore-lock');
+  fs.writeFileSync(lock, 'start 999999');
+  let up = false;
+  const output = await runServer(path.join(data, 'ledger.db'), () => { up = fs.existsSync(path.join(data, 'ledger.db')) && !fs.existsSync(lock); return up; });
+  assert.equal(up, true, output);
+});
+
+test('a restore does not begin while Ledger is opening the database, and a start does not begin during a restore', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), `start ${process.pid}`); // a live process, as a server mid-start
+  const out = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr + out.stdout, /Ledger is starting/);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['current']);
+});
+
+test('a dead lock is not cleared while another process is already clearing it', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), '999999');
+  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock.takeover'), String(process.pid));
+  const out = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr + out.stdout, /clearing a dead restore lock/);
+  assert.equal(fs.readFileSync(path.join(data, 'ledger.db.restore-lock'), 'utf8'), '999999');
+});
+
+test('a restore that cannot put the old database back keeps its lock, so Ledger does not start on a half-swapped database', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  const child = spawnSync('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'after-aside-stuck' } });
+  assert.notEqual(child.status, 0);
+  assert.match(child.stderr + child.stdout, /could not be put back by name/);
+  assert.equal(fs.existsSync(path.join(data, 'ledger.db.restore-lock')), true);
+  const start = startServer(path.join(data, 'ledger.db'));
+  assert.equal(start.status, 1, start.stderr);
+  assert.match(start.stderr, /earlier restore did not finish/);
+});
+
+test('a picture that is empty in the data folder is not certified as backed up, in the copy helper both backups use', () => {
+  const dir = scratch();
+  const original = path.join(dir, 'original'); const copy = path.join(dir, 'copy');
+  put(original, hash('a'), 'jpg', ''); put(original, hash('a'), 'preview.jpg', 'preview');
+  const db = new Database(':memory:');
+  withPictureRow(db, hash('a'), 'jpeg', 1);
+  const seen = new Set();
+  copyReceiptFiles(original, copy, { only: new Set(referencedPictures(db)), seen });
+  const { incomplete } = pictureShortfall(db, original, copy, { missing: new Set(), seen });
+  assert.deepEqual(incomplete, [path.join('aa', `${hash('a')}.jpg`)]);
+  db.close();
+});
+
+test('the command-line backup is refused when a referenced picture or its preview is empty', () => {
+  for (const emptyName of ['jpg', 'preview.jpg']) {
+    const dir = scratch(); scripts(dir);
+    const data = path.join(dir, 'packages/server/data');
+    const live = liveDb(path.join(data, 'ledger.db'), ['one']);
+    withPictureRow(live, hash('a'), 'jpeg', 1); live.close();
+    put(path.join(data, 'receipts'), hash('a'), 'jpg', emptyName === 'jpg' ? '' : 'original');
+    put(path.join(data, 'receipts'), hash('a'), 'preview.jpg', emptyName === 'jpg' ? 'preview' : '');
+    const out = run(dir, 'db-backup.sh');
+    assert.notEqual(out.status, 0, out.stdout);
+    assert.equal(backupFileOrNone(dir), undefined);
+  }
 });

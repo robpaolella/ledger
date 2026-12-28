@@ -70,14 +70,20 @@ describe('a child that starts after its server has already gone', () => {
     const server = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '';
     server.stdout.on('data', (c) => { out += c; });
-    await until(() => /\d+\s*$/.test(out), 15_000);
-    const pid = Number(out.trim());
-    expect(alive(pid)).toBe(true);
     const exited = new Promise<number | null>((r) => server.on('exit', (code) => r(code)));
-    server.kill('SIGTERM');
-    expect(await exited).toBe(0);
-    await until(() => !alive(pid), 3000);
-    expect(alive(pid)).toBe(false);
+    const pid = () => Number(out.trim());
+    try {
+      await until(() => /\d+\s*$/.test(out), 15_000);
+      expect(alive(pid())).toBe(true);
+      server.kill('SIGTERM');
+      expect(await exited).toBe(0);
+      await until(() => !alive(pid()), 3000);
+      expect(alive(pid())).toBe(false);
+    } finally {
+      // Whatever failed above, neither the server nor its stuck child may outlive the test.
+      server.kill('SIGKILL');
+      if (/^\d+$/.test(out.trim()) && alive(pid())) process.kill(pid(), 'SIGKILL');
+    }
   }, 30_000);
 });
 

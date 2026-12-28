@@ -54,7 +54,7 @@ export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
       plain(target, false);
       // A name hashes the uploaded bytes, not the stored re-encoded files, so only comparing the bytes shows a copy is whole.
       if (!fs.readFileSync(target).equals(fs.readFileSync(path.join(from, relative)))) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
-      seen?.add(relative);
+      if (fs.statSync(target).size > 0) seen?.add(relative); // an empty picture is never certified as saved
       continue;
     }
     const partial = `${target}.${process.pid}.partial`;
@@ -66,7 +66,7 @@ export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
       fs.rmSync(partial, { force: true });
       throw error;
     }
-    seen?.add(relative);
+    if (fs.statSync(target).size > 0) seen?.add(relative);
     added++;
   }
   return added;
@@ -124,7 +124,7 @@ export function pictureShortfall(db, original, copy, known = null) {
   const incomplete = [];
   const absent = [];
   for (const name of referencedPictures(db)) {
-    if (known ? known.seen.has(name) && ordinaryIn(copy, name) : ordinaryIn(copy, name) && fs.statSync(path.join(copy, name)).size > 0) continue;
+    if (ordinaryIn(copy, name) && fs.statSync(path.join(copy, name)).size > 0 && (!known || known.seen.has(name))) continue;
     const gone = known ? known.missing.has(name) : !(original && ordinaryIn(original, name));
     (gone ? absent : incomplete).push(name);
   }

@@ -1,4 +1,4 @@
-import './services/restoreGuard.js';
+import { releaseStartLock } from './services/restoreGuard.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -43,6 +43,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { startDailyScheduler } from './services/scheduler.js';
 
 dotenv.config();
+releaseStartLock(); // every import has run, so the database is open
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

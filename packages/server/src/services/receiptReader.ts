@@ -198,8 +198,13 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       for (const line of model) {
         const samePrice = (it: { amount: number }) => Math.abs(it.amount - line.amount) <= 0.005;
         const free = out.map((it, k) => k).filter((k) => !taken.has(k) && !modelMade.has(out[k]) && samePrice(out[k]));
-        if (!free.length) { out.push(...fromModel([{ ...line }])); continue; }
         const lineWords = wordsOf(line.description);
+        // With every line at this price already matched, a further model line is a new purchase only if
+        // no line at this price on the page (matched or not) could be the same purchase.
+        if (!free.length) {
+          if (!out.some((it) => samePrice(it) && [...wordsOf(it.description)].some((w) => lineWords.has(w)))) out.push(...fromModel([{ ...line }]));
+          continue;
+        }
         const alike = free.filter((k) => [...wordsOf(out[k].description)].some((w) => lineWords.has(w)));
         const only = free.length === 1 && model.filter(samePrice).length === 1 ? free[0] : alike.length === 1 ? alike[0] : -1;
         if (only < 0) continue;
