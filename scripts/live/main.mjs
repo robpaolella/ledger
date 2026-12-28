@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { lanUrls } from './network.mjs';
-import { copyReceiptFiles, copySetAside, missingPictures, mirrorReceiptFiles, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { assertRestoreFinished, copyReceiptFiles, copySetAside, missingPictures, mirrorReceiptFiles, pictureShortfall, referencedPictures } from './receipts.mjs';
 
 process.umask(0o077);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -82,6 +82,7 @@ function initialize() {
   const original = path.resolve(source);
   assertPlain(original, true);
   assertPlain(path.join(original, 'ledger.db'));
+  try { assertRestoreFinished(path.join(original, 'ledger.db')); } catch (error) { fail(error.message); }
   assertPlain(path.join(original, '.jwt-secret'));
   assertPlain(path.join(original, 'uploads'), true);
   const staging = fs.mkdtempSync(`${dir}.initializing-`);
@@ -144,6 +145,7 @@ function mirrorReceipts(only, seen) {
 }
 async function backup() {
   assertPlain(database);
+  try { assertRestoreFinished(database); } catch (error) { fail(error.message); }
   fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
   assertPlain(backups, true);
   const target = path.join(backups, `ledger-${new Date().toISOString().replaceAll(':', '-')}-${process.pid}.db`);

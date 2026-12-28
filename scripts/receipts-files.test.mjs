@@ -782,13 +782,10 @@ test('a failed retry keeps the marker an earlier unfinished restore left, until 
   const current = liveDb(database, ['current']); current.close();
   fs.mkdirSync(path.join(dir, 'backups'));
   const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
-  // An earlier rollback put the database back but left its write-ahead log set aside, with its marker.
-  fs.writeFileSync(`${database}.restore-lock`, '999999');
-  fs.writeFileSync(`${database}-wal.20260101-1.previous`, 'the earlier log, not yet put back');
+  fs.writeFileSync(`${database}.restore-lock`, '999999'); // an earlier restore died before replacing anything
   const failed = spawnSync('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'after-aside' } });
   assert.notEqual(failed.status, 0);
-  assert.equal(fs.existsSync(`${database}.restore-lock`), true, 'nothing resolved the earlier swap, so its marker stays');
-  assert.equal(fs.existsSync(`${database}-wal.20260101-1.previous`), true);
+  assert.equal(fs.existsSync(`${database}.restore-lock`), true, 'nothing resolved the earlier restore, so its marker stays');
   const start = startServer(database);
   assert.equal(start.status, 1, start.stderr);
   assert.match(start.stderr, /earlier restore did not finish/);
@@ -798,8 +795,62 @@ test('a failed retry keeps the marker an earlier unfinished restore left, until 
   assert.deepEqual(values(database), ['restored']);
 });
 
+test('a database whose last restore left its write-ahead log set aside is not backed up, restored over or imported, and nothing is touched', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  // The rows exist only in the log that the unfinished restore set aside.
+  const origin = path.join(dir, 'origin'); fs.mkdirSync(origin);
+  const live = liveDb(path.join(origin, 'ledger.db'), ['only in the log']);
+  fs.copyFileSync(path.join(origin, 'ledger.db-wal'), `${database}-wal.20260101-1.previous`);
+  const main = new Database(path.join(origin, 'ledger.db'), { readonly: true }); main.close();
+  live.close();
+  fs.writeFileSync(database, '');
+  const base = new Database(database); base.exec('CREATE TABLE t (v TEXT)'); base.close();
+  fs.writeFileSync(`${database}.restore-lock`, '999999');
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  const before = fs.readdirSync(data).sort();
+  const backup = run(dir, 'db-backup.sh');
+  assert.notEqual(backup.status, 0, backup.stdout);
+  assert.match(backup.stderr + backup.stdout, /did not finish/);
+  assert.equal(fs.readdirSync(path.join(dir, 'backups')).some(n => /^ledger-\d.*\.db$/.test(n) && n !== 'ledger-1.db'), false, 'no usable-looking backup');
+  const restore = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.notEqual(restore.status, 0);
+  assert.match(restore.stderr + restore.stdout, /earlier restore stopped part-way/);
+  assert.deepEqual(fs.readdirSync(data).filter(n => !n.endsWith('.owner-lock')).sort(), before.filter(n => !n.endsWith('.owner-lock')), 'the kept files and the marker are untouched');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')), []);
+  // As a restore source it is refused too.
+  fs.copyFileSync(path.join(data, 'ledger.db'), path.join(dir, 'source.db'));
+  fs.writeFileSync(path.join(dir, 'source.db.restore-lock'), '999999');
+  const fromIt = run(dir, 'db-restore.sh', ['source.db'], 'y\n');
+  assert.notEqual(fromIt.status, 0);
+  assert.match(fromIt.stderr + fromIt.stdout, /did not finish/);
+});
+
+test('a picture row that is not a fingerprint and a known kind is refused before anything is copied', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const live = liveDb(path.join(data, 'ledger.db'), ['one']);
+  withPictureRow(live, `../../../../${'f'.repeat(50)}`, 'jpeg', 0);
+  live.close();
+  put(path.join(data, 'receipts'), hash('a'), 'jpg', 'fine');
+  const out = run(dir, 'db-backup.sh');
+  assert.notEqual(out.status, 0, out.stdout);
+  assert.match(out.stderr + out.stdout, /malformed fingerprint or kind/);
+  assert.equal(backupFileOrNone(dir), undefined);
+  for (const kind of ['exe', '../x']) {
+    const bad = new Database(path.join(data, 'ledger.db'));
+    bad.prepare('DELETE FROM receipt_files').run();
+    bad.prepare('INSERT INTO receipt_files (sha256, kind, has_preview) VALUES (?, ?, 0)').run(hash('b'), kind);
+    bad.close();
+    assert.notEqual(run(dir, 'db-backup.sh').status, 0, kind);
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'backups/receipts')), false, 'nothing was copied');
+});
+
 for (const variant of ['jpg', 'preview.jpg']) {
-  test(`an incoming ${variant === 'jpg' ? 'original' : 'preview'} under the name of a staged one the current database owns cannot stand in for it`, () => {
+  test(`an incoming ${variant === 'jpg' ? 'original' : 'preview'} under the name of a staged one the current database owns is refused, from a shared folder or one of its own`, () => {
     for (const beside of [false, true]) {
       const dir = scratch(); scripts(dir);
       const data = path.join(dir, 'packages/server/data');
@@ -820,22 +871,22 @@ for (const variant of ['jpg', 'preview.jpg']) {
       const mirror = path.join(dir, 'backups/receipts', 'aa', name);
       if (!beside) {
         assert.notEqual(out.status, 0, out.stdout);
-        assert.deepEqual(values(database), ['current']);
-        assert.equal(fs.readFileSync(staged, 'utf8'), variant === 'jpg' ? 'current original' : 'current preview', 'the only bytes are untouched');
-        assert.equal(fs.existsSync(path.join(receipts, 'aa', name)), false, 'the incoming file was not installed');
         assert.equal(fs.readFileSync(mirror, 'utf8'), 'incoming bytes under the same name');
-        assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')), []);
-        assert.equal(fs.existsSync(`${database}.restore-lock`), false);
       } else {
-        assert.equal(out.status, 0, out.stderr + out.stdout);
-        assert.deepEqual(values(database), ['restored']);
-        assert.equal(fs.readFileSync(mirror, 'utf8'), variant === 'jpg' ? 'current original' : 'current preview', 'the saved copy holds the current bytes, not the incoming ones');
-        assert.equal(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')).length, 1);
+        // From a folder of its own the same conflicting bytes are refused too, before anything is installed or saved.
+        assert.notEqual(out.status, 0, out.stdout);
+        assert.match(out.stderr + out.stdout, /still owns/);
+        assert.equal(fs.existsSync(mirror), false);
       }
+      assert.deepEqual(values(database), ['current']);
+      assert.equal(fs.readFileSync(staged, 'utf8'), variant === 'jpg' ? 'current original' : 'current preview', 'the only bytes are untouched');
+      assert.equal(fs.existsSync(path.join(receipts, 'aa', name)), false, 'the incoming file was not installed');
+      assert.deepEqual(fs.existsSync(path.join(dir, 'backups')) ? fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')) : [], []);
+      assert.equal(fs.existsSync(`${database}.restore-lock`), false);
     }
   });
 
-  test(`the command-line backup saves a staged ${variant === 'jpg' ? 'original' : 'preview'} still owned by a receipt, and still refuses a picture that is gone`, () => {
+  test(`the command-line backup saves a staged ${variant === 'jpg' ? 'original' : 'preview'} still owned by a receipt`, () => {
     const dir = scratch(); scripts(dir);
     const data = path.join(dir, 'packages/server/data');
     const receipts = path.join(data, 'receipts');
@@ -848,5 +899,53 @@ for (const variant of ['jpg', 'preview.jpg']) {
     assert.equal(out.status, 0, out.stderr + out.stdout);
     assert.equal(fs.readFileSync(path.join(dir, 'backups/receipts/aa', name), 'utf8'), variant === 'jpg' ? 'original bytes' : 'preview bytes');
     assert.deepEqual(values(path.join(dir, 'backups', backupFile(dir))), ['one']);
+  });
+}
+
+for (const variant of ['jpg', 'preview.jpg']) {
+  test(`a backup in a folder of its own whose ${variant === 'jpg' ? 'original' : 'preview'} has other bytes than the staged one the current database owns is refused, and startup then puts the current bytes back`, async () => {
+    const dir = scratch(); scripts(dir);
+    const data = path.join(dir, 'packages/server/data');
+    const receipts = path.join(data, 'receipts');
+    const database = path.join(data, 'ledger.db');
+    await runServer(database, () => { try { const d = new Database(database, { readonly: true }); try { return d.prepare("SELECT 1 FROM sqlite_master WHERE name = 'receipt_files'").get() !== undefined; } finally { d.close(); } } catch { return false; } });
+    const live = new Database(database);
+    live.pragma('journal_mode = WAL'); live.pragma('wal_autocheckpoint = 0');
+    live.exec('CREATE TABLE t (v TEXT)'); live.prepare('INSERT INTO t VALUES (?)').run('current');
+    const id = live.prepare('INSERT INTO receipts DEFAULT VALUES').run().lastInsertRowid;
+    live.prepare("INSERT INTO receipt_files (receipt_id, sha256, kind, bytes, has_preview) VALUES (?, ?, 'jpeg', 1, 1)").run(id, hash('a'));
+    live.close();
+    put(receipts, hash('a'), 'jpg', 'current original'); put(receipts, hash('a'), 'preview.jpg', 'current preview');
+    const name = `${hash('a')}.${variant}`;
+    const canonical = path.join(receipts, 'aa', name);
+    const staged = `${canonical}.4242.removing.partial`;
+    const currentBytes = variant === 'jpg' ? 'current original' : 'current preview';
+    fs.renameSync(canonical, staged);
+    fs.mkdirSync(path.join(dir, 'backups')); fs.mkdirSync(path.join(dir, 'from'));
+    const good = liveDb(path.join(dir, 'from/ledger-1.db'), ['restored']); good.close();
+    put(path.join(dir, 'from/receipts'), hash('a'), variant, 'incoming bytes under the same name');
+    const refused = run(dir, 'db-restore.sh', ['from/ledger-1.db'], 'y\n');
+    assert.notEqual(refused.status, 0, refused.stdout);
+    assert.match(refused.stderr + refused.stdout, /still owns/);
+    assert.equal(fs.existsSync(canonical), false, 'the incoming file was not installed');
+    assert.equal(fs.readFileSync(staged, 'utf8'), currentBytes);
+    assert.deepEqual(values(database), ['current']);
+    assert.equal(fs.existsSync(`${database}.restore-lock`), false);
+    // Startup finishes what the stopped deletion began: the current receipt's own bytes come back.
+    await runServer(database, () => fs.existsSync(canonical));
+    assert.equal(fs.readFileSync(canonical, 'utf8'), currentBytes);
+
+    // The same bytes under the name are no conflict: the restore goes through and can be reversed.
+    fs.renameSync(canonical, staged);
+    fs.rmSync(path.join(dir, 'from/receipts'), { recursive: true });
+    put(path.join(dir, 'from/receipts'), hash('a'), variant, currentBytes);
+    const ok = run(dir, 'db-restore.sh', ['from/ledger-1.db'], 'y\n');
+    assert.equal(ok.status, 0, ok.stderr + ok.stdout);
+    assert.equal(fs.readFileSync(canonical, 'utf8'), currentBytes);
+    const saved = fs.readdirSync(path.join(dir, 'backups')).find(n => n.startsWith('ledger-pre-restore-'));
+    const back = run(dir, 'db-restore.sh', [`backups/${saved}`], 'y\n');
+    assert.equal(back.status, 0, back.stderr + back.stdout);
+    assert.deepEqual(values(database), ['current']);
+    assert.equal(fs.readFileSync(canonical, 'utf8'), currentBytes);
   });
 }

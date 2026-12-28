@@ -2,13 +2,15 @@
 // Run from the repository root. Backup: snapshot the database (WAL included), copy the pictures the
 // snapshot refers to (never a file no receipt refers to), compare each with its original while copying,
 // and publish the snapshot only once every one was copied or found identical in this run. Restore: hold the database offline, stage
-// and check the restored copy, copy the pictures, save the current database with its pictures (the
-// pair is verified before the copy is kept), swap, and undo the swap if it fails.
+// and check the restored copy, save the current database with its pictures (the pair is verified before the
+// copy is kept), then check and copy in the backup's pictures (none may take the name of a picture a stopped
+// deletion set aside), swap, and undo the swap if it fails. A database whose last restore did not finish
+// (its marker file exists) is never backed up, imported or restored over.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { copyReceiptFiles, listReceiptFiles, mirrorReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { assertNoStagedConflict, assertRestoreFinished, copyReceiptFiles, listReceiptFiles, mirrorReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const Database = createRequire(process.env.LEDGER_SQLITE_FROM ?? path.join(here, '../../packages/server/package.json'))('better-sqlite3');
@@ -74,6 +76,7 @@ async function pauseAt(stage) {
 
 async function backup() {
   plainFile(database);
+  assertRestoreFinished(database);
   fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
   const receipts = path.join(data, 'receipts');
   const target = path.join(backups, `ledger-${stamp()}.db`);
@@ -145,8 +148,8 @@ function claimName() {
   try {
     existed = fs.existsSync(marker);
     const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
-    if (fs.existsSync(marker) && !fs.existsSync(database) && kept.length) {
-      throw new Error(`An earlier restore stopped part-way and the previous database is kept as ${kept.map(name => path.join(data, name)).join(', ')}. Put it back by name (remove the ".<time>-<process>.previous" ending), delete ${marker}, and run the restore again.`);
+    if (fs.existsSync(marker) && kept.length) {
+      throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. Put it back by name (remove the ".<time>-<process>.previous" ending), delete ${marker}, and run the restore again.`);
     }
     fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
   } catch (error) { owner.close(); throw error; }
@@ -188,6 +191,7 @@ function publish(staged) {
 async function restore(file) {
   const source = path.resolve(file);
   plainFile(source);
+  assertRestoreFinished(source);
   verified(source);
   const saved = path.join(path.dirname(source), 'receipts');
   const hasPictures = fs.existsSync(saved);
@@ -210,6 +214,7 @@ async function restore(file) {
       fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE, 'staged'); // tests only: lets a test try to open the database now
       while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
     }
+    if (incoming && fs.existsSync(path.join(data, 'receipts'))) assertNoStagedConflict(saved, path.join(data, 'receipts'), incoming);
     fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
     // The current database and its pictures are saved before any picture from the backup is installed: an
     // incoming picture under the same name as one the current database still owns (also one set aside by a

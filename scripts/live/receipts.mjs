@@ -96,6 +96,8 @@ export function referencedPictures(db) {
   if (!exists) return [];
   const names = [];
   for (const { sha256, kind, has_preview } of db.prepare('SELECT sha256, kind, has_preview FROM receipt_files').all()) {
+    // These become file paths: a row that is not a fingerprint and a known kind is refused, never followed.
+    if (!/^[0-9a-f]{64}$/.test(sha256) || !Object.hasOwn(EXTENSION, kind)) throw new Error('The database refers to a receipt picture with a malformed fingerprint or kind; nothing was copied.');
     const folder = sha256.slice(0, 2);
     names.push(path.join(folder, `${sha256}.${EXTENSION[kind]}`));
     if (has_preview) names.push(path.join(folder, `${sha256}.preview.jpg`));
@@ -109,6 +111,21 @@ function ordinaryIn(root, name) {
     return fs.lstatSync(root).isDirectory() && fs.lstatSync(path.join(root, path.dirname(name))).isDirectory()
       && fs.lstatSync(path.join(root, name)).isFile();
   } catch { return false; }
+}
+
+/**
+ * Refuse incoming pictures that would take the name of a picture a stopped deletion has set aside here: the
+ * set-aside file is the current receipt's only copy until startup puts it back, and a file with other bytes
+ * under its real name would be kept instead. Same bytes are fine.
+ */
+export function assertNoStagedConflict(from, live, names) {
+  for (const name of names) {
+    if (ordinaryIn(live, name)) continue;
+    const staged = setAside(live, name);
+    if (staged && !fs.readFileSync(staged).equals(fs.readFileSync(path.join(from, name)))) {
+      throw new Error(`A receipt file in the backup differs from a picture this database still owns that a deletion set aside: ${name}; the database was not replaced.`);
+    }
+  }
 }
 
 /**
@@ -166,6 +183,13 @@ export function pictureShortfall(db, original, copy, known = null) {
     (gone ? absent : incomplete).push(name);
   }
   return { incomplete, absent };
+}
+
+/** Refuse a database whose last restore did not finish: its main file may lack changes set aside with it. */
+export function assertRestoreFinished(database) {
+  if (fs.existsSync(`${database}.restore-lock`)) {
+    throw new Error(`An earlier restore of ${database} did not finish, so it cannot be used as it is; put its kept files back (see ${database}.restore-lock) or run the restore again.`);
+  }
 }
 
 function isLink(target) {

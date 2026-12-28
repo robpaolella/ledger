@@ -169,6 +169,14 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       for (const name of ['main.mjs', 'network.mjs', 'receipts.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(checkout, 'scripts/live', name));
     });
     await t.test('first copy, WAL-inclusive backup, health and LAN address', async () => {
+      // A source whose last restore did not finish may lack changes set aside with it: it is not copied.
+      fs.writeFileSync(path.join(source, 'ledger.db.restore-lock'), '999999');
+      const refused = run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env });
+      fs.rmSync(path.join(source, 'ledger.db.restore-lock'));
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /did not finish/);
+      assert.equal(fs.existsSync(live), false);
+      assert.deepEqual(hashes(source), before);
       const output = good(run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env }));
       assert.match(output, /Pre-start backup saved/);
       assert.match(output, /Receipt files backed up \(4 new\)/);
