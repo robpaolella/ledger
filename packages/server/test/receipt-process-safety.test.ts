@@ -99,18 +99,34 @@ describe('a child that starts after its server has already gone', () => {
 });
 
 describe('cleaning up after a test that failed early', () => {
-  it('still ends the server and the child it printed when processes cannot be listed', async () => {
-    const server = spawn(process.execPath, ['-e', "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000);"], { stdio: ['ignore', 'pipe', 'inherit'] });
+  // Both fixture processes end themselves after 30 s, so a test that dies before its cleanup leaves nothing running for long.
+  const SERVER = "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }); %PRINT%; setTimeout(() => process.exit(0), 30000);";
+  const start = (print: boolean) => {
+    const server = spawn(process.execPath, ['-e', SERVER.replace('%PRINT%', print ? 'console.log(c.pid)' : '0')], { stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '';
-    server.stdout.on('data', (c) => { out += c; });
-    await until(() => /\d+\s*$/.test(out), 5000);
-    const child = Number(out.trim());
-    expect(alive(server.pid!)).toBe(true);
-    expect(alive(child)).toBe(true);
-    reap(server, out, 'no-such-process-lister');
+    server.stdout.on('data', (chunk) => { out += chunk; });
+    return { server, output: () => out };
+  };
+
+  it('still ends the server and the child it printed when processes cannot be listed', async () => {
+    const { server, output } = start(true);
+    let child = 0;
+    try {
+      await until(() => /\d+\s*$/.test(output()), 5000);
+      child = Number(output().trim());
+      expect(alive(server.pid!)).toBe(true);
+      expect(alive(child)).toBe(true);
+    } finally { reap(server, output(), 'no-such-process-lister'); }
     await until(() => !alive(server.pid!) && !alive(child), 3000);
     expect(alive(server.pid!)).toBe(false);
     expect(alive(child)).toBe(false);
+  });
+
+  it('still ends the server when the child pid was never printed and processes cannot be listed', async () => {
+    const { server, output } = start(false);
+    try { expect(output()).toBe(''); } finally { reap(server, output(), 'no-such-process-lister'); }
+    await until(() => !alive(server.pid!), 3000);
+    expect(alive(server.pid!)).toBe(false);
   });
 });
 

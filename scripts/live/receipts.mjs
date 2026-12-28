@@ -51,6 +51,14 @@ export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
 }
 
 /**
+ * Copy the pictures a database refers to (`only`) into a copy: the files in place, and those a deletion that
+ * never committed has set aside, under their own names. Returns how many were added.
+ */
+export function mirrorReceiptFiles(from, to, only, seen) {
+  return copyReceiptFiles(from, to, { only, seen }) + copySetAside(from, to, [...only], { seen });
+}
+
+/**
  * Put one file into a copy under its own name, whole or not at all. A file already there must be an
  * ordinary, non-empty file with the same bytes (it is then only noted in `seen`); anything else is refused,
  * and never replaced. The destination's folder must be an ordinary one. Returns whether a file was added.
@@ -130,19 +138,6 @@ export function copySetAside(from, to, names, { seen = null } = {}) {
     if (copyOne(staged, path.join(to, name), name, seen)) added++;
   }
   return added;
-}
-
-/** The names of every picture with a file set aside in `root`, as paths relative to it (an import that takes the whole folder, not only what a database names). */
-export function setAsideNames(root) {
-  const found = [];
-  for (const folder of fs.readdirSync(root)) {
-    if (!FOLDER.test(folder)) continue;
-    for (const entry of fs.readdirSync(path.join(root, folder))) {
-      const match = /^(.*)\.\d+\.removing\.partial$/.exec(entry);
-      if (match && FILE.test(match[1])) found.push(path.join(folder, match[1]));
-    }
-  }
-  return found;
 }
 
 function setAside(root, name) {

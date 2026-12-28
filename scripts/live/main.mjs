@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { lanUrls } from './network.mjs';
-import { copyReceiptFiles, copySetAside, missingPictures, setAsideNames, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { copyReceiptFiles, copySetAside, missingPictures, mirrorReceiptFiles, pictureShortfall, referencedPictures } from './receipts.mjs';
 
 process.umask(0o077);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -90,13 +90,16 @@ function initialize() {
       if (fs.existsSync(path.join(original, name))) copyPrivate(path.join(original, name), path.join(staging, name));
     }
     if (fs.existsSync(path.join(original, 'receipts'))) {
-      // A picture set aside by a deletion that stopped before it committed comes along under its own name:
-      // the receipt may still exist, and a copy that dropped it would lose the only bytes.
+      // A picture set aside by a deletion that stopped before it committed comes along under its own name
+      // only while the copied database still has its receipt: a committed deletion is not brought back, and a
+      // copy that dropped a still-owned picture would lose the only bytes.
+      const Database = createRequire(path.join(checkout, 'packages/server/package.json'))('better-sqlite3');
+      const db = new Database(path.join(staging, 'ledger.db'), { readonly: true, fileMustExist: true });
       try {
         copyReceiptFiles(path.join(original, 'receipts'), path.join(staging, 'receipts'));
-        copySetAside(path.join(original, 'receipts'), path.join(staging, 'receipts'), setAsideNames(path.join(original, 'receipts')));
-      }
-      catch (error) { fail(error.message); }
+        copySetAside(path.join(original, 'receipts'), path.join(staging, 'receipts'), referencedPictures(db));
+      } catch (error) { fail(error.message); }
+      finally { db.close(); }
     }
     fs.renameSync(staging, dir);
   } finally { fs.rmSync(staging, { recursive: true, force: true }); }
@@ -136,7 +139,7 @@ function prepareBuild() {
 function mirrorReceipts(only, seen) {
   const from = path.join(dir, 'receipts');
   if (!fs.existsSync(from)) return 0;
-  try { return copyReceiptFiles(from, path.join(backups, 'receipts'), { only, seen }); }
+  try { return mirrorReceiptFiles(from, path.join(backups, 'receipts'), only, seen); }
   catch (error) { fail(error.message); }
 }
 async function backup() {

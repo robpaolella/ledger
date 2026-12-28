@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { copyReceiptFiles, copySetAside, listReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { copyReceiptFiles, listReceiptFiles, mirrorReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const Database = createRequire(process.env.LEDGER_SQLITE_FROM ?? path.join(here, '../../packages/server/package.json'))('better-sqlite3');
@@ -86,7 +86,7 @@ async function backup() {
     // the snapshot cannot be recovered completely and is not published.
     const copy = path.join(backups, 'receipts');
     const seen = new Set();
-    const mirror = (only) => (fs.existsSync(receipts) ? copyReceiptFiles(receipts, copy, { only, seen }) : null);
+    const mirror = (only) => (fs.existsSync(receipts) ? mirrorReceiptFiles(receipts, copy, only, seen) : null);
     const missing = alreadyMissing(database, receipts);
     const first = mirror(referenced(database));
     await pauseAt('mirrored');
@@ -191,7 +191,8 @@ async function restore(file) {
   verified(source);
   const saved = path.join(path.dirname(source), 'receipts');
   const hasPictures = fs.existsSync(saved);
-  if (hasPictures) listReceiptFiles(saved);
+  // The backup's pictures as they are now: saving the current ones (below) may add to this same folder, and those are not part of it.
+  const incoming = hasPictures ? new Set(listReceiptFiles(saved)) : null;
 
   fs.mkdirSync(data, { recursive: true });
   const { release, existed } = claimName();
@@ -209,9 +210,10 @@ async function restore(file) {
       fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE, 'staged'); // tests only: lets a test try to open the database now
       while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
     }
-    const added = hasPictures ? copyReceiptFiles(saved, path.join(data, 'receipts')) : 0;
-    const { absent } = shortfall(staged, null, path.join(data, 'receipts'));
     fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
+    // The current database and its pictures are saved before any picture from the backup is installed: an
+    // incoming picture under the same name as one the current database still owns (also one set aside by a
+    // deletion that never committed) must not stand in for it, and a refusal here leaves everything as it was.
     if (!held.placeholder) {
       const savedCopy = path.join(backups, `ledger-pre-restore-${stamp()}.db`);
       try {
@@ -224,10 +226,8 @@ async function restore(file) {
         if (fs.existsSync(live)) {
           const copy = path.join(backups, 'receipts');
           const seen = new Set();
-          const names = referencedPictures(held.db);
           const missing = new Set(missingPictures(held.db, live));
-          copyReceiptFiles(live, copy, { only: new Set(names), seen });
-          copySetAside(live, copy, names, { seen }); // a deletion stopped before it committed: its receipt still needs them
+          mirrorReceiptFiles(live, copy, new Set(referencedPictures(held.db)), seen);
           const { incomplete } = shortfall(`${savedCopy}.partial`, live, copy, { missing, seen });
           if (incomplete.length) throw new Error(`The current receipt pictures could not all be saved first (${incomplete.length} missing or unusable); the database was not replaced.`);
         }
@@ -235,6 +235,8 @@ async function restore(file) {
       } finally { for (const side of ['', '-wal', '-shm', '-journal']) fs.rmSync(`${savedCopy}.partial${side}`, { force: true }); }
       console.log('✓ Current database and its receipt pictures saved first');
     }
+    const added = hasPictures ? copyReceiptFiles(saved, path.join(data, 'receipts'), { only: incoming }) : 0;
+    const { absent } = shortfall(staged, null, path.join(data, 'receipts'));
     try { previous = publish(staged); } catch (error) { unresolved = Boolean(error.unresolved); throw error; }
     published = true;
     if (process.env.LEDGER_BACKUP_TOOLS_PAUSE_SWAPPED) { // tests only: stop after the swap, before the old files are cleaned up
@@ -252,7 +254,8 @@ async function restore(file) {
     for (const to of previous) fs.rmSync(to, { force: true });
     fs.rmSync(staged, { force: true });
     fs.rmSync(`${database}.partial`, { force: true });
-    release(unresolved); // an unresolved rollback keeps the marker, so Ledger does not start on it
+    // The marker stays while a swap is unresolved, and an earlier restore's marker stays until a swap has completed here.
+    release(unresolved || (existed && !published));
   }
 }
 

@@ -96,12 +96,23 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
     fs.mkdirSync(path.join(source, 'receipts/cd'));
     fs.writeFileSync(path.join(source, 'receipts/cd', `cd${'0'.repeat(62)}.jpg.4242.removing.partial`), 'synthetic set-aside original');
     fs.writeFileSync(path.join(source, 'receipts/cd', `cd${'0'.repeat(62)}.preview.jpg.4242.removing.partial`), 'synthetic set-aside reduced copy');
+    // A deletion that did commit before Ledger stopped: its pictures are still set aside, but no receipt owns them.
+    fs.mkdirSync(path.join(source, 'receipts/ef'));
+    fs.writeFileSync(path.join(source, 'receipts/ef', `ef${'0'.repeat(62)}.jpg.4242.removing.partial`), 'synthetic committed-deletion original');
+    fs.writeFileSync(path.join(source, 'receipts/ef', `ef${'0'.repeat(62)}.preview.jpg.4242.removing.partial`), 'synthetic committed-deletion reduced copy');
     fs.writeFileSync(path.join(source, 'do-not-copy.txt'), 'unrelated source file');
     good(run(process.execPath, [helper, 'cleanup', evidence]));
     wal = new Database(path.join(source, 'ledger.db'));
     wal.pragma('journal_mode = WAL');
     wal.pragma('wal_autocheckpoint = 0');
     wal.exec('CREATE TABLE live_backup_test (value TEXT); INSERT INTO live_backup_test VALUES (\'WAL-only sample\')');
+    // Receipts that own the pictures above (ab: in place; cd: set aside by a deletion that never committed); none owns ef.
+    wal.exec(`CREATE TABLE IF NOT EXISTS receipt_files (id INTEGER PRIMARY KEY AUTOINCREMENT, receipt_id INTEGER NOT NULL, page INTEGER NOT NULL DEFAULT 0,
+      sha256 TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, bytes INTEGER NOT NULL, width INTEGER, height INTEGER,
+      has_preview INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
+    for (const [index, prefix] of ['ab', 'cd'].entries()) {
+      wal.prepare('INSERT INTO receipt_files (receipt_id, sha256, kind, bytes, has_preview) VALUES (?, ?, \'jpeg\', 10, 1)').run(index + 1, `${prefix}${'0'.repeat(62)}`);
+    }
     const before = hashes(source); // No source writes from here until checksums are checked.
     fs.mkdirSync(path.join(temp, 'logodev-token'));
     const token = 'synthetic-token-never-log-62';
@@ -160,13 +171,15 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
     await t.test('first copy, WAL-inclusive backup, health and LAN address', async () => {
       const output = good(run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env }));
       assert.match(output, /Pre-start backup saved/);
-      assert.match(output, /Receipt files backed up \(2 new\)/);
+      assert.match(output, /Receipt files backed up \(4 new\)/);
       const picture = `ab${'0'.repeat(62)}.jpg`;
       assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
       assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
       assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture.replace('.jpg', '.preview.jpg')), 'utf8'), 'synthetic reduced copy');
       assert.equal(fs.readFileSync(path.join(live, 'receipts/cd', `cd${'0'.repeat(62)}.jpg`), 'utf8'), 'synthetic set-aside original');
       assert.equal(fs.readFileSync(path.join(live, 'receipts/cd', `cd${'0'.repeat(62)}.preview.jpg`), 'utf8'), 'synthetic set-aside reduced copy');
+      assert.equal(fs.existsSync(path.join(live, 'receipts/ef')), false, 'a committed deletion is not brought back');
+      assert.equal(fs.existsSync(path.join(temp, 'backups/receipts/ef')), false);
       const url = output.match(/http:\/\/[\w.]+:\d+/)[0];
       assert.equal(await healthStatus(`${url}/api/health`), 200);
       assert.deepEqual(hashes(source), before);

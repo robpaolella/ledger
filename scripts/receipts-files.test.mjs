@@ -540,16 +540,18 @@ test('an older database restored, Ledger started, then the saved database restor
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['older', 'newer']);
 });
 
-/** A real Ledger start-up as far as it takes the database name (its own guard module), left holding it; stopped with `stop`. */
+/** A real Ledger start-up as far as it takes the database name (its own guard module), left holding it; stopped with `stopHolder`. A holder that does not report in is killed here, never handed back half-started. */
 async function startHolder(database) {
-  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "await import('./src/services/restoreGuard.ts'); console.log('held'); setInterval(() => {}, 1000);"], {
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', "await import('./src/services/restoreGuard.ts'); console.log('held'); setTimeout(() => process.exit(0), 120000);"], {
     cwd: path.join(repo, 'packages/server'), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DATABASE_PATH: database },
   });
   let output = '';
   child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
   child.exited = new Promise(resolve => child.on('exit', resolve));
-  for (let i = 0; i < 1500 && !/held/.test(output) && child.exitCode === null; i++) await new Promise(r => setTimeout(r, 20));
-  assert.match(output, /held/, output);
+  try {
+    for (let i = 0; i < 1500 && !/held/.test(output) && child.exitCode === null; i++) await new Promise(r => setTimeout(r, 20));
+    assert.match(output, /held/, output);
+  } catch (error) { await stopHolder(child); throw error; }
   return child;
 }
 const stopHolder = async child => { child.kill('SIGKILL'); await child.exited; };
@@ -772,3 +774,79 @@ test('stopping the real server with a reading child active ends the child with i
     for (const pid of [...stragglers, ...kids()]) if (alive(pid)) process.kill(pid, 'SIGKILL');
   }
 });
+
+test('a failed retry keeps the marker an earlier unfinished restore left, until a restore has completed', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const current = liveDb(database, ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  // An earlier rollback put the database back but left its write-ahead log set aside, with its marker.
+  fs.writeFileSync(`${database}.restore-lock`, '999999');
+  fs.writeFileSync(`${database}-wal.20260101-1.previous`, 'the earlier log, not yet put back');
+  const failed = spawnSync('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'after-aside' } });
+  assert.notEqual(failed.status, 0);
+  assert.equal(fs.existsSync(`${database}.restore-lock`), true, 'nothing resolved the earlier swap, so its marker stays');
+  assert.equal(fs.existsSync(`${database}-wal.20260101-1.previous`), true);
+  const start = startServer(database);
+  assert.equal(start.status, 1, start.stderr);
+  assert.match(start.stderr, /earlier restore did not finish/);
+  const retry = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.equal(retry.status, 0, retry.stderr + retry.stdout);
+  assert.equal(fs.existsSync(`${database}.restore-lock`), false, 'a completed restore removes it');
+  assert.deepEqual(values(database), ['restored']);
+});
+
+for (const variant of ['jpg', 'preview.jpg']) {
+  test(`an incoming ${variant === 'jpg' ? 'original' : 'preview'} under the name of a staged one the current database owns cannot stand in for it`, () => {
+    for (const beside of [false, true]) {
+      const dir = scratch(); scripts(dir);
+      const data = path.join(dir, 'packages/server/data');
+      const receipts = path.join(data, 'receipts');
+      const database = path.join(data, 'ledger.db');
+      const current = liveDb(database, ['current']);
+      withPictureRow(current, hash('a'), 'jpeg', 1); current.close();
+      put(receipts, hash('a'), 'jpg', 'current original'); put(receipts, hash('a'), 'preview.jpg', 'current preview');
+      const name = `${hash('a')}.${variant}`;
+      const staged = path.join(receipts, 'aa', `${name}.4242.removing.partial`);
+      fs.renameSync(path.join(receipts, 'aa', name), staged); // its deletion stopped before committing
+      // The backup restored is in the folder whose "receipts" sibling is also where saved copies go (backups/), or in a folder of its own.
+      const from = beside ? path.join(dir, 'from') : path.join(dir, 'backups');
+      fs.mkdirSync(from, { recursive: true });
+      const good = liveDb(path.join(from, 'ledger-1.db'), ['restored']); good.close();
+      put(path.join(from, 'receipts'), hash('a'), variant, 'incoming bytes under the same name');
+      const out = run(dir, 'db-restore.sh', [path.relative(dir, path.join(from, 'ledger-1.db'))], 'y\n');
+      const mirror = path.join(dir, 'backups/receipts', 'aa', name);
+      if (!beside) {
+        assert.notEqual(out.status, 0, out.stdout);
+        assert.deepEqual(values(database), ['current']);
+        assert.equal(fs.readFileSync(staged, 'utf8'), variant === 'jpg' ? 'current original' : 'current preview', 'the only bytes are untouched');
+        assert.equal(fs.existsSync(path.join(receipts, 'aa', name)), false, 'the incoming file was not installed');
+        assert.equal(fs.readFileSync(mirror, 'utf8'), 'incoming bytes under the same name');
+        assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')), []);
+        assert.equal(fs.existsSync(`${database}.restore-lock`), false);
+      } else {
+        assert.equal(out.status, 0, out.stderr + out.stdout);
+        assert.deepEqual(values(database), ['restored']);
+        assert.equal(fs.readFileSync(mirror, 'utf8'), variant === 'jpg' ? 'current original' : 'current preview', 'the saved copy holds the current bytes, not the incoming ones');
+        assert.equal(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')).length, 1);
+      }
+    }
+  });
+
+  test(`the command-line backup saves a staged ${variant === 'jpg' ? 'original' : 'preview'} still owned by a receipt, and still refuses a picture that is gone`, () => {
+    const dir = scratch(); scripts(dir);
+    const data = path.join(dir, 'packages/server/data');
+    const receipts = path.join(data, 'receipts');
+    const live = liveDb(path.join(data, 'ledger.db'), ['one']);
+    withPictureRow(live, hash('a'), 'jpeg', 1); live.close();
+    put(receipts, hash('a'), 'jpg', 'original bytes'); put(receipts, hash('a'), 'preview.jpg', 'preview bytes');
+    const name = `${hash('a')}.${variant}`;
+    fs.renameSync(path.join(receipts, 'aa', name), path.join(receipts, 'aa', `${name}.4242.removing.partial`));
+    const out = run(dir, 'db-backup.sh');
+    assert.equal(out.status, 0, out.stderr + out.stdout);
+    assert.equal(fs.readFileSync(path.join(dir, 'backups/receipts/aa', name), 'utf8'), variant === 'jpg' ? 'original bytes' : 'preview bytes');
+    assert.deepEqual(values(path.join(dir, 'backups', backupFile(dir))), ['one']);
+  });
+}
