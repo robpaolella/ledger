@@ -1498,11 +1498,14 @@ test('a refused restore leaves a file already named like the database with .part
   const data = path.join(dir, 'packages/server/data');
   const database = path.join(data, 'ledger.db');
   const live = liveDb(database, ['one']); live.close();
+  put(path.join(data, 'receipts'), hash('c'), 'jpg', 'already here');
   fs.mkdirSync(path.join(dir, 'backups'));
-  const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); older.close();
+  const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); withPictureRow(older, hash('c')); older.close();
+  put(path.join(dir, 'backups/receipts'), hash('c'), 'jpg', 'a different picture');
   fs.writeFileSync(`${database}.partial`, 'not ours');
-  const out = spawnSync('bash', ['scripts/db-restore.sh', 'backups/older.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'count' } });
+  const out = spawnSync('bash', ['scripts/db-restore.sh', 'backups/older.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env });
   assert.notEqual(out.status, 0);
+  assert.match(out.stderr, /differs from the original/, 'the restore was refused inside its work, not before it');
   assert.equal(fs.readFileSync(`${database}.partial`, 'utf8'), 'not ours');
 });
 
