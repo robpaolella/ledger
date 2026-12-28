@@ -184,10 +184,10 @@ Live data and database | Stores the household's real financial history, which mu
 ## Personal live instance
 
 When Robert asks, agents may run `bash scripts/live.sh start [offline-source-folder]`,
-`stop`, `status`, or `update`. First start copies only the database/WAL/SHM, uploads and JWT
-secret from a **stopped, immutable source**; it never overwrites an existing working
-folder. Each start backs up before the app can migrate data; the newest 30 backups
-are retained. The dedicated checkout builds once; updating it is separate work.
+`stop`, `status`, or `update`. First start copies only the database/WAL/SHM, uploads, receipt files
+(`receipts/`) and JWT secret from a **stopped, immutable source**; it never overwrites an existing working
+folder. Each start backs up before the app can migrate data; the newest 30 database backups
+are retained, and receipt files are mirrored into `backups/receipts/` (added, never removed). The dedicated checkout builds once; updating it is separate work.
 Defaults: `~/ledger-live/live`, sibling `backups/` and `logodev-token/token.txt`,
 `/git/ledger-worktrees/live-instance`, port 3001. Overrides: `LEDGER_LIVE_DIR`,
 `LEDGER_LIVE_CHECKOUT`, `LEDGER_LIVE_PORT` (use isolated paths for testing).

@@ -1,0 +1,99 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { runMigrations } from '../src/db/migrate.js';
+
+// Intent (LEDG-41, receipt-storage): the receipt tables arrive by additive migrations that are safe on
+// a v1.0.2 database and on a new one, and a link records the transaction's earlier state for undo.
+// The wider "nothing in a v1.0.2 database is lost" check lives in v102-upgrade.test.ts, which already
+// runs this migration as part of the chain.
+const FIXTURE = path.join(__dirname, 'fixtures', 'v1.0.2', 'ledger.db');
+const NEW_TABLES = ['receipts', 'receipt_files', 'receipt_fields', 'receipt_items', 'account_card_numbers', 'receipt_matches'];
+
+let tmpDir: string | undefined;
+afterEach(() => {
+  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+  tmpDir = undefined;
+});
+
+function v102Copy(): Database.Database {
+  tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipts-migration-'));
+  const file = path.join(tmpDir, 'ledger.db');
+  fs.copyFileSync(FIXTURE, file);
+  const db = new Database(file);
+  db.pragma('foreign_keys = ON');
+  return db;
+}
+
+const tables = (db: Database.Database) =>
+  (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
+
+// The full startup chain can take over Vitest's default 5s on a busy machine.
+describe('receipt tables', { timeout: 60_000 }, () => {
+  it('are created on a v1.0.2 database, empty, and a second boot changes nothing', () => {
+    const db = v102Copy();
+    try {
+      expect(NEW_TABLES.filter((t) => tables(db).includes(t))).toEqual([]);
+      runMigrations(db);
+      for (const t of NEW_TABLES) expect(tables(db), t).toContain(t);
+      for (const t of NEW_TABLES) expect(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get(), t).toEqual({ n: 0 });
+      const schema = () => db.prepare("SELECT name, sql FROM sqlite_master WHERE name LIKE 'receipt%' OR name LIKE 'idx_receipt%' OR name = 'account_card_numbers' ORDER BY name").all();
+      const first = schema();
+      runMigrations(db);
+      expect(schema()).toEqual(first);
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('are created on a brand-new database', async () => {
+    // db/index.ts builds the core tables of a new install when it opens the file.
+    const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipts-fresh-'));
+    process.env.DATABASE_PATH = path.join(fresh, 'new.db');
+    try {
+      const { sqlite } = await import('../src/db/index.js');
+      runMigrations(sqlite);
+      runMigrations(sqlite);
+      for (const t of NEW_TABLES) expect(tables(sqlite), t).toContain(t);
+    } finally { fs.rmSync(fresh, { recursive: true, force: true }); }
+  });
+
+  it('keep a link with the transaction\'s earlier state, and deleting the transaction frees only the receipt', () => {
+    const db = v102Copy();
+    try {
+      runMigrations(db);
+      const account = (db.prepare('SELECT id FROM accounts ORDER BY id LIMIT 1').get() as { id: number }).id;
+      const txn = Number(db.prepare("INSERT INTO transactions (account_id, date, description, amount, category_id) VALUES (?, '2026-12-19', 'TARGET 1234', 25.7, NULL)").run(account).lastInsertRowid);
+      const receipt = Number(db.prepare("INSERT INTO receipts (store_name, total) VALUES ('TARGET', 25.7)").run().lastInsertRowid);
+      const before = JSON.stringify({ categoryId: null, splits: [{ categoryId: 3, amount: 5 }], note: 'earlier note' });
+      db.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, matched_by, before_json) VALUES (?, ?, 'auto', ?)").run(receipt, txn, before);
+      db.prepare('INSERT INTO account_card_numbers (account_id, last_four) VALUES (?, ?)').run(account, '7733');
+
+      expect((db.prepare('SELECT before_json FROM receipt_matches WHERE receipt_id = ?').get(receipt) as { before_json: string }).before_json).toBe(before);
+      expect(() => db.prepare('INSERT INTO account_card_numbers (account_id, last_four) VALUES (?, ?)').run(account, '7733')).toThrow(); // one row per account and number
+      expect(() => db.prepare('INSERT INTO account_card_numbers (account_id, last_four) VALUES (?, ?)').run(account, '77')).toThrow();
+
+      db.prepare('DELETE FROM transactions WHERE id = ?').run(txn);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM receipts').get()).toEqual({ n: 1 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM account_card_numbers').get()).toEqual({ n: 1 });
+    } finally { db.close(); }
+  });
+
+  it('are removed with their receipt: files, fields and items go, the person who uploaded stays', () => {
+    const db = v102Copy();
+    try {
+      runMigrations(db);
+      const user = (db.prepare('SELECT id FROM users LIMIT 1').get() as { id: number }).id;
+      const receipt = Number(db.prepare('INSERT INTO receipts (uploaded_by) VALUES (?)').run(user).lastInsertRowid);
+      db.prepare("INSERT INTO receipt_files (receipt_id, sha256, kind, bytes) VALUES (?, ?, 'jpeg', 10)").run(receipt, 'a'.repeat(64));
+      db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'total', 'typed')").run(receipt);
+      db.prepare('INSERT INTO receipt_items (receipt_id, position, description, amount) VALUES (?, 0, ?, 5)').run(receipt, 'Milk');
+      expect(() => db.prepare("INSERT INTO receipt_files (receipt_id, sha256, kind, bytes) VALUES (?, ?, 'jpeg', 10)").run(receipt, 'a'.repeat(64))).toThrow(); // one stored file per fingerprint
+      db.prepare('DELETE FROM receipts WHERE id = ?').run(receipt);
+      for (const t of ['receipt_files', 'receipt_fields', 'receipt_items']) expect(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get(), t).toEqual({ n: 0 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM users').get()).toEqual({ n: 2 });
+    } finally { db.close(); }
+  });
+});

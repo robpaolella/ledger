@@ -85,7 +85,7 @@ function initialize() {
   assertPlain(path.join(original, 'uploads'), true);
   const staging = fs.mkdtempSync(`${dir}.initializing-`);
   try {
-    for (const name of ['ledger.db', 'ledger.db-wal', 'ledger.db-shm', '.jwt-secret', 'uploads']) {
+    for (const name of ['ledger.db', 'ledger.db-wal', 'ledger.db-shm', '.jwt-secret', 'uploads', 'receipts']) {
       if (fs.existsSync(path.join(original, name))) copyPrivate(path.join(original, name), path.join(staging, name));
     }
     fs.renameSync(staging, dir);
@@ -121,6 +121,30 @@ function prepareBuild() {
     execFileSync('npm', args, { cwd: checkout, env: { PATH: process.env.PATH, HOME: os.homedir() }, stdio: 'inherit' });
   }
 }
+// Receipt files are named by their content and never change, so the backup is a mirror that only
+// adds what is missing; a receipt the person later deletes stays in the backup.
+function mirrorReceipts() {
+  const from = path.join(dir, 'receipts');
+  if (!fs.existsSync(from)) return 0;
+  assertPlain(from, true);
+  const to = path.join(backups, 'receipts');
+  let added = 0;
+  const walk = (source, target) => {
+    fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+    for (const name of fs.readdirSync(source)) {
+      const next = path.join(source, name);
+      if (fs.lstatSync(next).isDirectory()) { walk(next, path.join(target, name)); continue; }
+      if (name.endsWith('.partial')) continue; // a write in progress
+      assertPlain(next);
+      if (fs.existsSync(path.join(target, name))) continue;
+      fs.copyFileSync(next, path.join(target, name), fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(path.join(target, name), 0o600);
+      added++;
+    }
+  };
+  walk(from, to);
+  return added;
+}
 async function backup() {
   assertPlain(database);
   fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
@@ -133,6 +157,8 @@ async function backup() {
   const files = fs.readdirSync(backups).filter(name => /^ledger-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-\d+\.db$/.test(name)).sort().reverse();
   for (const name of files.slice(30)) fs.unlinkSync(path.join(backups, name));
   console.log('Pre-start backup saved (newest 30 retained).');
+  const receipts = mirrorReceipts();
+  if (receipts) console.log(`Receipt files backed up (${receipts} new).`);
   return target;
 }
 async function stop(state) {
@@ -163,6 +189,7 @@ async function start(state, prepared = false) {
   }
   assertPlain(path.join(dir, '.jwt-secret'));
   assertPlain(path.join(dir, 'uploads'), true);
+  if (fs.existsSync(path.join(dir, 'receipts'))) assertPlain(path.join(dir, 'receipts'), true);
   const tokenPath = path.join(path.dirname(dir), 'logodev-token/token.txt');
   const token = fs.existsSync(tokenPath) ? fs.readFileSync(tokenPath, 'utf8').trim() : '';
   const logPath = path.join(dir, 'server.log');

@@ -1,0 +1,475 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import type Database from 'better-sqlite3';
+import express from 'express';
+import jwt from 'jsonwebtoken';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+// Intent (LEDG-41, receipt-storage): receipts are stored privately beside the database, served only
+// to signed-in people, accepted by contents, stored once per fingerprint, read in the background by
+// the built-in reader, and changed only by people with the right permission. Runs the real routes,
+// real auth middleware, real sharp/Tesseract on a scratch database; data/ is never opened.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipts-api-'));
+process.env.DATABASE_PATH = path.join(scratch, 'test.db');
+process.env.JWT_SECRET = 'receipts-test-secret';
+
+const FIX = path.join(__dirname, 'fixtures/receipts');
+const fixture = (name: string) => fs.readFileSync(path.join(FIX, name));
+
+let sqlite: Database.Database;
+let server: Server;
+let base = '';
+let waitForReads: () => Promise<void>;
+let setConfig: (db: Database.Database, k: string, v: string) => void;
+const users: Record<string, number> = {};
+const tokens: Record<string, string> = {};
+
+interface Detail {
+  id: number; state: string; readStatus: string; reader: string | null; storeName: string | null; purchaseDate: string | null;
+  total: number | null; subtotal: number | null; tax: number | null; cardCharge: number | null; cardLastFour: string | null;
+  files: { id: number; page: number; kind: string; missing: boolean; hasPreview: boolean; width: number | null; height: number | null }[];
+  items: { description: string; amount: number; taxed: boolean | null; categoryId: number | null; categorySource: string | null }[];
+  fields: Record<string, { source: string }>;
+  match: unknown;
+}
+interface Refusal { name: string; code: string; existingReceiptId?: number }
+type Json = { data: Detail & { receipts: Detail[]; refused: Refusal[]; visionModel: string | null }; error?: string; refused: Refusal[]; requiredPermission?: string };
+async function call(who: string | null, method: string, url: string, body?: unknown): Promise<{ status: number; body: Json; res: Response }> {
+  const res = await fetch(base + url, {
+    method,
+    headers: { ...(who ? { Authorization: `Bearer ${tokens[who]}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let parsed = {} as Json;
+  try { parsed = JSON.parse(text); } catch { /* binary */ }
+  return { status: res.status, body: parsed, res };
+}
+
+async function post(who: string | null, files: { name: string; data: Buffer }[], url = '/api/receipts', fields: Record<string, string> = {}) {
+  const form = new FormData();
+  for (const f of files) form.append('files', new Blob([new Uint8Array(f.data)]), f.name);
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
+  const res = await fetch(base + url, { method: 'POST', headers: who ? { Authorization: `Bearer ${tokens[who]}` } : {}, body: form });
+  return { status: res.status, body: (await res.json()) as Json };
+}
+
+/** A synthetic photo with GPS coordinates in its metadata, larger than the reduced copy. */
+async function photoWithGps(seed = 1): Promise<Buffer> {
+  return sharp({ create: { width: 2400, height: 1800, channels: 3, background: { r: 20 + seed, g: 120, b: 200 } } })
+    .composite([{ input: Buffer.from(`<svg width="600" height="200" xmlns="http://www.w3.org/2000/svg"><text x="10" y="120" font-size="90">R${seed}</text></svg>`), left: 100, top: 100 }])
+    .withExif({ IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '37/1 46/1 30/1', GPSLongitudeRef: 'W', GPSLongitude: '122/1 25/1 9/1' } })
+    .jpeg().toBuffer();
+}
+
+/** A one-page text PDF holding the given lines. */
+function textPdf(lines: string[]): Buffer {
+  const stream = `BT /F1 11 Tf 12 380 Td 13 TL ${lines.map((l) => `(${l}) Tj T*`).join(' ')} ET`;
+  const objs = [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+    `<</Length ${stream.length}>>\nstream\n${stream}\nendstream`,
+    '<</Type/Font/Subtype/Type1/BaseFont/Courier>>',
+  ];
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out);
+}
+
+const receiptsRoot = () => path.join(scratch, 'receipts');
+const filesOnDisk = (): string[] => (fs.existsSync(receiptsRoot()) ? fs.readdirSync(receiptsRoot(), { recursive: true }).map(String).filter((f) => /\.[a-z]+$/.test(f)) : []);
+
+beforeAll(async () => {
+  ({ sqlite } = await import('../src/db/index.js'));
+  const { runMigrations } = await import('../src/db/migrate.js');
+  runMigrations(sqlite);
+  ({ receiptQueueIdle: waitForReads } = await import('../src/services/receiptReader.js'));
+  ({ setConfig } = await import('../src/services/appConfig.js'));
+  const { uploadsDir } = await import('../src/services/uploads.js');
+  const { authenticate } = await import('../src/middleware/auth.js');
+  const { getJwtSecret } = await import('../src/utils/jwt.js');
+
+  const addUser = sqlite.prepare("INSERT INTO users (username, password_hash, display_name, role) VALUES (?, 'x', ?, ?)");
+  const grant = sqlite.prepare('INSERT INTO user_permissions (user_id, permission, granted) VALUES (?, ?, 1)');
+  const roles: [string, string, string[]][] = [
+    ['owner', 'owner', []], ['editor', 'member', ['transactions.edit']], ['editor2', 'member', ['transactions.edit']],
+    ['viewer', 'member', []], ['deleter', 'member', ['transactions.edit', 'transactions.delete']], ['admin', 'admin', []],
+  ];
+  for (const [name, role, perms] of roles) {
+    users[name] = Number(addUser.run(name, name, role).lastInsertRowid);
+    for (const p of perms) grant.run(users[name], p);
+    tokens[name] = jwt.sign({ userId: users[name], username: name, displayName: name, role }, getJwtSecret(), { expiresIn: '1h' });
+  }
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', authenticate);
+  app.use('/api/receipts', (await import('../src/routes/receipts.js')).default);
+  app.use('/uploads', express.static(uploadsDir));
+  app.use((await import('../src/middleware/errorHandler.js')).errorHandler);
+  server = app.listen(0);
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  server?.close();
+  const { stopOcrWorker } = await import('../src/services/receiptReader.js');
+  await stopOcrWorker();
+  fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+describe('private storage', () => {
+  it('keeps a photo beside the database by fingerprint, without its GPS data, and serves it only with a token', async () => {
+    const input = await photoWithGps(1);
+    expect((await sharp(input).metadata()).exif).toBeDefined(); // the test photo really carries location data
+    const up = await post('editor', [{ name: 'IMG_0001.jpg', data: input }]);
+    expect(up.status).toBe(201);
+    const receipt = up.body.data.receipts[0];
+    const file = receipt.files[0];
+    expect(file).toMatchObject({ kind: 'jpeg', hasPreview: true, missing: false, width: 2400, height: 1800 });
+
+    const onDisk = filesOnDisk();
+    expect(onDisk.some((f) => f.endsWith('.jpg') && !f.endsWith('.preview.jpg'))).toBe(true);
+    expect(onDisk.some((f) => f.endsWith('.preview.jpg'))).toBe(true);
+    expect(fs.existsSync(path.join(scratch, 'uploads')) ? fs.readdirSync(path.join(scratch, 'uploads')) : []).toEqual([]);
+
+    const original = await call('viewer', 'GET', `/api/receipts/${receipt.id}/files/${file.id}`);
+    expect(original.status).toBe(200);
+    expect(original.res.headers.get('content-type')).toBe('image/jpeg');
+    expect(original.res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(original.res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(original.res.headers.get('cache-control')).toBe('private, no-store');
+    // Stored bytes carry no metadata; the upload did.
+    const stored = fs.readFileSync(path.join(receiptsRoot(), onDisk.find((f) => f.endsWith('.jpg') && !f.endsWith('.preview.jpg'))!));
+    expect((await sharp(stored).metadata()).exif).toBeUndefined();
+    expect(stored.includes(Buffer.from('Exif'))).toBe(false);
+
+    const preview = await fetch(`${base}/api/receipts/${receipt.id}/files/${file.id}?size=preview`, { headers: { Authorization: `Bearer ${tokens.viewer}` } });
+    const previewMeta = await sharp(Buffer.from(await preview.arrayBuffer())).metadata();
+    expect(Math.max(previewMeta.width!, previewMeta.height!)).toBe(1600);
+  });
+
+  it('refuses the picture without a token, and the public uploads folder never serves it', async () => {
+    const id = (sqlite.prepare('SELECT receipt_id AS id, id AS fid, sha256 FROM receipt_files LIMIT 1').get() as { id: number; fid: number; sha256: string });
+    expect((await call(null, 'GET', `/api/receipts/${id.id}/files/${id.fid}`)).status).toBe(401);
+    expect((await call(null, 'GET', `/api/receipts/${id.id}`)).status).toBe(401);
+    expect((await call('viewer', 'GET', `/uploads/${id.sha256}.jpg`)).status).toBe(404);
+  });
+
+  it('answers "Picture missing" instead of failing when the file is gone, as after a restore without pictures', async () => {
+    const up = await post('editor', [{ name: 'a.jpg', data: await photoWithGps(7) }]);
+    const r = up.body.data.receipts[0];
+    const row = sqlite.prepare('SELECT sha256 FROM receipt_files WHERE receipt_id = ?').get(r.id) as { sha256: string };
+    fs.rmSync(path.join(receiptsRoot(), row.sha256.slice(0, 2)), { recursive: true, force: true });
+    const detail = await call('viewer', 'GET', `/api/receipts/${r.id}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.data.files[0].missing).toBe(true);
+    const pic = await call('viewer', 'GET', `/api/receipts/${r.id}/files/${r.files[0].id}`);
+    expect(pic.status).toBe(404);
+    expect(pic.body.error).toBe('Picture missing');
+    await waitForReads(); // the reader meets the missing file too and must not crash
+    expect((await call('viewer', 'GET', `/api/receipts/${r.id}`)).body.data.readStatus).toBe('unreadable');
+  });
+});
+
+describe('what is accepted', () => {
+  it('takes PNG, WebP, HEIC (kept as JPEG) and PDF by their contents', async () => {
+    const png = await sharp({ create: { width: 300, height: 500, channels: 3, background: '#ffffff' } }).png().toBuffer();
+    const webp = await sharp({ create: { width: 300, height: 500, channels: 3, background: '#eeeeee' } }).webp().toBuffer();
+    const res = await post('editor', [
+      { name: 'one.png', data: png }, { name: 'two.webp', data: webp },
+      { name: 'three.heic', data: fixture('sample.heic') }, { name: 'four.pdf', data: textPdf(['STORE', 'TOTAL 1.00']) },
+    ]);
+    expect(res.status).toBe(201);
+    expect(res.body.data.refused).toEqual([]);
+    // Each file is its own receipt unless combined.
+    expect(res.body.data.receipts.map((r: Detail) => r.files.map((f: Detail['files'][number]) => f.kind))).toEqual([['png'], ['webp'], ['jpeg'], ['pdf']]);
+    await waitForReads();
+  });
+
+  it('decides by contents, not the name: a text file called .jpg is refused', async () => {
+    const res = await post('editor', [{ name: 'receipt.jpg', data: Buffer.from('this is plainly not a picture, just words') }]);
+    expect(res.status).toBe(422);
+    expect(res.body.refused[0]).toMatchObject({ name: 'receipt.jpg', code: 'unsupported' });
+  });
+
+  it('refuses a damaged picture and an empty file with a plain reason', async () => {
+    const damaged = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]);
+    const res = await post('editor', [{ name: 'bad.jpg', data: damaged }, { name: 'empty.png', data: Buffer.alloc(0) }]);
+    expect(res.status).toBe(422);
+    expect(res.body.refused.map((r) => r.code)).toEqual(['unreadable', 'empty']);
+  });
+
+  it('refuses a file over the size limit', async () => {
+    const huge = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(16 * 1024 * 1024)]);
+    const res = await post('editor', [{ name: 'huge.jpg', data: huge }]);
+    expect(res.status).toBe(413);
+  });
+
+  it('refuses the same file twice and says which receipt has it, while taking the new files in the same request', async () => {
+    const photo = await photoWithGps(21);
+    const first = await post('editor', [{ name: 'x.jpg', data: photo }]);
+    const again = await post('editor', [{ name: 'copy.jpg', data: photo }]);
+    expect(again.status).toBe(409);
+    expect(again.body.refused[0]).toMatchObject({ code: 'duplicate', existingReceiptId: first.body.data.receipts[0].id });
+
+    const mixed = await post('editor', [{ name: 'copy2.jpg', data: photo }, { name: 'new.jpg', data: await photoWithGps(22) }]);
+    expect(mixed.status).toBe(201);
+    expect(mixed.body.data.receipts).toHaveLength(1);
+    expect(mixed.body.data.refused).toHaveLength(1);
+  });
+
+  it('keeps pages of one receipt together: combine, add a page later, remove a page', async () => {
+    const combined = await post('editor', [{ name: 'p1.jpg', data: await photoWithGps(31) }, { name: 'p2.jpg', data: await photoWithGps(32) }], '/api/receipts', { combine: 'true' });
+    const r = combined.body.data.receipts;
+    expect(r).toHaveLength(1);
+    expect(r[0].files.map((f: Detail['files'][number]) => f.page)).toEqual([0, 1]);
+
+    const added = await post('editor', [{ name: 'p3.jpg', data: await photoWithGps(33) }], `/api/receipts/${r[0].id}/files`);
+    expect(added.status).toBe(201);
+    expect(added.body.data.receipts[0].files.map((f: Detail['files'][number]) => f.page)).toEqual([0, 1, 2]);
+
+    const removed = await call('editor', 'DELETE', `/api/receipts/${r[0].id}/files/${r[0].files[0].id}`);
+    expect(removed.status).toBe(200);
+    expect(removed.body.data.files).toHaveLength(2);
+    await waitForReads();
+  });
+});
+
+describe('who can do what', () => {
+  it('lets everyone signed in view, but adding and correcting need Edit transactions', async () => {
+    const up = await post('editor', [{ name: 'v.jpg', data: await photoWithGps(41) }]);
+    const id = up.body.data.receipts[0].id;
+    for (const who of ['viewer', 'editor2', 'owner']) expect((await call(who, 'GET', `/api/receipts/${id}`)).status).toBe(200);
+    expect((await call('viewer', 'GET', '/api/receipts')).status).toBe(200);
+
+    expect((await post('viewer', [{ name: 'n.jpg', data: await photoWithGps(42) }])).status).toBe(403);
+    expect((await post(null, [{ name: 'n.jpg', data: await photoWithGps(42) }])).status).toBe(401);
+    const patch = await call('viewer', 'PATCH', `/api/receipts/${id}`, { storeName: 'Nope' });
+    expect(patch.status).toBe(403);
+    expect(patch.body.requiredPermission).toBe('transactions.edit');
+    expect((await call('viewer', 'POST', `/api/receipts/${id}/reread`)).status).toBe(403);
+    await waitForReads();
+  });
+
+  it('lets the uploader delete, and anyone else only with Delete transactions', async () => {
+    const up = await post('editor', [{ name: 'd.jpg', data: await photoWithGps(51) }]);
+    const id = up.body.data.receipts[0].id;
+    await waitForReads();
+    const row = sqlite.prepare('SELECT sha256 FROM receipt_files WHERE receipt_id = ?').get(id) as { sha256: string };
+    const before = filesOnDisk().length;
+
+    expect((await call('editor2', 'DELETE', `/api/receipts/${id}`)).status).toBe(403);
+    expect((await call('viewer', 'DELETE', `/api/receipts/${id}`)).status).toBe(403);
+    expect((await call('editor', 'DELETE', `/api/receipts/${id}`)).status).toBe(200);
+    expect(filesOnDisk().length).toBe(before - 2); // the picture and its reduced copy
+    expect(fs.existsSync(path.join(receiptsRoot(), row.sha256.slice(0, 2), `${row.sha256}.jpg`))).toBe(false);
+    expect((await call('owner', 'GET', `/api/receipts/${id}`)).status).toBe(404);
+
+    const other = await post('editor', [{ name: 'd2.jpg', data: await photoWithGps(52) }]);
+    await waitForReads();
+    expect((await call('deleter', 'DELETE', `/api/receipts/${other.body.data.receipts[0].id}`)).status).toBe(200);
+  });
+
+  it('refuses to delete a receipt that is matched to a transaction', async () => {
+    const up = await post('editor', [{ name: 'm.jpg', data: await photoWithGps(61) }]);
+    const id = up.body.data.receipts[0].id;
+    await waitForReads();
+    const acct = Number(sqlite.prepare("INSERT INTO accounts (name, type, classification, owner) VALUES ('Card', 'credit', 'liquid', 'owner')").run().lastInsertRowid);
+    const txn = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'TARGET', 25.7)").run(acct).lastInsertRowid);
+    sqlite.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, before_json) VALUES (?, ?, '{}')").run(id, txn);
+    expect((await call('editor', 'DELETE', `/api/receipts/${id}`)).status).toBe(409);
+    expect((await call('editor', 'PATCH', `/api/receipts/${id}`, { state: 'aside' })).status).toBe(409);
+    // Deleting the transaction frees only the link: the receipt returns to the inbox.
+    sqlite.prepare('DELETE FROM transactions WHERE id = ?').run(txn);
+    expect((await call('owner', 'GET', `/api/receipts/${id}`)).body.data.match).toBeNull();
+    expect((await call('editor', 'DELETE', `/api/receipts/${id}`)).status).toBe(200);
+  });
+});
+
+describe('the built-in reader', () => {
+  it('reads the synthetic Target receipt photo with no model configured', async () => {
+    const up = await post('editor', [{ name: 'target.png', data: fixture('target-clean.png') }]);
+    expect(up.body.data.receipts[0].readStatus).toBe('queued');
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({
+      readStatus: 'read', reader: 'builtin', storeName: 'TARGET', purchaseDate: '2026-12-19', total: 25.7, subtotal: 24,
+      tax: 1.7, cardCharge: 25.7, cardLastFour: '7733',
+    });
+    expect(r.items.map((i: Detail['items'][number]) => [i.description, i.amount, i.taxed, i.categoryId])).toEqual([
+      ['DOVE DEO STICK', 5, true, null], ['GG SHRD CHEDDAR', 4, false, null], ['GG 2% MILK GAL', 3, false, null], ['BLD BLOCKS SET', 12, true, null],
+    ]);
+    expect(r.fields.total).toMatchObject({ source: 'builtin' });
+  });
+
+  it('reads the blurred, tilted photo too, and never invents card digits it could not read', async () => {
+    const up = await post('editor', [{ name: 'blur.jpg', data: fixture('target-blurred.jpg') }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', storeName: 'TARGET', purchaseDate: '2026-12-19', total: 25.7 });
+    expect(r.items).toHaveLength(4);
+    expect([null, '7733']).toContain(r.cardLastFour);
+  });
+
+  it('reads a text PDF directly', async () => {
+    const pdf = textPdf(['WALGREENS', '12/20/2026 09:10 AM', 'VITAMIN D 3 T 8.00', 'SUBTOTAL 8.00', 'TAX 0.60', 'TOTAL 8.60', 'VISA ****4242 8.60']);
+    const up = await post('editor', [{ name: 'w.pdf', data: pdf }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', reader: 'pdf', storeName: 'WALGREENS', purchaseDate: '2026-12-20', total: 8.6, cardLastFour: '4242' });
+    expect(r.fields.total.source).toBe('pdf');
+  });
+
+  it('reads again, after a restart, a receipt that was still queued or mid-read when the server stopped', async () => {
+    const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 3, background: '#ffffff' }).png().toBuffer();
+    const up = await post('editor', [{ name: 'restart.png', data: copy }]);
+    await waitForReads();
+    const id = up.body.data.receipts[0].id;
+    sqlite.prepare("UPDATE receipts SET read_status = 'reading', total = NULL, store_name = NULL WHERE id = ?").run(id);
+    (await import('../src/services/receiptReader.js')).resumeReceiptReads(sqlite);
+    await waitForReads();
+    expect((await call('viewer', 'GET', `/api/receipts/${id}`)).body.data).toMatchObject({ readStatus: 'read', total: 25.7, storeName: 'TARGET' });
+  });
+
+  it('marks a picture with no receipt on it unreadable, lets a person type the details, and keeps them through a reread', async () => {
+    const blank = await sharp({ create: { width: 800, height: 1000, channels: 3, background: '#ffffff' } }).png().toBuffer();
+    const up = await post('editor', [{ name: 'blank.png', data: blank }]);
+    await waitForReads();
+    const id = up.body.data.receipts[0].id;
+    expect((await call('viewer', 'GET', `/api/receipts/${id}`)).body.data).toMatchObject({ readStatus: 'unreadable', total: null });
+
+    const typed = await call('editor', 'PATCH', `/api/receipts/${id}`, { storeName: 'Corner Hardware', purchaseDate: '2026-12-21', total: 42.5, cardLastFour: '9001' });
+    expect(typed.body.data).toMatchObject({ readStatus: 'typed', storeName: 'Corner Hardware', total: 42.5, cardLastFour: '9001' });
+    expect(typed.body.data.fields.total.source).toBe('typed');
+
+    await call('editor', 'POST', `/api/receipts/${id}/reread`);
+    await waitForReads();
+    expect((await call('viewer', 'GET', `/api/receipts/${id}`)).body.data).toMatchObject({ storeName: 'Corner Hardware', total: 42.5, cardLastFour: '9001' });
+  });
+
+  it('does not let a reread replace a corrected total or corrected items on a real receipt', async () => {
+    const up = await post('editor', [{ name: 'target2.png', data: fixture('target-clean.png').subarray(0, fixture('target-clean.png').length) }]);
+    // The same bytes were uploaded earlier, so it is a duplicate: use a re-encoded copy for a distinct receipt.
+    expect(up.status).toBe(409);
+    const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 6, background: '#ffffff' }).png().toBuffer();
+    const second = await post('editor', [{ name: 'target3.png', data: copy }]);
+    await waitForReads();
+    const id = second.body.data.receipts[0].id;
+    await call('editor', 'PATCH', `/api/receipts/${id}`, { total: 26, items: [{ description: 'Everything', amount: 26, taxed: null }] });
+    await call('editor', 'POST', `/api/receipts/${id}/reread`);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${id}`)).body.data;
+    expect(r.total).toBe(26);
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['Everything']);
+    expect(r.storeName).toBe('TARGET'); // an untouched field is still refreshed by the reader
+  });
+});
+
+describe('typed corrections', () => {
+  it('rejects values that are not what the field holds', async () => {
+    const up = await post('editor', [{ name: 'c.jpg', data: await photoWithGps(71) }]);
+    const id = up.body.data.receipts[0].id;
+    await waitForReads();
+    for (const bad of [{ total: 'lots' }, { purchaseDate: '12/19/2026' }, { cardLastFour: '77' }, { state: 'gone' }, { items: [{ description: '', amount: 1 }] }, { items: [{ description: 'x', amount: 1, categoryId: 99999 }] }]) {
+      expect((await call('editor', 'PATCH', `/api/receipts/${id}`, bad)).status).toBe(400);
+    }
+  });
+
+  it('sets a receipt aside or marks it paid in cash, and brings it back', async () => {
+    const up = await post('editor', [{ name: 'e.jpg', data: await photoWithGps(81) }]);
+    const id = up.body.data.receipts[0].id;
+    await waitForReads();
+    expect((await call('editor', 'PATCH', `/api/receipts/${id}`, { state: 'aside' })).body.data.state).toBe('aside');
+    expect(((await call('viewer', 'GET', '/api/receipts?state=aside')).body.data as unknown as Detail[]).map((r) => r.id)).toContain(id);
+    expect((await call('editor', 'PATCH', `/api/receipts/${id}`, { state: 'open' })).body.data.state).toBe('open');
+  });
+});
+
+describe('optional local vision model', () => {
+  let ollama: Server;
+  type Reply = { status: number; content?: string };
+  let replies: ((body: { messages: { content: string; images?: string[] }[] }) => Reply)[] = [];
+  const asked: unknown[] = [];
+  beforeAll(async () => {
+    ollama = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = JSON.parse(raw);
+        asked.push(body);
+        const reply = (replies.shift() ?? ((): Reply => ({ status: 500 })))(body);
+        res.statusCode = reply.status;
+        res.end(JSON.stringify({ message: { content: reply.content ?? '' } }));
+      });
+    }).listen(0);
+    await new Promise((r) => ollama.once('listening', r));
+    setConfig(sqlite, 'llm.base_url', `http://127.0.0.1:${(ollama.address() as AddressInfo).port}`);
+  });
+  afterAll(() => { ollama.close(); });
+
+  it('only the owner or an admin chooses the model', async () => {
+    expect((await call('editor', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' })).status).toBe(403);
+    expect((await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' })).body.data.visionModel).toBe('qwen2.5vl:7b');
+  });
+
+  it('adds item categories the household really has, marked AI, and ignores an invented category id', async () => {
+    const groceries = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Food', 'Groceries', 'Food: Groceries', 'expense')").run().lastInsertRowid);
+    const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 9, background: '#ffffff' }).png().toBuffer();
+    replies = [(body) => {
+      const itemSection = String(body.messages[1].content).split('Items:\n')[1];
+      const itemKeys = [...itemSection.matchAll(/^(\d+): /gm)].map((m) => Number(m[1]));
+      return { status: 200, content: JSON.stringify({ results: [{ key: itemKeys[1], categoryId: groceries }, { key: itemKeys[2], categoryId: 424242 }] }) };
+    }];
+    const up = await post('editor', [{ name: 't.png', data: copy }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r.readStatus).toBe('read');
+    expect(r.items.map((i: Detail['items'][number]) => [i.categoryId, i.categorySource])).toEqual([[null, null], [groceries, 'ai'], [null, null], [null, null]]);
+  });
+
+  it('keeps the built-in result when the model fails or answers with junk', async () => {
+    const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 12, background: '#ffffff' }).png().toBuffer();
+    replies = [() => ({ status: 200, content: 'not json at all' })];
+    const up = await post('editor', [{ name: 't2.png', data: copy }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', total: 25.7 });
+    expect(r.items.every((i: Detail['items'][number]) => i.categoryId === null)).toBe(true);
+  });
+
+  it('asks the model to read a picture the built-in reader found no total in, and trusts only valid fields', async () => {
+    const blank = await sharp({ create: { width: 700, height: 900, channels: 3, background: '#fafafa' } }).png().toBuffer();
+    replies = [
+      (body) => {
+        expect(body.messages[1].images).toHaveLength(1);
+        return { status: 200, content: JSON.stringify({ storeName: 'Bay Hardware', purchaseDate: '2026-12-22', total: 18.4, cardLastFour: 'ab12', items: [{ description: 'Screws', amount: 18.4 }] }) };
+      },
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'hard.png', data: blank }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', reader: 'ollama', storeName: 'Bay Hardware', total: 18.4, cardLastFour: null });
+    expect(r.fields.total.source).toBe('ai');
+  });
+
+  it('does nothing extra when the model is unset', async () => {
+    await call('admin', 'PUT', '/api/receipts/reader', { visionModel: null });
+    const before = asked.length;
+    const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 15, background: '#ffffff' }).png().toBuffer();
+    await post('editor', [{ name: 't3.png', data: copy }]);
+    await waitForReads();
+    expect(asked.length).toBe(before);
+  });
+});

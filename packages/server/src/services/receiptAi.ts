@@ -1,0 +1,171 @@
+import type Database from 'better-sqlite3';
+import { getConfig } from './appConfig.js';
+import { stripThink } from './llmCategorize.js';
+import type { ParsedItem, ParsedReceipt } from './receiptParser.js';
+
+/**
+ * The optional local-model help for receipts (Ollama). The built-in reader works without
+ * it; the model adds item categories and takes receipts the built-in reader could not read.
+ * Same rule as the transaction categorizer: it can only add. Any error, timeout or malformed
+ * reply returns null and the built-in result stands.
+ */
+
+export interface VisionSettings {
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
+}
+
+/** The AI categorizer's Ollama address plus a vision-capable model chosen for receipts; null = off. */
+export function visionConfig(sqlite: Database.Database): VisionSettings | null {
+  const baseUrl = (getConfig(sqlite, 'llm.base_url') ?? '').trim().replace(/\/+$/, '');
+  const model = (getConfig(sqlite, 'receipts.vision_model') ?? '').trim();
+  if (!baseUrl || !model) return null;
+  // A vision model takes tens of seconds per receipt on a CPU-only host.
+  const timeoutMs = Math.max(10_000, Number(getConfig(sqlite, 'receipts.vision_timeout_ms') ?? 180_000) || 180_000);
+  return { baseUrl, model, timeoutMs };
+}
+
+async function chat(
+  cfg: VisionSettings, system: string, user: string, schema: object, images: string[] | undefined, fetchImpl: typeof fetch,
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+  try {
+    const res = await fetchImpl(`${cfg.baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: cfg.model, stream: false, think: false, format: schema, keep_alive: '30m',
+        options: { temperature: 0, num_ctx: 8192 },
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user, ...(images ? { images } : {}) },
+        ],
+      }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json() as { message?: { content?: string } };
+    return data.message?.content ?? null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
+
+const READ_SCHEMA = {
+  type: 'object',
+  properties: {
+    storeName: { type: ['string', 'null'] },
+    purchaseDate: { type: ['string', 'null'] },
+    total: { type: ['number', 'null'] },
+    subtotal: { type: ['number', 'null'] },
+    tax: { type: ['number', 'null'] },
+    tip: { type: ['number', 'null'] },
+    cardLastFour: { type: ['string', 'null'] },
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['description', 'amount'],
+        properties: { description: { type: 'string' }, amount: { type: 'number' }, taxed: { type: ['boolean', 'null'] } },
+      },
+    },
+  },
+};
+
+/** Validate a vision reply; fields that are not plainly right are dropped, not repaired. */
+export function parseVisionReceipt(content: string): Partial<ParsedReceipt> | null {
+  let raw: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(stripThink(content));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    raw = parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const out: Partial<ParsedReceipt> = {};
+  if (typeof raw.storeName === 'string' && raw.storeName.trim()) out.storeName = raw.storeName.trim().slice(0, 120);
+  if (typeof raw.purchaseDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.purchaseDate)
+    && !Number.isNaN(Date.parse(raw.purchaseDate))) out.purchaseDate = raw.purchaseDate;
+  for (const k of ['total', 'subtotal', 'tax', 'tip'] as const) {
+    const v = num(raw[k]);
+    if (v !== null) out[k] = v;
+  }
+  if (typeof raw.cardLastFour === 'string' && /^\d{4}$/.test(raw.cardLastFour)) out.cardLastFour = raw.cardLastFour;
+  if (Array.isArray(raw.items)) {
+    const items: ParsedItem[] = [];
+    for (const it of raw.items as Record<string, unknown>[]) {
+      const amount = num(it?.amount);
+      if (typeof it?.description !== 'string' || !it.description.trim() || amount === null) continue;
+      items.push({
+        description: it.description.trim().slice(0, 200), quantity: null, amount,
+        taxed: typeof it.taxed === 'boolean' ? it.taxed : null,
+      });
+    }
+    out.items = items;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** Read a receipt photo with the vision model. */
+export async function readWithVision(
+  cfg: VisionSettings, image: Buffer, fetchImpl: typeof fetch = fetch,
+): Promise<Partial<ParsedReceipt> | null> {
+  const content = await chat(
+    cfg,
+    'You read store receipts. Answer only with JSON. Use null for anything you cannot read; never guess digits.',
+    'Read this receipt: store name, purchase date (yyyy-mm-dd), total, subtotal, tax, tip, the last four digits of the card used, and each item line with its price and whether it is marked taxed.',
+    READ_SCHEMA, [image.toString('base64')], fetchImpl,
+  );
+  return content ? parseVisionReceipt(content) : null;
+}
+
+const CATEGORY_SCHEMA = {
+  type: 'object',
+  required: ['results'],
+  properties: {
+    results: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['key', 'categoryId'],
+        properties: { key: { type: 'integer' }, categoryId: { type: ['integer', 'null'] } },
+      },
+    },
+  },
+};
+
+/** Suggest a category per item; the map holds only items given a category the household actually has. */
+export async function categorizeItems(
+  sqlite: Database.Database, cfg: VisionSettings, storeName: string | null,
+  items: { key: number; description: string; amount: number }[], fetchImpl: typeof fetch = fetch,
+): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  if (!items.length) return out;
+  const cats = sqlite.prepare("SELECT id, group_name, sub_name FROM categories WHERE type = 'expense' ORDER BY group_name, sub_name")
+    .all() as { id: number; group_name: string; sub_name: string }[];
+  const valid = new Set(cats.map((c) => c.id));
+  const content = await chat(
+    cfg,
+    'You categorize items bought at a store. Choose one category id per item from the list, or null when unsure. Answer only with JSON.',
+    `Store: ${storeName ?? 'unknown'}\nCategories:\n${cats.map((c) => `${c.id}: ${c.group_name} > ${c.sub_name}`).join('\n')}\n\nItems:\n${items.map((i) => `${i.key}: ${i.description} (${i.amount.toFixed(2)})`).join('\n')}`,
+    CATEGORY_SCHEMA, undefined, fetchImpl,
+  );
+  if (!content) return out;
+  try {
+    const results = (JSON.parse(stripThink(content)) as { results?: unknown }).results;
+    if (!Array.isArray(results)) return out;
+    const keys = new Set(items.map((i) => i.key));
+    for (const r of results as { key?: unknown; categoryId?: unknown }[]) {
+      if (Number.isInteger(r?.key) && keys.has(r.key as number) && Number.isInteger(r.categoryId) && valid.has(r.categoryId as number)) {
+        out.set(r.key as number, r.categoryId as number);
+      }
+    }
+  } catch { /* malformed reply: no suggestions */ }
+  return out;
+}

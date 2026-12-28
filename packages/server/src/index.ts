@@ -34,6 +34,8 @@ import benchmarkRoutes from './routes/benchmarks.js';
 import setupRoutes from './routes/setup.js';
 import twofaRoutes from './routes/twofa.js';
 import recurringRoutes from './routes/recurring.js';
+import receiptRoutes from './routes/receipts.js';
+import { resumeReceiptReads } from './services/receiptReader.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { startDailyScheduler } from './services/scheduler.js';
 
@@ -92,6 +94,7 @@ app.use('/api/simplefin', simplefinRoutes);
 app.use('/api/llm', llmRoutes);
 app.use('/api/amazon', amazonRoutes);
 app.use('/api/benchmarks', benchmarkRoutes);
+app.use('/api/receipts', receiptRoutes);
 
 // Uploaded images (account avatars, merchant logos) — public (referenced by <img>),
 // served in dev + prod, before the SPA catch-all. Harden the response so a stored
@@ -124,5 +127,8 @@ app.listen(PORT, () => {
 // Daily SimpleFIN auto-pull (+ benchmark prices + budget-exceeded sweep) with
 // boot catch-up + retry — guarantees at-least-once per day the server is up.
 startDailyScheduler();
+
+// Receipts still waiting to be read when the server last stopped.
+resumeReceiptReads(sqlite);
 
 export { app, db };

@@ -27,6 +27,7 @@ import { seedNetWorth } from './demo-seed/net-worth.js';
 import { seedInvestments } from './demo-seed/investments.js';
 import { seedReviewsRules } from './demo-seed/reviews-rules.js';
 import { seedSettings } from './demo-seed/settings.js';
+import { seedReceipts } from './demo-seed/receipts.js';
 
 const dbPath = process.env.DATABASE_PATH || path.resolve(process.cwd(), 'data', 'ledger.db');
 const db = new Database(dbPath);
@@ -73,6 +74,8 @@ seedMerchants(db);
 const CAT = createCategories(helpers);
 seedTransactions(helpers, peopleAccounts, CAT);
 const amazonOrderCount = seedAmazonOrders(helpers);
+// Pictures go in a receipts folder beside the database, like the app's own.
+const receiptCount = await seedReceipts(helpers, peopleAccounts, path.join(path.dirname(dbPath), 'receipts'));
 seedReviewsRules(helpers, peopleAccounts);
 const budgetCount = seedBudgets(helpers, CAT);
 const investments = seedInvestments(helpers);
@@ -103,6 +106,7 @@ console.log(`   Users:        ${finalUserCount}`);
 console.log(`   Accounts:     ${finalAcctCount}`);
 console.log(`   Transactions: ${finalTxCount}`);
 console.log(`   Amazon orders: ${amazonOrderCount}`);
+console.log(`   Receipts:     ${receiptCount}`);
 console.log(`   Budgets:      ${budgetCount}`);
 console.log(`   Alerts:       ${alertCount}`);
 console.log(`   Balances:     ${balances.length}`);

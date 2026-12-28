@@ -37,3 +37,12 @@ fi
 rm -f "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm"
 cp "$1" "$DB_PATH"
 echo "✓ Restored from $1"
+
+# Bring back receipt pictures the backup holds; files already present are kept. A receipt whose
+# picture is in neither place shows "Picture missing" in Ledger rather than failing.
+BACKUP_RECEIPTS="$(dirname "$1")/receipts"
+if [ -d "$BACKUP_RECEIPTS" ]; then
+  mkdir -p "$(dirname "$DB_PATH")/receipts"
+  cp -R -n "$BACKUP_RECEIPTS/." "$(dirname "$DB_PATH")/receipts/"
+  echo "✓ Receipt files restored from $BACKUP_RECEIPTS"
+fi

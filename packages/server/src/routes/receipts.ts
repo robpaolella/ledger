@@ -1,0 +1,366 @@
+import fs from 'node:fs';
+import { Router, Request, Response } from 'express';
+import multer from 'multer';
+import { sqlite } from '../db/index.js';
+import { requirePermission, requireRole, userHasPermission, denyPermission } from '../middleware/permissions.js';
+import { getConfig, setConfig } from '../services/appConfig.js';
+import {
+  MAX_RECEIPT_FILE_BYTES, CONTENT_TYPE, ReceiptFileError, prepareFile, writeReceiptFile, removeReceiptFile,
+  openReceiptFile, receiptFilePath, type PreparedFile, type ReceiptKind,
+} from '../services/receiptStorage.js';
+import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
+import { applyFields, replaceItems, type FieldValues, type ItemInput } from '../services/receipts.js';
+import { visionConfig } from '../services/receiptAi.js';
+import { isValidYmd, toFinite, toId } from '../utils/validate.js';
+
+/**
+ * Receipts: upload, read back, correct, delete. Anyone signed in can view (the household sees
+ * its receipts like its transactions); adding and correcting need Edit transactions; deleting
+ * needs being the uploader or Delete transactions. Pictures are served only from here, with a
+ * token, never from the public /uploads folder.
+ */
+const router = Router();
+
+const MAX_FILES_PER_REQUEST = 20;
+const MAX_PAGES_PER_RECEIPT = 10;
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_RECEIPT_FILE_BYTES, files: MAX_FILES_PER_REQUEST },
+});
+
+interface ReceiptRow {
+  id: number; uploaded_by: number | null; state: string; read_status: string; read_error: string | null; reader: string | null;
+  store_name: string | null; purchase_date: string | null; total: number | null; subtotal: number | null; tax: number | null;
+  tip: number | null; card_charge: number | null; card_last_four: string | null; is_refund: number; note: string | null;
+  created_at: string; updated_at: string;
+}
+interface FileRow { id: number; receipt_id: number; page: number; sha256: string; kind: ReceiptKind; bytes: number; width: number | null; height: number | null; has_preview: number }
+
+const summary = (r: ReceiptRow) => ({
+  id: r.id,
+  uploadedBy: r.uploaded_by,
+  state: r.state,
+  readStatus: r.read_status,
+  readError: r.read_error,
+  reader: r.reader,
+  storeName: r.store_name,
+  purchaseDate: r.purchase_date,
+  total: r.total,
+  subtotal: r.subtotal,
+  tax: r.tax,
+  tip: r.tip,
+  cardCharge: r.card_charge,
+  cardLastFour: r.card_last_four,
+  isRefund: r.is_refund === 1,
+  note: r.note,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+function detail(id: number) {
+  const r = sqlite.prepare('SELECT * FROM receipts WHERE id = ?').get(id) as ReceiptRow | undefined;
+  if (!r) return null;
+  const files = (sqlite.prepare('SELECT * FROM receipt_files WHERE receipt_id = ? ORDER BY page, id').all(id) as FileRow[]).map((f) => ({
+    id: f.id, page: f.page, kind: f.kind, bytes: f.bytes, width: f.width, height: f.height, hasPreview: f.has_preview === 1,
+    // A restore can bring the database back without its pictures; the screens show "Picture missing".
+    missing: !fs.existsSync(receiptFilePath(f.sha256, f.kind, 'original')),
+  }));
+  const items = (sqlite.prepare('SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(id) as {
+    id: number; position: number; description: string; quantity: number | null; amount: number; taxed: number | null;
+    category_id: number | null; category_source: string | null; source: string;
+  }[]).map((i) => ({
+    id: i.id, position: i.position, description: i.description, quantity: i.quantity, amount: i.amount,
+    taxed: i.taxed === null ? null : i.taxed === 1, categoryId: i.category_id, categorySource: i.category_source, source: i.source,
+  }));
+  const fields = Object.fromEntries((sqlite.prepare('SELECT name, source, confidence FROM receipt_fields WHERE receipt_id = ?').all(id) as
+    { name: string; source: string; confidence: number | null }[]).map((f) => [f.name, { source: f.source, confidence: f.confidence }]));
+  const match = sqlite.prepare('SELECT transaction_id, matched_by, confidence, created_at FROM receipt_matches WHERE receipt_id = ?').get(id) as
+    { transaction_id: number; matched_by: string; confidence: number | null; created_at: string } | undefined;
+  return {
+    ...summary(r), files, items, fields,
+    match: match ? { transactionId: match.transaction_id, matchedBy: match.matched_by, confidence: match.confidence, createdAt: match.created_at } : null,
+  };
+}
+
+interface Refusal { name: string; code: string; reason: string; existingReceiptId?: number }
+
+const safeName = (n: string | undefined): string => (n ?? 'file').replace(/[^\w.\- ]+/g, '_').slice(0, 80);
+
+/** Store the uploaded files; `into` adds pages to one receipt, `combine` makes one receipt of them all. */
+async function ingest(req: Request, files: Express.Multer.File[], opts: { into?: number; combine?: boolean }) {
+  const refused: Refusal[] = [];
+  const addedPages = new Map<number, number>();
+  let target = opts.into ?? null;
+  for (const file of files) {
+    const name = safeName(file.originalname);
+    let prepared: PreparedFile;
+    try {
+      prepared = await prepareFile(file.buffer);
+    } catch (err) {
+      if (err instanceof ReceiptFileError) { refused.push({ name, code: err.code, reason: err.message }); continue; }
+      throw err;
+    }
+    const existing = sqlite.prepare('SELECT receipt_id FROM receipt_files WHERE sha256 = ?').get(prepared.sha256) as { receipt_id: number } | undefined;
+    if (existing) {
+      refused.push({ name, code: 'duplicate', reason: 'This file is already in Receipts.', existingReceiptId: existing.receipt_id });
+      continue;
+    }
+    if (target !== null) {
+      const pages = (sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_files WHERE receipt_id = ?').get(target) as { n: number }).n;
+      if (pages >= MAX_PAGES_PER_RECEIPT) {
+        refused.push({ name, code: 'too_many_pages', reason: `A receipt can have up to ${MAX_PAGES_PER_RECEIPT} pictures.` });
+        continue;
+      }
+    }
+    writeReceiptFile(prepared);
+    try {
+      sqlite.transaction(() => {
+        if (target === null) {
+          target = Number(sqlite.prepare('INSERT INTO receipts (uploaded_by) VALUES (?)').run(req.user!.userId).lastInsertRowid);
+        }
+        const page = (sqlite.prepare('SELECT COALESCE(MAX(page) + 1, 0) AS p FROM receipt_files WHERE receipt_id = ?').get(target) as { p: number }).p;
+        sqlite.prepare(`
+          INSERT INTO receipt_files (receipt_id, page, sha256, kind, bytes, width, height, has_preview)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(target, page, prepared.sha256, prepared.kind, prepared.stored.length, prepared.width, prepared.height, prepared.preview ? 1 : 0);
+      })();
+      addedPages.set(target!, (addedPages.get(target!) ?? 0) + 1);
+    } catch (err) {
+      removeReceiptFile(prepared.sha256, prepared.kind);
+      throw err;
+    }
+    // Each file is its own receipt unless the request combines them or adds to one receipt.
+    if (!opts.combine && opts.into === undefined) target = null;
+  }
+  return { refused, touched: [...addedPages.keys()] };
+}
+
+function respondIngest(res: Response, result: Awaited<ReturnType<typeof ingest>>, existingReceipt?: number): void {
+  const receipts = result.touched.map((id) => detail(id)!);
+  if (!receipts.length) {
+    const allDuplicates = result.refused.length > 0 && result.refused.every((r) => r.code === 'duplicate');
+    res.status(allDuplicates ? 409 : 422).json({ error: result.refused[0]?.reason ?? 'No file was added', refused: result.refused });
+    return;
+  }
+  for (const id of result.touched) {
+    // Added pages make the earlier reading stale, so the receipt is read again as a whole.
+    if (existingReceipt !== undefined) sqlite.prepare("UPDATE receipts SET read_status = 'queued', read_error = NULL WHERE id = ?").run(id);
+    enqueueReceiptRead(sqlite, id);
+  }
+  res.status(201).json({ data: { receipts, refused: result.refused } });
+}
+
+const uploadFiles = (req: Request, res: Response, next: (err?: unknown) => void) => upload.array('files', MAX_FILES_PER_REQUEST)(req, res, next);
+
+// POST /api/receipts — multipart `files` (one or several); combine=true makes one multi-photo receipt
+router.post('/', requirePermission('transactions.edit'), uploadFiles, async (req: Request, res: Response) => {
+  try {
+    const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+    if (!files.length) return res.status(400).json({ error: 'Choose at least one file' });
+    const combine = ['1', 'true'].includes(String(req.body?.combine));
+    respondIngest(res, await ingest(req, files, { combine }));
+  } catch (err) {
+    console.error('POST /receipts error:', err);
+    res.status(500).json({ error: 'Failed to add receipt' });
+  }
+});
+
+// GET /api/receipts?state=open|cash|aside&matched=0|1
+router.get('/', (req: Request, res: Response) => {
+  const where: string[] = [];
+  const args: unknown[] = [];
+  if (typeof req.query.state === 'string' && ['open', 'cash', 'aside'].includes(req.query.state)) { where.push('r.state = ?'); args.push(req.query.state); }
+  if (req.query.matched === '1') where.push('EXISTS (SELECT 1 FROM receipt_matches m WHERE m.receipt_id = r.id)');
+  if (req.query.matched === '0') where.push('NOT EXISTS (SELECT 1 FROM receipt_matches m WHERE m.receipt_id = r.id)');
+  const rows = sqlite.prepare(`
+    SELECT r.*,
+      (SELECT COUNT(*) FROM receipt_files f WHERE f.receipt_id = r.id) AS pages,
+      (SELECT COUNT(*) FROM receipt_items i WHERE i.receipt_id = r.id) AS item_count,
+      (SELECT m.transaction_id FROM receipt_matches m WHERE m.receipt_id = r.id) AS transaction_id
+    FROM receipts r ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+    ORDER BY r.created_at DESC, r.id DESC
+  `).all(...args) as (ReceiptRow & { pages: number; item_count: number; transaction_id: number | null })[];
+  res.json({ data: rows.map((r) => ({ ...summary(r), pages: r.pages, itemCount: r.item_count, transactionId: r.transaction_id })) });
+});
+
+// GET /api/receipts/reader — what the reader can do on this install
+router.get('/reader', (_req: Request, res: Response) => {
+  const ai = visionConfig(sqlite);
+  res.json({ data: { builtIn: true, visionModel: ai?.model ?? null, pending: pendingReads() } });
+});
+
+// PUT /api/receipts/reader { visionModel } — the optional local vision model (owner/admin)
+router.put('/reader', requireRole('admin'), (req: Request, res: Response) => {
+  const { visionModel } = req.body as { visionModel?: unknown };
+  if (visionModel !== null && typeof visionModel !== 'string') return res.status(400).json({ error: 'visionModel must be a string or null' });
+  setConfig(sqlite, 'receipts.vision_model', (visionModel ?? '').trim());
+  res.json({ data: { builtIn: true, visionModel: getConfig(sqlite, 'receipts.vision_model') || null, pending: pendingReads() } });
+});
+
+const parseId = (req: Request): number | null => toId(req.params.id);
+
+router.get('/:id', (req: Request, res: Response) => {
+  const id = parseId(req);
+  const d = id ? detail(id) : null;
+  if (!d) return res.status(404).json({ error: 'Receipt not found' });
+  res.json({ data: d });
+});
+
+// GET /api/receipts/:id/files/:fileId?size=preview — the picture, for signed-in people only
+router.get('/:id/files/:fileId', (req: Request, res: Response) => {
+  const id = parseId(req);
+  const fileId = toId(req.params.fileId);
+  const f = id && fileId
+    ? sqlite.prepare('SELECT * FROM receipt_files WHERE id = ? AND receipt_id = ?').get(fileId, id) as FileRow | undefined
+    : undefined;
+  if (!f) return res.status(404).json({ error: 'Receipt not found' });
+  const variant = req.query.size === 'preview' ? 'preview' : 'original';
+  const hasPreview = f.has_preview === 1;
+  const p = openReceiptFile(f.sha256, f.kind, variant, hasPreview);
+  if (!p) return res.status(404).json({ error: 'Picture missing' });
+  // The same hardening as /uploads, and nothing here is cached by a shared proxy.
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.type(variant === 'preview' && hasPreview ? CONTENT_TYPE.jpeg : CONTENT_TYPE[f.kind]);
+  fs.createReadStream(p).on('error', () => { if (!res.headersSent) res.status(404).json({ error: 'Picture missing' }); else res.destroy(); }).pipe(res);
+});
+
+// POST /api/receipts/:id/files — add pictures to one receipt
+router.post('/:id/files', requirePermission('transactions.edit'), uploadFiles, async (req: Request, res: Response) => {
+  try {
+    const id = parseId(req);
+    if (!id || !sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(id)) return res.status(404).json({ error: 'Receipt not found' });
+    const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+    if (!files.length) return res.status(400).json({ error: 'Choose at least one file' });
+    respondIngest(res, await ingest(req, files, { into: id }), id);
+  } catch (err) {
+    console.error('POST /receipts/:id/files error:', err);
+    res.status(500).json({ error: 'Failed to add picture' });
+  }
+});
+
+// DELETE /api/receipts/:id/files/:fileId — remove one picture (the last one goes with the receipt)
+router.delete('/:id/files/:fileId', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+  const id = parseId(req);
+  const fileId = toId(req.params.fileId);
+  const f = id && fileId
+    ? sqlite.prepare('SELECT * FROM receipt_files WHERE id = ? AND receipt_id = ?').get(fileId, id) as FileRow | undefined
+    : undefined;
+  if (!f) return res.status(404).json({ error: 'Receipt not found' });
+  const count = (sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_files WHERE receipt_id = ?').get(id) as { n: number }).n;
+  if (count <= 1) return res.status(409).json({ error: 'A receipt needs at least one picture; delete the receipt instead' });
+  sqlite.prepare('DELETE FROM receipt_files WHERE id = ?').run(fileId);
+  removeReceiptFile(f.sha256, f.kind);
+  res.json({ data: detail(id!) });
+});
+
+const MONEY_FIELDS = ['total', 'subtotal', 'tax', 'tip', 'cardCharge'] as const;
+
+// PATCH /api/receipts/:id — typed corrections: fields, items, note, and Paid cash / Set aside
+router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+  const id = parseId(req);
+  if (!id || !sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(id)) return res.status(404).json({ error: 'Receipt not found' });
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const values: FieldValues = {};
+
+  if ('storeName' in body) {
+    if (body.storeName !== null && typeof body.storeName !== 'string') return res.status(400).json({ error: 'storeName must be text' });
+    values.storeName = typeof body.storeName === 'string' ? body.storeName.trim().slice(0, 120) || null : null;
+  }
+  if ('purchaseDate' in body) {
+    if (body.purchaseDate !== null && !isValidYmd(body.purchaseDate)) return res.status(400).json({ error: 'purchaseDate must be YYYY-MM-DD' });
+    values.purchaseDate = body.purchaseDate as string | null;
+  }
+  for (const k of MONEY_FIELDS) {
+    if (!(k in body)) continue;
+    const n = body[k] === null ? null : toFinite(body[k]);
+    if (body[k] !== null && (n === null || Math.abs(n) > 1_000_000)) return res.status(400).json({ error: `${k} must be an amount` });
+    values[k] = n === null ? null : Math.round(n * 100) / 100;
+  }
+  if ('cardLastFour' in body) {
+    if (body.cardLastFour !== null && !(typeof body.cardLastFour === 'string' && /^\d{4}$/.test(body.cardLastFour))) {
+      return res.status(400).json({ error: 'cardLastFour must be four digits' });
+    }
+    values.cardLastFour = body.cardLastFour as string | null;
+  }
+  if ('isRefund' in body) {
+    if (typeof body.isRefund !== 'boolean') return res.status(400).json({ error: 'isRefund must be true or false' });
+    values.isRefund = body.isRefund;
+  }
+
+  let state: string | undefined;
+  if ('state' in body) {
+    if (!['open', 'cash', 'aside'].includes(body.state as string)) return res.status(400).json({ error: 'state must be open, cash or aside' });
+    state = body.state as string;
+    if (state !== 'open' && sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(id)) {
+      return res.status(409).json({ error: 'Unmatch this receipt before setting it aside or marking it paid in cash' });
+    }
+  }
+  let note: string | null | undefined;
+  if ('note' in body) {
+    if (body.note !== null && typeof body.note !== 'string') return res.status(400).json({ error: 'note must be text' });
+    note = typeof body.note === 'string' ? body.note.trim().slice(0, 1000) || null : null;
+  }
+
+  let items: ItemInput[] | undefined;
+  if ('items' in body) {
+    if (!Array.isArray(body.items) || body.items.length > 200) return res.status(400).json({ error: 'items must be a list of up to 200 lines' });
+    items = [];
+    for (const raw of body.items as Record<string, unknown>[]) {
+      const amount = toFinite(raw?.amount);
+      if (typeof raw?.description !== 'string' || !raw.description.trim() || amount === null || Math.abs(amount) > 1_000_000) {
+        return res.status(400).json({ error: 'Each item needs a description and an amount' });
+      }
+      const categoryId = raw.categoryId == null ? null : toId(raw.categoryId);
+      if (raw.categoryId != null && (categoryId === null || !sqlite.prepare('SELECT 1 FROM categories WHERE id = ?').get(categoryId))) {
+        return res.status(400).json({ error: 'Unknown category' });
+      }
+      const quantity = raw.quantity == null ? null : toFinite(raw.quantity);
+      if (raw.taxed != null && typeof raw.taxed !== 'boolean') return res.status(400).json({ error: 'taxed must be true, false or empty' });
+      items.push({
+        description: raw.description.trim().slice(0, 200), quantity, amount: Math.round(amount * 100) / 100,
+        taxed: (raw.taxed as boolean | null | undefined) ?? null, categoryId, categorySource: categoryId ? 'typed' : null,
+      });
+    }
+  }
+
+  sqlite.transaction(() => {
+    if (Object.keys(values).length) applyFields(sqlite, id, values, 'typed');
+    if (items) replaceItems(sqlite, id, items, 'typed');
+    if (state !== undefined) sqlite.prepare('UPDATE receipts SET state = ? WHERE id = ?').run(state, id);
+    if (note !== undefined) sqlite.prepare('UPDATE receipts SET note = ? WHERE id = ?').run(note, id);
+    // Typing the details of a receipt the reader gave up on makes it usable.
+    sqlite.prepare("UPDATE receipts SET read_status = 'typed', read_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND read_status = 'unreadable' AND total IS NOT NULL").run(id);
+  })();
+  res.json({ data: detail(id) });
+});
+
+// POST /api/receipts/:id/reread — read the pictures again (typed values are kept)
+router.post('/:id/reread', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+  const id = parseId(req);
+  if (!id || !sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(id)) return res.status(404).json({ error: 'Receipt not found' });
+  sqlite.prepare("UPDATE receipts SET read_status = 'queued', read_error = NULL WHERE id = ?").run(id);
+  enqueueReceiptRead(sqlite, id);
+  res.status(202).json({ data: detail(id) });
+});
+
+// DELETE /api/receipts/:id — the uploader, or anyone who can delete transactions
+router.delete('/:id', (req: Request, res: Response) => {
+  const id = parseId(req);
+  const r = id ? sqlite.prepare('SELECT id, uploaded_by FROM receipts WHERE id = ?').get(id) as { id: number; uploaded_by: number | null } | undefined : undefined;
+  if (!r) return res.status(404).json({ error: 'Receipt not found' });
+  if (r.uploaded_by !== req.user!.userId && !userHasPermission(req.user!, 'transactions.delete')) {
+    return denyPermission(res, 'transactions.delete');
+  }
+  if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(r.id)) {
+    return res.status(409).json({ error: 'Unmatch this receipt before deleting it' });
+  }
+  const files = sqlite.prepare('SELECT sha256, kind FROM receipt_files WHERE receipt_id = ?').all(r.id) as { sha256: string; kind: ReceiptKind }[];
+  sqlite.prepare('DELETE FROM receipts WHERE id = ?').run(r.id);
+  for (const f of files) removeReceiptFile(f.sha256, f.kind);
+  res.json({ data: { id: r.id } });
+});
+
+export default router;

@@ -1,0 +1,203 @@
+/**
+ * Rule-based reading of receipt text (from Tesseract or a text PDF). No model involved:
+ * everything here is a pattern over lines of text, so a result is repeatable and a
+ * misread digit stays unknown instead of being guessed.
+ */
+
+export interface ParsedItem {
+  description: string;
+  quantity: number | null;
+  /** Dollars; negative for a coupon or discount line. */
+  amount: number;
+  /** true/false when the receipt marks the line, null when it marks none. */
+  taxed: boolean | null;
+}
+
+export interface ParsedReceipt {
+  storeName: string | null;
+  /** ISO yyyy-mm-dd, as printed (no time zone is applied). */
+  purchaseDate: string | null;
+  total: number | null;
+  subtotal: number | null;
+  tax: number | null;
+  tip: number | null;
+  /** The amount on the card tender line, which differs from the total when several payments were used. */
+  cardCharge: number | null;
+  cardLastFour: string | null;
+  isRefund: boolean;
+  items: ParsedItem[];
+  /** 0..1 per field name, for the fields that were found. */
+  confidence: Record<string, number>;
+}
+
+const MONEY = String.raw`-?\$?\s?\d{1,3}(?:,\d{3})*\.\d{2}|-?\$?\s?\d+\.\d{2}`;
+const MONEY_G = new RegExp(MONEY, 'g');
+const toNumber = (s: string): number => Number(s.replace(/[$,\s]/g, ''));
+const cents = (n: number): number => Math.round(n * 100) / 100;
+
+function moneyIn(line: string): number[] {
+  return (line.match(MONEY_G) ?? []).map(toNumber).filter(Number.isFinite);
+}
+
+const SUBTOTAL_RE = /\bsub\s*-?\s*total\b/i;
+const TOTAL_RE = /\b(?:grand\s+)?total\b/i;
+const NOT_TOTAL_RE = /sub\s*-?\s*total|total\s+(?:savings|items?|number|discounts?|saved|tax|points|qty|quantity)|\bsavings\b|\byou\s+saved\b/i;
+const TENDER_RE = /\b(visa|master\s*card|mastercard|mc|amex|american\s+express|discover|debit|credit|apple\s*pay|google\s*pay|samsung\s*pay|chip\s*read)\b/i;
+const NON_ITEM_RE = /^(sub\s*-?\s*total|total|grand|tax|change|cash|visa|master|amex|american|discover|debit|credit|balance|amount|tender|payment|you\s+saved|apple|card|auth|aid|ref|rec\b|tip|gratuity|savings|items?\s+sold|number\s+of\s+items)/i;
+
+/** Lines ending in a price, with the tax mark either before or after it. */
+const PRICE_END_RE = new RegExp(String.raw`^(.*?\S)\s+(${MONEY})(?:\s*-)?(?:\s+([A-Za-z]{1,2}))?$`);
+const QTY_RE = /^\s*(\d+(?:\.\d+)?)\s*(?:@|at|x)\s*\$?\d/i;
+const TAXED_MARKS = new Set(['T']);
+const UNTAXED_MARKS = new Set(['N', 'F', 'X', 'E']);
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+function isoDate(y: number, m: number, d: number): string | null {
+  if (y < 100) y += 2000;
+  if (y < 2000 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (date.getUTCMonth() !== m - 1) return null;
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+function datesIn(line: string): string[] {
+  const out: string[] = [];
+  for (const m of line.matchAll(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g)) {
+    const d = isoDate(Number(m[1]), Number(m[2]), Number(m[3])); if (d) out.push(d);
+  }
+  // US order, as printed by the stores this household shops at.
+  for (const m of line.matchAll(/\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})\b/g)) {
+    const d = isoDate(Number(m[3]), Number(m[1]), Number(m[2])); if (d) out.push(d);
+  }
+  for (const m of line.matchAll(/\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b/g)) {
+    const mi = MONTHS.indexOf(m[1].toLowerCase());
+    const d = mi >= 0 ? isoDate(Number(m[3]), mi + 1, Number(m[2])) : null; if (d) out.push(d);
+  }
+  return out;
+}
+
+function findStore(lines: string[]): string | null {
+  for (const line of lines.slice(0, 8)) {
+    const letters = (line.match(/[A-Za-z]/g) ?? []).length;
+    if (letters < 3 || letters / line.length < 0.5) continue;
+    if (datesIn(line).length || /\b(welcome|thank|receipt|invoice|tel|phone|www\.|\.com|store\s*#)\b/i.test(line)) continue;
+    if (/^\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|hwy)\b/i.test(line)) continue;
+    return line.replace(/\s+#?\d{2,}$/, '').trim();
+  }
+  return null;
+}
+
+/** Four digits after a mask or a card word; 'R733' and other misreads give null, never a guess. */
+function findLastFour(lines: string[]): { value: string; strong: boolean } | null {
+  for (const line of lines) {
+    if (!TENDER_RE.test(line) && !/\bcard\b|\baccount\b|\bacct\b/i.test(line)) continue;
+    const m = line.match(/(?:\*+|x+|\.{2,}|#|ending(?:\s+in)?|acct|account|card)\s*:?\s*(\d{4})\b/i);
+    if (m) return { value: m[1], strong: true };
+  }
+  for (const line of lines) {
+    const m = line.match(/(?:\*{2,}|x{2,}|ending\s+in)\s*:?\s*(\d{4})\b/i);
+    if (m) return { value: m[1], strong: false };
+  }
+  return null;
+}
+
+function parseItems(lines: string[], stopAt: number): ParsedItem[] {
+  const items: ParsedItem[] = [];
+  for (const line of lines.slice(0, stopAt)) {
+    const qty = line.match(QTY_RE);
+    if (qty && items.length) { items[items.length - 1].quantity = Number(qty[1]); continue; }
+    if (/\/\s?(lb|kg|oz)\b/i.test(line)) continue;
+    const m = line.match(PRICE_END_RE);
+    if (!m) continue;
+    let description = m[1].trim();
+    let mark = m[3]?.toUpperCase() ?? null;
+    if (!mark) {
+      const tail = description.match(/^(.*\S)\s+([A-Za-z])$/);
+      if (tail && (TAXED_MARKS.has(tail[2].toUpperCase()) || UNTAXED_MARKS.has(tail[2].toUpperCase()))) {
+        description = tail[1].trim();
+        mark = tail[2].toUpperCase();
+      }
+    }
+    if (mark && !TAXED_MARKS.has(mark) && !UNTAXED_MARKS.has(mark)) continue; // not a tax mark: probably not an item line
+    description = description.replace(/^\d{6,}\s+/, '').trim(); // leading product code
+    if (!/[A-Za-z]{2}/.test(description) || NON_ITEM_RE.test(description)) continue;
+    const amount = toNumber(m[2]);
+    if (!Number.isFinite(amount)) continue;
+    items.push({
+      description,
+      quantity: null,
+      amount: cents(m[0].trimEnd().endsWith('-') && amount > 0 ? -amount : amount),
+      taxed: mark === null ? null : TAXED_MARKS.has(mark),
+    });
+  }
+  return items;
+}
+
+export function parseReceiptText(text: string): ParsedReceipt {
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const confidence: Record<string, number> = {};
+  const out: ParsedReceipt = {
+    storeName: null, purchaseDate: null, total: null, subtotal: null, tax: null, tip: null,
+    cardCharge: null, cardLastFour: null, isRefund: false, items: [], confidence,
+  };
+
+  out.storeName = findStore(lines);
+  if (out.storeName) confidence.storeName = 0.7;
+
+  // The first date near the top is the purchase; dates later are returns-by or loyalty dates.
+  for (const [i, line] of lines.entries()) {
+    const d = datesIn(line)[0];
+    if (d) { out.purchaseDate = d; confidence.purchaseDate = i < 12 ? 0.9 : 0.6; break; }
+  }
+
+  let subtotalAt = -1;
+  let totalAt = -1;
+  const taxLines: { line: string; amount: number }[] = [];
+  for (const [i, line] of lines.entries()) {
+    const amounts = moneyIn(line);
+    if (!amounts.length) continue;
+    const last = amounts[amounts.length - 1];
+    if (SUBTOTAL_RE.test(line)) {
+      if (out.subtotal === null) { out.subtotal = last; subtotalAt = i; }
+    } else if (/\btips?\b|\bgratuity\b/i.test(line) && out.tip === null && !/\bno\s+tip\b/i.test(line)) {
+      out.tip = last;
+    } else if (/\btax\b/i.test(line) && !/taxable|exempt|before\s+tax/i.test(line)) {
+      taxLines.push({ line, amount: last });
+    } else if (TOTAL_RE.test(line) && !NOT_TOTAL_RE.test(line) && totalAt < 0) {
+      out.total = last; totalAt = i;
+    } else if (out.cardCharge === null && TENDER_RE.test(line) && !/^\s*(sub)?total\b/i.test(line)) {
+      out.cardCharge = last;
+    }
+  }
+  if (out.total === null) {
+    const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(l) && moneyIn(l).length);
+    if (due) { const amounts = moneyIn(due); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; }
+  } else {
+    confidence.total = 0.85;
+  }
+  if (out.total === null && out.cardCharge !== null) { out.total = out.cardCharge; confidence.total = 0.5; }
+  if (out.cardCharge !== null) confidence.cardCharge = out.total === out.cardCharge ? 0.95 : 0.7;
+  if (out.total !== null && out.total === out.cardCharge) confidence.total = 0.95;
+  if (out.subtotal !== null) confidence.subtotal = 0.85;
+  if (out.tip !== null) confidence.tip = 0.7;
+
+  if (taxLines.length) {
+    const grand = taxLines.find((t) => /total\s+tax/i.test(t.line));
+    out.tax = cents(grand ? grand.amount : taxLines.reduce((sum, t) => sum + t.amount, 0));
+    confidence.tax = 0.8;
+  }
+
+  const four = findLastFour(lines);
+  if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
+
+  out.isRefund = /\b(refund(?:ed)?\s+(?:total|amount|to)|merchandise\s+return|return\s+receipt|sale\s+return)\b/i.test(text);
+
+  const stop = subtotalAt >= 0 ? subtotalAt : totalAt >= 0 ? totalAt : lines.length;
+  out.items = parseItems(lines, stop);
+  if (out.items.length) {
+    const sum = cents(out.items.reduce((s, i) => s + i.amount, 0));
+    confidence.items = out.subtotal !== null && Math.abs(sum - out.subtotal) < 0.005 ? 0.95 : 0.7;
+  }
+  return out;
+}

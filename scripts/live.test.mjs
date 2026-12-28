@@ -88,6 +88,10 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 300000 }, as
     fs.copyFileSync(path.join(fixture.scratch, '.jwt-secret'), path.join(source, '.jwt-secret'));
     fs.mkdirSync(path.join(source, 'uploads'));
     fs.writeFileSync(path.join(source, 'uploads/sample.txt'), 'synthetic upload');
+    // Receipt files are named by their fingerprint: <aa>/<sha256>.jpg plus a reduced copy.
+    fs.mkdirSync(path.join(source, 'receipts/ab'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'receipts/ab', `ab${'0'.repeat(62)}.jpg`), 'synthetic receipt picture');
+    fs.writeFileSync(path.join(source, 'receipts/ab', `ab${'0'.repeat(62)}.preview.jpg`), 'synthetic reduced copy');
     fs.writeFileSync(path.join(source, 'do-not-copy.txt'), 'unrelated source file');
     good(run(process.execPath, [helper, 'cleanup', evidence]));
     wal = new Database(path.join(source, 'ledger.db'));
@@ -152,6 +156,11 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 300000 }, as
     await t.test('first copy, WAL-inclusive backup, health and LAN address', async () => {
       const output = good(run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env }));
       assert.match(output, /Pre-start backup saved/);
+      assert.match(output, /Receipt files backed up \(2 new\)/);
+      const picture = `ab${'0'.repeat(62)}.jpg`;
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
+      assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
+      assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture.replace('.jpg', '.preview.jpg')), 'utf8'), 'synthetic reduced copy');
       const url = output.match(/http:\/\/[\w.]+:\d+/)[0];
       assert.equal(await healthStatus(`${url}/api/health`), 200);
       assert.deepEqual(hashes(source), before);
