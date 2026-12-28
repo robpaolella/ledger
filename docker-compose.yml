@@ -14,7 +14,7 @@ services:
       # - JWT_SECRET=your-secret-here
       # Behind a reverse proxy, tunnel or Tailscale Serve that runs outside this container,
       # name the proxy's address so each person gets their own sign-in limit. Use only an
-      # address you verified is your proxy, which must set the real client address in
+      # address you verified is your proxy, which must pass on the client address in
       # X-Forwarded-For. Never use `true`, a number or a range of client addresses. See "Opening Ledger from phones over https" in the README.
       # - TRUST_PROXY=172.18.0.2
     restart: unless-stopped

@@ -3,10 +3,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
-import type { Request } from 'express';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
-import { configureTrustProxy, parseTrustProxy, untrustedProxyHint } from '../src/utils/trustProxy';
+import { configureTrustProxy, parseTrustProxy } from '../src/utils/trustProxy';
 
 // Intent: LEDG-54's approved TRUST_PROXY plan (robpaolella/ledger): each person behind a trusted
 // proxy gets their own sign-in limit, a forged X-Forwarded-For sent straight to the port does
@@ -16,6 +15,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-trust-proxy-'));
 process.env.DATABASE_PATH = path.join(scratch, 'test.db');
 const { sqlite } = await import('../src/db/index.js');
 (await import('../src/db/migrate.js')).runMigrations(sqlite);
+const { default: auth } = await import('../src/routes/auth.js');
 
 afterAll(() => {
   sqlite.close();
@@ -33,60 +33,93 @@ describe('sign-in limit behind a forwarding proxy', () => {
   const servers: http.Server[] = [];
   const logs: string[] = [];
 
-  // Ledger's real login route and limiter behind the production trust wiring, reached only
-  // through a small forwarding proxy that appends X-Forwarded-For like a real reverse proxy.
+  // Ledger's real login route and limiter behind the production trust wiring. Login limits are
+  // keyed per address and the 60-second window outlives a test, so every test uses addresses of
+  // its own. x-test-peer stands in for a peer that is not loopback, which a local test cannot be.
   async function start(trustProxy: string | undefined) {
-    vi.resetModules();
-    const { default: freshAuth } = await import('../src/routes/auth.js');
     const app = express();
+    app.use((req, _res, next) => {
+      const peer = req.headers['x-test-peer'];
+      if (typeof peer === 'string') Object.defineProperty(req.socket, 'remoteAddress', { value: peer, configurable: true });
+      next();
+    });
     configureTrustProxy(app, trustProxy, (m) => logs.push(m));
     app.use(express.json());
-    app.use('/api/auth', freshAuth);
+    app.use('/api/auth', auth);
     const ledger = http.createServer(app);
     servers.push(ledger);
     const ledgerPort = await listen(ledger);
+    // Appends the address it saw to any X-Forwarded-For the visitor sent, as Nginx Proxy Manager does.
     const proxy = http.createServer((req, res) => {
+      const seen = String(req.headers['x-test-client']);
+      const sent = req.headers['x-forwarded-for'];
       const out = http.request({
         host: '127.0.0.1', port: ledgerPort, path: req.url, method: req.method,
-        headers: { ...req.headers, 'x-forwarded-for': String(req.headers['x-real-ip']) },
+        headers: { ...req.headers, 'x-forwarded-for': sent ? `${sent}, ${seen}` : seen },
       }, (back) => { res.writeHead(back.statusCode ?? 502); back.pipe(res); });
       req.pipe(out);
     });
     servers.push(proxy);
     return { viaProxy: await listen(proxy), direct: ledgerPort };
   }
-  const login = async (port: number, client?: string) => {
+  const login = async (port: number, headers: Record<string, string> = {}) => {
     const res = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(client ? { 'x-real-ip': client, 'x-forwarded-for': client } : {}) },
+      headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify({ username: 'nobody', password: 'wrong' }),
     });
     return res.status;
+  };
+  const tries = async (n: number, run: (i: number) => Promise<number>) => {
+    const statuses: number[] = [];
+    for (let i = 0; i < n; i++) statuses.push(await run(i));
+    return statuses;
   };
 
   beforeEach(() => { logs.length = 0; });
   afterEach(() => { servers.splice(0).forEach((s) => s.close()); });
 
-  it('gives two people behind a trusted proxy separate login limits', async () => {
+  it('gives two people behind a trusted appending proxy separate limits, whatever header they forge', async () => {
     const { viaProxy } = await start('127.0.0.1');
-    for (let i = 0; i < 5; i++) expect(await login(viaProxy, '198.51.100.1')).toBe(401);
-    expect(await login(viaProxy, '198.51.100.1')).toBe(429);
-    expect(await login(viaProxy, '198.51.100.2')).toBe(401);
+    const person = (client: string, i: number) => ({ 'x-test-client': client, 'x-forwarded-for': `forged-${i}` });
+    expect(await tries(6, (i) => login(viaProxy, person('198.51.100.1', i)))).toEqual([401, 401, 401, 401, 401, 429]);
+    expect(await login(viaProxy, person('198.51.100.2', 0))).toBe(401);
     expect(logs).toEqual([]);
   });
 
   it('shares one limit when trust is off, and logs the proxy once', async () => {
     const { viaProxy } = await start('off');
-    for (let i = 0; i < 5; i++) expect(await login(viaProxy, '198.51.100.1')).toBe(401);
-    expect(await login(viaProxy, '198.51.100.2')).toBe(429);
-    expect(logs).toEqual([HINT('127.0.0.1')]);
+    const through = (client: string) => ({ 'x-test-client': client, 'x-test-peer': '192.0.2.50' });
+    expect(await tries(5, () => login(viaProxy, through('198.51.100.3')))).toEqual([401, 401, 401, 401, 401]);
+    expect(await login(viaProxy, through('198.51.100.4'))).toBe(429);
+    expect(logs).toEqual([HINT('192.0.2.50')]);
+  });
+
+  it('ignores header claims from a non-loopback peer when TRUST_PROXY is unset', async () => {
+    const { direct } = await start(undefined);
+    const claim = (i: number) => ({ 'x-test-peer': '192.0.2.60', 'x-forwarded-for': `198.51.100.${i + 10}` });
+    expect(await tries(7, (i) => login(direct, claim(i)))).toEqual([401, 401, 401, 401, 401, 429, 429]);
   });
 
   it('still limits a forged X-Forwarded-For sent straight to the port', async () => {
     const { direct } = await start('203.0.113.9');
-    const statuses: number[] = [];
-    for (let i = 0; i < 8; i++) statuses.push(await login(direct, `198.51.100.${i + 1}`));
-    expect(statuses).toEqual([401, 401, 401, 401, 401, 429, 429, 429]);
+    expect(await tries(8, (i) => login(direct, { 'x-forwarded-for': `198.51.100.${i + 30}` })))
+      .toEqual([401, 401, 401, 401, 401, 429, 429, 429]);
+  });
+
+  it('logs the hint once for each of two untrusted peers, with the exact words', async () => {
+    const { direct } = await start('203.0.113.9');
+    for (const peer of ['192.0.2.70', '192.0.2.70', '192.0.2.71', '192.0.2.71']) {
+      await login(direct, { 'x-test-peer': peer, 'x-forwarded-for': '198.51.100.99' });
+    }
+    expect(logs).toEqual([HINT('192.0.2.70'), HINT('192.0.2.71')]);
+  });
+
+  it('logs nothing for a trusted peer or a request without X-Forwarded-For', async () => {
+    const { direct } = await start('203.0.113.9');
+    await login(direct, { 'x-test-peer': '203.0.113.9', 'x-forwarded-for': '198.51.100.98' });
+    await login(direct, { 'x-test-peer': '192.0.2.72' });
+    expect(logs).toEqual([]);
   });
 });
 
@@ -123,31 +156,6 @@ describe('startup wiring', () => {
     configureTrustProxy(app, '10.0.0.0/8', log);
     expect(app.get('trust proxy')).toBe('loopback');
     expect(log.mock.calls[0][0]).toContain('invalid range on address: x');
-  });
-});
-
-describe('untrusted proxy hint', () => {
-  const fakeRequest = (remote: string) => ({ socket: { remoteAddress: remote }, headers: { 'x-forwarded-for': '198.51.100.1' } }) as unknown as Request;
-
-  it('logs once for each of two distinct untrusted peers, with the exact words', () => {
-    const app = express();
-    app.set('trust proxy', '203.0.113.9');
-    const log = vi.fn();
-    const hint = untrustedProxyHint(app, log);
-    const next = vi.fn();
-    for (const peer of ['192.0.2.10', '192.0.2.10', '::ffff:192.0.2.11', '192.0.2.11']) hint(fakeRequest(peer), {} as never, next);
-    expect(log.mock.calls.map((c) => c[0])).toEqual([HINT('192.0.2.10'), HINT('192.0.2.11')]);
-    expect(next).toHaveBeenCalledTimes(4);
-  });
-
-  it('logs nothing for a trusted peer or a request without X-Forwarded-For', () => {
-    const app = express();
-    app.set('trust proxy', '203.0.113.9');
-    const log = vi.fn();
-    const hint = untrustedProxyHint(app, log);
-    hint(fakeRequest('203.0.113.9'), {} as never, vi.fn());
-    hint({ socket: { remoteAddress: '192.0.2.10' }, headers: {} } as unknown as Request, {} as never, vi.fn());
-    expect(log).not.toHaveBeenCalled();
   });
 });
 
