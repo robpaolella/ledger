@@ -158,23 +158,25 @@ function claimName() {
   try {
     existed = fs.existsSync(marker);
     const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
-    if (fs.existsSync(marker) && kept.length) {
+    if (existed && kept.length) {
       throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. ${RECOVERY}${RECOVERY_LAST}`);
     }
-    fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
-    // The count is published whole or not at all, so a failed write leaves the previous value (never an empty file a retry would count from zero).
+    // Read under the lock and before any marker exists: a failed read then leaves nothing that would stop Ledger starting on an untouched database.
     const count = `${database}.restore-count`;
     const previous = restoreGeneration(database);
     const next = previous === '' ? 1 : Number.isInteger(Number(previous)) ? Number(previous) + 1 : Date.now();
     const temp = `${count}.${process.pid}.partial`;
     try {
+      fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
+      // The count is published whole or not at all, so a failed write leaves the previous value (never an empty file a retry would count from zero).
       fs.writeFileSync(temp, String(next), { mode: 0o600 });
       if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'count') throw new Error('Injected failure (tests only)');
       fs.renameSync(temp, count);
     } catch (error) {
-      fs.rmSync(temp, { force: true });
       // Nothing was swapped: a marker this run wrote is no unfinished restore, so only one an earlier restore left stays.
-      if (!existed) fs.rmSync(marker, { force: true });
+      // Neither removal may replace the error that stopped the restore.
+      try { fs.rmSync(temp, { force: true }); } catch { /* the original error is reported */ }
+      if (!existed) try { fs.rmSync(marker, { force: true }); } catch { /* the original error is reported */ }
       throw error;
     }
   } catch (error) { owner.close(); throw error; }

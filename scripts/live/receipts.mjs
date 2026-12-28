@@ -42,11 +42,18 @@ export function listReceiptFiles(root) {
  * `created` ({ files, dirs }) collects what this call added, files and the folders it had to make, so a caller
  * that is then refused can take back exactly those and nothing that was already there.
  */
+/** Make a folder (and any missing parents), recording the ones this call made only once the creation has succeeded. */
+function makeDir(dir, created) {
+  const missing = [];
+  for (let at = dir; !fs.existsSync(at) && !isLink(at); at = path.dirname(at)) missing.unshift(at);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  created?.dirs.push(...missing);
+}
+
 export function copyReceiptFiles(from, to, { only = null, seen = null, created = null } = {}) {
   // An empty file is no picture: it is never published into a copy (a later, repaired source would then differ from it).
   const files = listReceiptFiles(from).filter(relative => (!only || only.has(relative)) && fs.statSync(path.join(from, relative)).size > 0);
-  if (created && !fs.existsSync(to)) created.dirs.push(to);
-  fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+  makeDir(to, created);
   plain(to, true);
   let added = 0;
   for (const relative of files) if (copyOne(path.join(from, relative), path.join(to, relative), relative, seen, created)) added++;
@@ -68,8 +75,7 @@ export function mirrorReceiptFiles(from, to, only, seen) {
  */
 function copyOne(source, target, relative, seen, created = null) {
   const dir = path.dirname(target);
-  if (created && !fs.existsSync(dir)) created.dirs.push(dir);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  makeDir(dir, created);
   plain(dir, true);
   if (fs.existsSync(target) || isLink(target)) {
     plain(target, false);
@@ -80,12 +86,17 @@ function copyOne(source, target, relative, seen, created = null) {
     return false;
   }
   const partial = `${target}.${process.pid}.partial`;
+  let copied = false;
   try {
     fs.copyFileSync(source, partial, fs.constants.COPYFILE_EXCL);
+    copied = true;
     fs.chmodSync(partial, 0o600);
     fs.renameSync(partial, target);
   } catch (error) {
-    fs.rmSync(partial, { force: true });
+    // An exclusive-creation refusal means the file was already there and is not ours to remove.
+    if (copied || error.code !== 'EEXIST') {
+      try { fs.rmSync(partial, { force: true }); } catch { error.message += `; the partial copy ${partial} could not be removed`; }
+    }
     throw error;
   }
   created?.files.push(target);

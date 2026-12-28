@@ -1257,15 +1257,30 @@ test('a matched old log read through a restore interruption, then recovered befo
   const replacement = liveDb(path.join(elsewhere, 'ledger.db'), ['replacement']); replacement.close();
   const marker = path.join(dir, 'pause');
   const kept = `${database}-wal.20260101-1.previous`;
+  let logBytes = null;
   const result = await pausedRun(dir, 'db-backup.sh', [], marker, 'LEDGER_BACKUP_TOOLS_BACKUP_PAUSE', ['mirrored', 'snapshotted'], stage => {
     if (stage === 'mirrored') {
+      // The row that exists only in the old log: a copy of the old pair has it, the main file alone does not.
+      logBytes = fs.readFileSync(`${database}-wal`);
+      const proof = scratch();
+      fs.copyFileSync(database, path.join(proof, 'pair.db')); fs.writeFileSync(path.join(proof, 'pair.db-wal'), logBytes);
+      fs.copyFileSync(database, path.join(proof, 'alone.db'));
+      const pair = new Database(path.join(proof, 'pair.db')); const alone = new Database(path.join(proof, 'alone.db'));
+      assert.deepEqual(pair.prepare('SELECT v FROM t').all().map(r => r.v), ['only in the log']);
+      assert.throws(() => alone.prepare('SELECT v FROM t').all(), /no such table/);
+      pair.close(); alone.close();
       for (const side of ['', '-wal', '-shm']) if (fs.existsSync(`${database}${side}`)) fs.renameSync(`${database}${side}`, `${database}${side}.20260101-1.previous`);
       fs.copyFileSync(path.join(elsewhere, 'ledger.db'), database);
       fs.writeFileSync(`${database}.restore-lock`, '999999');
       fs.writeFileSync(`${database}.restore-count`, '1');
       fs.rmSync(`${database}.20260101-1.previous`);
     } else {
-      // The snapshot has read the half-swapped database; recovery now finishes and clears everything.
+      // The snapshot has read the half-swapped database: the staged copy holds the replacement, not the old log's row, and that log is still in place unchanged.
+      const staged = fs.readdirSync(path.join(dir, 'backups')).find(n => n.endsWith('.staged'));
+      assert.ok(staged, 'a staged snapshot exists at the pause');
+      assert.deepEqual(values(path.join(dir, 'backups', staged)), ['replacement']);
+      assert.equal(fs.readFileSync(kept).equals(logBytes), true, 'the kept log is the old pair\'s, byte for byte');
+      // Recovery now finishes and clears everything.
       fs.rmSync(kept); fs.rmSync(`${database}.restore-lock`);
     }
   });
@@ -1302,6 +1317,7 @@ test('a late refusal keeps an empty receipts folder that was already there, remo
   const s2 = path.join(again, 'backups/ledger-1.db');
   const g2 = liveDb(s2, ['restored']); g2.close();
   put(path.join(again, 'backups/receipts'), hash('c'), 'jpg', 'will be stuck');
+  put(path.join(again, 'backups/receipts'), hash('d'), 'jpg', 'removable, listed after the stuck one');
   const shard = path.join(d2, 'receipts', 'cc');
   const stuck = await restorePausedBeforeSwap(again, 'backups/ledger-1.db', () => {
     fs.writeFileSync(`${s2}.restore-lock`, '999999');
@@ -1312,6 +1328,8 @@ test('a late refusal keeps an empty receipts folder that was already there, remo
   assert.match(stuck.output, /did not finish/, 'the original refusal is still reported');
   assert.match(stuck.output, /could not all be removed again/);
   assert.match(stuck.output, new RegExp(hash('c')));
+  assert.doesNotMatch(stuck.output, new RegExp(hash('d')), 'the second picture was removed, so it is not named');
+  assert.equal(fs.existsSync(path.join(d2, 'receipts', 'dd')), false, 'cleanup went on past the picture it could not remove');
   assert.deepEqual(values(path.join(d2, 'ledger.db')), ['current']);
 });
 
@@ -1354,4 +1372,64 @@ test('a staged picture no receipt of the current database owns does not stop a r
   const out = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
   assert.equal(out.status, 0, out.stderr + out.stdout);
   assert.deepEqual(values(database), ['restored']);
+});
+
+test('a count that cannot be read stops the restore before any marker is written, and says why', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const live = liveDb(database, ['one']); live.close();
+  fs.mkdirSync(`${database}.restore-count`); // reading it fails with something other than "missing"
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); older.close();
+  const out = run(dir, 'db-restore.sh', ['backups/older.db'], 'y\n');
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr, /EISDIR/);
+  assert.equal(fs.existsSync(`${database}.restore-lock`), false, 'no marker would stop Ledger starting on an untouched database');
+  assert.deepEqual(values(database), ['one']);
+});
+
+test('a temporary count file that cannot be removed neither hides the original error nor keeps the marker this run wrote', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const live = liveDb(database, ['one']); live.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); older.close();
+  // `exec` keeps the shell's process number, so the folder can take the temporary file's name before the restore starts.
+  const out = spawnSync('bash', ['-c', `mkdir -p "${database}.restore-count.$$.partial/inner" && exec node scripts/live/backup-tools.mjs restore backups/older.db`], { cwd: dir, encoding: 'utf8', env });
+  assert.notEqual(out.status, 0, out.stdout);
+  assert.match(out.stderr, /illegal operation on a directory/, 'the error that stopped the restore is the one reported');
+  assert.equal(fs.existsSync(`${database}.restore-lock`), false);
+  assert.deepEqual(values(database), ['one']);
+});
+
+test('a folder is recorded as made only once it exists, with its new parents, and an existing one is not', () => {
+  const dir = scratch(); const from = path.join(dir, 'from');
+  put(from, hash('a'), 'jpg', 'one');
+  const created = { files: [], dirs: [] };
+  copyReceiptFiles(from, path.join(dir, 'new', 'receipts'), { created });
+  assert.deepEqual(created.dirs, [path.join(dir, 'new'), path.join(dir, 'new', 'receipts'), path.join(dir, 'new', 'receipts', 'aa')]);
+  assert.deepEqual(created.files, [path.join(dir, 'new', 'receipts', 'aa', `${hash('a')}.jpg`)]);
+  const again = { files: [], dirs: [] };
+  put(from, hash('b'), 'jpg', 'two');
+  copyReceiptFiles(from, path.join(dir, 'new', 'receipts'), { created: again });
+  assert.deepEqual(again.dirs, [path.join(dir, 'new', 'receipts', 'bb')]);
+  // A folder that cannot be made is never recorded as one the copy owns.
+  fs.writeFileSync(path.join(dir, 'blocker'), 'file');
+  const refused = { files: [], dirs: [] };
+  assert.throws(() => copyReceiptFiles(from, path.join(dir, 'blocker', 'receipts'), { created: refused }), /ENOTDIR/);
+  assert.deepEqual(refused, { files: [], dirs: [] });
+});
+
+test('a partial file already at the copy name is refused and left alone, never removed as this copy\'s own', () => {
+  const dir = scratch(); const from = path.join(dir, 'from'); const to = path.join(dir, 'to');
+  put(from, hash('a'), 'jpg', 'one');
+  fs.mkdirSync(path.join(to, 'aa'), { recursive: true });
+  const stale = path.join(to, 'aa', `${hash('a')}.jpg.${process.pid}.partial`);
+  fs.writeFileSync(stale, 'someone else\'s file');
+  const created = { files: [], dirs: [] };
+  assert.throws(() => copyReceiptFiles(from, to, { created }), /EEXIST/);
+  assert.equal(fs.readFileSync(stale, 'utf8'), 'someone else\'s file');
+  assert.deepEqual(created, { files: [], dirs: [] });
 });
