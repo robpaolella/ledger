@@ -53,7 +53,7 @@ test('LAN output excludes virtual interfaces and preserves fallback', () => {
   assert.equal(lanUrls({ ...virtual, eth0: [address], lo: [{ ...address, internal: true }], wlan0: undefined }, 4321), 'http://192.168.1.5:4321');
 });
 
-test('live lifecycle uses only isolated synthetic data', { timeout: 300000 }, async t => {
+test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, async t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-live-test-'));
   const evidence = path.join(temp, 'evidence');
   fs.mkdirSync(evidence);

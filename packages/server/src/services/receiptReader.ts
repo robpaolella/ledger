@@ -58,6 +58,17 @@ export async function pdfText(pdf: Buffer): Promise<string> {
   return text;
 }
 
+/** One page may not hold up the queue: after this the page is skipped and the OCR engine restarted. */
+const PAGE_TIMEOUT_MS = 120_000;
+
+async function withinPageTimeout<T>(work: Promise<T>, onTimeout: () => Promise<void>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { void onTimeout().finally(() => reject(new Error('timed out'))); }, PAGE_TIMEOUT_MS);
+  });
+  try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
+}
+
 interface FileRow { id: number; sha256: string; kind: ReceiptKind; page: number }
 
 export interface ReaderDeps {
@@ -85,11 +96,11 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       const bytes = fs.readFileSync(file);
       try {
         if (f.kind === 'pdf') {
-          texts.push(await pdfText(bytes));
+          texts.push(await withinPageTimeout(pdfText(bytes), async () => undefined));
           source = 'pdf';
         } else {
           images.push(bytes);
-          texts.push(await ocrImage(bytes));
+          texts.push(await withinPageTimeout(ocrImage(bytes), stopOcrWorker));
         }
       } catch (err) {
         console.error(`Receipt ${receiptId} page ${f.page}: reading failed:`, err instanceof Error ? err.message : err);
