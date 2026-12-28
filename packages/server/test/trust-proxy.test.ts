@@ -89,10 +89,11 @@ describe('sign-in limit behind a forwarding proxy', () => {
 
   it('shares one limit when trust is off, and logs the proxy once', async () => {
     const { viaProxy } = await start('off');
-    const through = (client: string) => ({ 'x-test-client': client, 'x-test-peer': '192.0.2.50' });
+    // The proxy is a real loopback peer, which the unset default would trust, so only an installed off shares the limit.
+    const through = (client: string) => ({ 'x-test-client': client });
     expect(await tries(5, () => login(viaProxy, through('198.51.100.3')))).toEqual([401, 401, 401, 401, 401]);
     expect(await login(viaProxy, through('198.51.100.4'))).toBe(429);
-    expect(logs).toEqual([HINT('192.0.2.50')]);
+    expect(logs).toEqual([HINT('127.0.0.1')]);
   });
 
   it('ignores header claims from a non-loopback peer when TRUST_PROXY is unset', async () => {
@@ -103,7 +104,7 @@ describe('sign-in limit behind a forwarding proxy', () => {
 
   it('still limits a forged X-Forwarded-For sent straight to the port', async () => {
     const { direct } = await start('203.0.113.9');
-    expect(await tries(8, (i) => login(direct, { 'x-forwarded-for': `198.51.100.${i + 30}` })))
+    expect(await tries(8, (i) => login(direct, { 'x-test-peer': '192.0.2.80', 'x-forwarded-for': `198.51.100.${i + 30}` })))
       .toEqual([401, 401, 401, 401, 401, 429, 429, 429]);
   });
 
