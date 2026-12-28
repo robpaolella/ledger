@@ -269,3 +269,100 @@ test('a copy that has the same size but other bytes, or sits in a linked folder,
     db.close();
   });
 });
+
+/** Run a script that pauses at named points; `steps` is called with each stage name and may change the folders before releasing it. */
+async function pausedRun(dir, script, args, marker, pauseVar, stages, atStage) {
+  const child = spawn('bash', [`scripts/${script}`, ...args], { cwd: dir, env: { ...env, [pauseVar]: marker }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  child.stdin.end('y\n');
+  const exited = new Promise(resolve => child.on('exit', code => resolve(code)));
+  try {
+    for (const stage of stages) {
+      const flag = `${marker}.${stage}`;
+      for (let i = 0; i < 500 && !fs.existsSync(flag); i++) await new Promise(r => setTimeout(r, 20));
+      assert.equal(fs.existsSync(flag), true, `${stage}: ${output}`);
+      try { await atStage(stage); } finally { fs.writeFileSync(`${flag}.go`, ''); }
+    }
+  } finally {
+    for (const stage of stages) fs.writeFileSync(`${marker}.${stage}.go`, ''); // never leave the child waiting
+  }
+  return { code: await exited, output: () => output };
+}
+
+test('a backup is not published when a picture was added and deleted between its two copies, and one already missing beforehand is only noted', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const live = liveDb(path.join(data, 'ledger.db'), ['one']);
+  withPictureRow(live, hash('a')); // already missing before the backup starts
+  const marker = path.join(dir, 'pause');
+  const result = await pausedRun(dir, 'db-backup.sh', [], marker, 'LEDGER_BACKUP_TOOLS_BACKUP_PAUSE', ['mirrored', 'snapshotted'], stage => {
+    if (stage === 'mirrored') { // after the first copy, before the snapshot: a picture arrives
+      withPictureRow(live, hash('b'));
+      put(path.join(data, 'receipts'), hash('b'), 'jpg', 'new picture');
+    } else fs.rmSync(path.join(data, 'receipts/bb', `${hash('b')}.jpg`)); // deleted before the second copy
+  });
+  assert.notEqual(result.code, 0, result.output());
+  assert.match(result.output(), /not fully backed up \(1 missing\)/);
+  assert.equal(backupFileOrNone(dir), undefined);
+  live.close();
+});
+
+const backupFileOrNone = dir => (fs.existsSync(path.join(dir, 'backups')) ? backupFile(dir) : undefined);
+
+test('a picture that was already missing before the backup began does not stop it', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const live = liveDb(path.join(data, 'ledger.db'), ['one']);
+  withPictureRow(live, hash('a')); live.close();
+  const out = run(dir, 'db-backup.sh');
+  assert.equal(out.status, 0, out.stderr + out.stdout);
+  assert.match(out.stdout, /1 receipt picture file\(s\) were already missing/);
+});
+
+test('a restore holds the database name from the start, also when there is no database yet, and a second restore or a server start waits', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  const marker = path.join(dir, 'staged.marker');
+  const lock = path.join(data, 'ledger.db.restore-lock');
+  fs.mkdirSync(data, { recursive: true });
+  fs.rmSync(path.join(data, 'ledger.db'), { force: true });
+  for (const f of ['-wal', '-shm']) fs.rmSync(path.join(data, `ledger.db${f}`), { force: true });
+  const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env: { ...env, LEDGER_BACKUP_TOOLS_PAUSE: marker + '2' }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  child.stdin.end('y\n');
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  for (let i = 0; i < 500 && !fs.existsSync(marker + '2'); i++) await new Promise(r => setTimeout(r, 20));
+  try {
+    assert.equal(fs.existsSync(lock), true, output);
+    const second = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+    assert.notEqual(second.status, 0);
+    assert.match(second.stderr + second.stdout, /Another restore is running/);
+    // The server's start-up guard refuses too while the lock is held by a running restore.
+    const guard = spawnSync(process.execPath, ['--experimental-strip-types', '-e', `import(${JSON.stringify(path.join(repo, 'packages/server/src/services/restoreGuard.ts'))})`], { env: { ...process.env, DATABASE_PATH: path.join(data, 'ledger.db') }, encoding: 'utf8' });
+    assert.equal(guard.status, 1, guard.stderr);
+    assert.match(guard.stderr, /restore is replacing the database/);
+  } finally {
+    fs.writeFileSync(`${marker}2.go`, '');
+  }
+  assert.equal(await exited, 0, output);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
+  assert.equal(fs.existsSync(lock), false, 'the lock is released at the end');
+});
+
+test('a lock left by a restore that died is taken over, and files kept by an earlier failed restore are not overwritten', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), '999999'); // no such process
+  fs.writeFileSync(path.join(data, 'ledger.db.previous'), 'kept from an earlier failed restore');
+  const out = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.equal(out.status, 0, out.stderr + out.stdout);
+  assert.equal(fs.readFileSync(path.join(data, 'ledger.db.previous'), 'utf8'), 'kept from an earlier failed restore');
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
+});

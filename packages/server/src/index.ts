@@ -1,3 +1,4 @@
+import './services/restoreGuard.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -36,6 +37,8 @@ import twofaRoutes from './routes/twofa.js';
 import recurringRoutes from './routes/recurring.js';
 import receiptRoutes from './routes/receipts.js';
 import { resumeReceiptReads } from './services/receiptReader.js';
+import { recoverStagedFiles } from './services/receiptStorage.js';
+import { stopAllSandboxes } from './services/receiptSandbox.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { startDailyScheduler } from './services/scheduler.js';
 
@@ -128,7 +131,16 @@ app.listen(PORT, () => {
 // boot catch-up + retry — guarantees at-least-once per day the server is up.
 startDailyScheduler();
 
+// Files a deletion or upload left half-done when the server last stopped, before any request can see them.
+recoverStagedFiles((sha) => sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ? LIMIT 1').get(sha) !== undefined);
+
 // Receipts still waiting to be read when the server last stopped.
 resumeReceiptReads(sqlite);
+
+// A stop signal ends the process without running its exit listeners, so stop the reading
+// processes first.
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => { stopAllSandboxes(); process.exit(0); });
+}
 
 export { app, db };

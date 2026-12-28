@@ -166,41 +166,55 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       return true;
     };
     const known = (name: 'total' | 'subtotal' | 'tax' | 'tip'): number | null => (parsed[name] ?? (aiFields[name] as number | undefined) ?? null);
-    const assemble = (): ParsedItem[] => {
-      if (!aiPages.size) return parsed.items;
-      return scans.flatMap((scan, i) => (scan.items.length ? scan.items : aiPages.get(i) ?? []));
-    };
     const askedPages = new Set<number>();
     for (let i = 0; vision && i < scans.length; i++) {
       const needItems = !typedItems && scans[i].items.length === 0;
       if ((needItems || known('total') === null) && await askModel(i)) askedPages.add(i);
     }
-    // Item lines that cannot add up to the receipt's own subtotal are incomplete: a page read only in part
-    // is read again by the model, and its lines are used only if they make the receipt add up.
+    // Whether the item lines add up to what the receipt itself says: true, false, or null when it
+    // prints too little to tell (a total and a line or two do not say whether lines are missing).
     const addsUp = (items: ParsedItem[]): boolean | null => {
       const subtotal = known('subtotal');
       const total = known('total');
       const tax = known('tax');
+      if (!items.length) return null;
+      const sum = items.reduce((acc, it) => acc + it.amount, 0);
       const reference = subtotal ?? (total !== null && tax !== null ? total - tax - (known('tip') ?? 0) : null);
-      if (reference === null || !items.length) return null;
-      return Math.abs(items.reduce((sum, it) => sum + it.amount, 0) - reference) <= 0.02;
+      if (reference !== null) return Math.abs(sum - reference) <= 0.02;
+      return total !== null && Math.abs(sum - (total - (known('tip') ?? 0))) <= 0.02 ? true : null;
     };
-    let items = assemble();
+    // Lines the model read are marked, and only ever added: a built-in line keeps its words,
+    // quantity and tax mark, and takes the model's tax mark only where it had none.
+    const modelMade = new Set<ParsedItem>();
+    const fromModel = (list: ParsedItem[]): ParsedItem[] => { for (const it of list) modelMade.add(it); return list; };
+    const mergePage = (builtin: ParsedItem[], model: ParsedItem[]): ParsedItem[] => {
+      const out = builtin.map((it) => ({ ...it }));
+      const taken = new Set<number>();
+      for (const line of model) {
+        const at = out.findIndex((it, k) => !taken.has(k) && !modelMade.has(it) && Math.abs(it.amount - line.amount) <= 0.005);
+        if (at >= 0) {
+          taken.add(at);
+          if (out[at].taxed === null) out[at].taxed = line.taxed;
+        } else out.push(...fromModel([{ ...line }]));
+      }
+      return out;
+    };
+    // Pages the built-in reader gave nothing for take the model's lines; the rest keep their own.
+    const base = scans.flatMap((scan, i) => (scan.items.length ? scan.items : fromModel(aiPages.get(i)?.map((it) => ({ ...it })) ?? [])));
+    let items = base;
     let itemsNote: string | null = null;
-    if (!typedItems && addsUp(items) === false) {
-      const before = new Map(aiPages);
+    if (!typedItems && addsUp(base) !== true) {
+      // The lines do not add up, or the receipt prints too little to tell: the model also reads the
+      // pages that did give lines, and what it finds extra is kept only if that makes the receipt add up.
       for (let i = 0; vision && i < scans.length; i++) {
         if (!askedPages.has(i) && scans[i].items.length) await askModel(i);
       }
-      const better = scans.flatMap((scan, i) => (aiPages.get(i) ?? scan.items));
-      if (addsUp(better) === true) items = better;
-      else {
-        aiPages.clear();
-        for (const [k, v] of before) aiPages.set(k, v);
-        itemsNote = 'Some item lines may be missing: they do not add up to the receipt subtotal.';
-      }
+      const merged = scans.flatMap((scan, i) => mergePage(scan.items, aiPages.get(i) ?? []));
+      if (addsUp(merged) === true) items = merged;
+      else if (addsUp(base) === false) itemsNote = 'Some item lines may be missing: they do not add up to the receipt subtotal.';
+      else if (known('total') !== null && base.length) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     }
-    if (Object.keys(aiFields).length || aiPages.size) readBy = 'ollama';
+    if (Object.keys(aiFields).length || items.some((it) => modelMade.has(it))) readBy = 'ollama';
 
     // The pictures may have changed while this read ran; a newer read is already queued for them.
     if (pageSet(sqlite, receiptId) !== pages) return;
@@ -215,8 +229,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       applyFields(sqlite, receiptId, aiFields, 'ai', Object.fromEntries(Object.keys(aiFields).map((k) => [k, 0.6])));
       if (!hasTypedItems(sqlite, receiptId)) {
         if (items.length) {
-          const fromModel = new Set(items.filter((it) => !parsed.items.includes(it) && !scans.some((scan) => scan.items.includes(it))));
-          replaceItems(sqlite, receiptId, items.map((it) => (fromModel.has(it) ? { ...it, source: 'ai' as const } : it)), source);
+          replaceItems(sqlite, receiptId, items.map((it) => (modelMade.has(it) ? { ...it, source: 'ai' as const } : it)), source);
         }
       }
     })();

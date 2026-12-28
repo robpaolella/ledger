@@ -72,14 +72,19 @@ function localRequest(baseUrl: string, pin: { address: string; family: number },
   return new Promise((resolve) => {
     let url: URL;
     try { url = new URL(`${baseUrl}${path}`); } catch { return resolve(null); }
-    const send = url.protocol === 'https:' ? https.request : http.request;
+    const secure = url.protocol === 'https:';
+    // Connect to the address that was verified, whatever the name resolves to now.
+    const lookup = ((_host: string, options: { all?: boolean }, cb: (...a: unknown[]) => void) => {
+      if (options.all) cb(null, [{ address: pin.address, family: pin.family }]); else cb(null, pin.address, pin.family);
+    }) as net.LookupFunction;
+    // A private agent per request: the shared agent pools sockets by name and port, so a reused
+    // connection would skip the lookup above, and with proxy support switched on in the
+    // environment it can route through a proxy instead of connecting directly.
+    const agent = secure ? new https.Agent({ keepAlive: false, lookup }) : new http.Agent({ keepAlive: false, lookup });
+    const send = secure ? https.request : http.request;
     const req = send(url, {
-      method, timeout: timeoutMs,
-      // Connect to the address that was verified, whatever the name resolves to now.
-      lookup: ((_host: string, options: { all?: boolean }, cb: (...a: unknown[]) => void) => {
-        if (options.all) cb(null, [{ address: pin.address, family: pin.family }]); else cb(null, pin.address, pin.family);
-      }) as net.LookupFunction,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+      method, timeout: timeoutMs, agent, lookup,
+      headers: { Connection: 'close', ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }) },
     }, (res) => {
       const chunks: Buffer[] = [];
       let size = 0;
@@ -91,7 +96,7 @@ function localRequest(baseUrl: string, pin: { address: string; family: number },
       res.on('error', () => resolve(null));
     });
     const deadline = setTimeout(() => { req.destroy(); resolve(null); }, timeoutMs);
-    req.on('close', () => clearTimeout(deadline));
+    req.on('close', () => { clearTimeout(deadline); agent.destroy(); });
     req.on('timeout', () => { req.destroy(); resolve(null); });
     req.on('error', () => resolve(null));
     req.end(body);

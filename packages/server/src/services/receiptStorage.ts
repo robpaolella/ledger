@@ -18,3 +18,5 @@ export const discardCreated = files.discardCreated;
 export const stageRemoval = (list: { sha256: string; kind: ReceiptKind }[]): ReturnType<typeof files.stageRemoval> => files.stageRemoval(receiptsDir(), list);
 export const openReceiptFile = (sha256: string, kind: ReceiptKind, variant: 'original' | 'preview', hasPreview: boolean): string | null =>
   files.openReceiptFile(receiptsDir(), sha256, kind, variant, hasPreview);
+export const recoverStagedFiles = (isReferenced: (sha256: string) => boolean): ReturnType<typeof files.recoverStagedFiles> =>
+  files.recoverStagedFiles(receiptsDir(), isReferenced);

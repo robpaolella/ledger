@@ -18,8 +18,8 @@ import { Sandbox } from './receiptSandbox.js';
 export const MAX_RECEIPT_FILE_BYTES = 15 * 1024 * 1024;
 /** Longest edge of the reduced copy kept for the viewer and the reader. */
 const PREVIEW_EDGE = 1600;
-/** Decoder guard against a small file that expands to a huge bitmap. */
-const MAX_PIXELS = 100_000_000;
+/** Decoder guard against a small file that expands to a huge bitmap: a bit above the largest phone mode (a 48 MP HEIC is stored as a JPEG of that size). */
+const MAX_PIXELS = 64_000_000;
 /** A receipt PDF is a few pages; more than this is not a receipt. */
 const MAX_PDF_PAGES = 30;
 const PDF_CHECK_MS = 10_000;
@@ -69,18 +69,23 @@ export interface PreparedFile {
 }
 
 /**
- * Parsing and decoding untrusted files happens in a child process that is killed when it overruns.
- * One at a time: a HEIC conversion can take a gigabyte, and uploads run side by side.
+ * Decoding untrusted files is the heaviest work Ledger does (a 48 MP photo is about 200 MB as a
+ * bitmap, a HEIC conversion up to a gigabyte), and uploads arrive side by side. Every decode,
+ * PDF check and HEIC conversion therefore takes its turn here, one at a time across all requests,
+ * so the worst case is one decode alongside the reader, not several.
+ * Parsing and HEIC decoding run in a child process that is killed when it overruns.
  */
 let turn: Promise<unknown> = Promise.resolve();
-function inSandbox<T>(op: string, payload: unknown, ms: number): Promise<T> {
-  const run = async (): Promise<T> => {
-    const box = new Sandbox();
-    try { return await box.call<T>(op, payload, ms); } finally { box.kill(); }
-  };
-  const result = turn.then(run, run);
+function exclusively<T>(work: () => Promise<T>): Promise<T> {
+  const result = turn.then(work, work);
   turn = result.catch(() => undefined);
   return result;
+}
+function inSandbox<T>(op: string, payload: unknown, ms: number): Promise<T> {
+  return exclusively(async () => {
+    const box = new Sandbox();
+    try { return await box.call<T>(op, payload, ms); } finally { box.kill(); }
+  });
 }
 
 /** A PDF must open as a document with a sensible page count, within bounded time, before it is kept. */
@@ -95,7 +100,8 @@ async function checkPdf(pdf: Buffer): Promise<void> {
 export const fingerprint = (buf: Buffer): string => crypto.createHash('sha256').update(buf).digest('hex');
 
 /** Decode a photo, drop its metadata (GPS, device, time) and make the reduced copy. */
-async function preparePhoto(input: Buffer, kind: Exclude<ReceiptKind, 'pdf'>): Promise<Omit<PreparedFile, 'sha256' | 'kind'>> {
+function preparePhoto(input: Buffer, kind: Exclude<ReceiptKind, 'pdf'>): Promise<Omit<PreparedFile, 'sha256' | 'kind'>> {
+  return exclusively(async () => {
   try {
     // sharp writes no metadata unless asked, so GPS EXIF is gone from both copies.
     // rotate() bakes the camera orientation in before that tag is dropped.
@@ -112,6 +118,7 @@ async function preparePhoto(input: Buffer, kind: Exclude<ReceiptKind, 'pdf'>): P
   } catch {
     throw new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable picture.');
   }
+  });
 }
 
 /** Validate by contents and size, then produce what will be stored. Throws ReceiptFileError. */
@@ -268,4 +275,33 @@ export function openReceiptFile(root: string, sha256: string, kind: ReceiptKind,
     if (!fs.lstatSync(p).isFile()) return null;
   } catch { return null; }
   return p;
+}
+
+/**
+ * Run once at startup, before any request: finish what an interrupted write or deletion left in
+ * the receipts folder. A file set aside for deletion goes back when a receipt still refers to
+ * it (the database change never committed) and is removed otherwise (it did, but the removal
+ * did not finish); a half-written file is removed.
+ */
+export function recoverStagedFiles(root: string, isReferenced: (sha256: string) => boolean): { restored: number; removed: number } {
+  const out = { restored: 0, removed: 0 };
+  let shards: string[];
+  try { assertOrdinaryDirs(root, path.join(root, 'x')); shards = fs.readdirSync(root); } catch { return out; }
+  for (const shard of shards) {
+    const dir = path.join(root, shard);
+    try { if (!/^[0-9a-f]{2}$/.test(shard) || !fs.lstatSync(dir).isDirectory()) continue; } catch { continue; }
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name);
+      const removing = name.match(/^([0-9a-f]{64}\.(?:jpg|png|webp|pdf|preview\.jpg))\.\d+\.removing\.partial$/);
+      try {
+        if (!fs.lstatSync(file).isFile()) continue;
+        if (removing) {
+          const original = path.join(dir, removing[1]);
+          if (isReferenced(removing[1].slice(0, 64)) && !fs.existsSync(original)) { fs.renameSync(file, original); out.restored++; continue; }
+          fs.rmSync(file); out.removed++;
+        } else if (name.endsWith('.partial')) { fs.rmSync(file); out.removed++; }
+      } catch (err) { console.error('Receipt file recovery failed for', file, err); }
+    }
+  }
+  return out;
 }

@@ -88,17 +88,32 @@ function ordinaryIn(root, name) {
   } catch { return false; }
 }
 
+/** What a database refers to that the original folder does not have as an ordinary file (pictures that already showed "Picture missing"). */
+export function missingPictures(db, original) {
+  return referencedPictures(db).filter(name => !ordinaryIn(original, name));
+}
+
+/** The copy holds this file: an ordinary, non-empty file, and identical to the original while the original still exists. */
+function copyHolds(copy, original, name) {
+  if (!ordinaryIn(copy, name) || fs.statSync(path.join(copy, name)).size === 0) return false;
+  if (original && ordinaryIn(original, name)) return fs.readFileSync(path.join(copy, name)).equals(fs.readFileSync(path.join(original, name)));
+  return true;
+}
+
 /**
- * Compare what a database refers to with a copy of the pictures. `incomplete` are files the copy
- * lacks although the original folder has them (a copy that must not be published as complete);
- * `absent` are files that exist in neither (receipts that already showed "Picture missing").
+ * Compare what a database snapshot refers to with a copy of the pictures. `incomplete` are files
+ * the copy lacks or holds differently although they should be there: a copy that must not be
+ * published as complete. `absent` are files that were already missing before the snapshot was
+ * taken (`knownMissing`, from missingPictures run beforehand), so no copy could have them; with
+ * no `knownMissing` (a restore) a file the original folder lacks counts as absent.
  */
-export function pictureShortfall(db, original, copy) {
+export function pictureShortfall(db, original, copy, knownMissing = null) {
   const incomplete = [];
   const absent = [];
   for (const name of referencedPictures(db)) {
-    if (ordinaryIn(copy, name)) continue;
-    (original && ordinaryIn(original, name) ? incomplete : absent).push(name);
+    if (copyHolds(copy, original, name)) continue;
+    const gone = knownMissing ? knownMissing.has(name) : !(original && ordinaryIn(original, name));
+    (gone ? absent : incomplete).push(name);
   }
   return { incomplete, absent };
 }

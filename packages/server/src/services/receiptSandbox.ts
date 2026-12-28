@@ -11,7 +11,19 @@ import { fileURLToPath } from 'node:url';
 /** Resolves modules from the server package, whether this runs from src/ or dist/. */
 const MODULE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
-const CHILD_SOURCE = String.raw`
+/**
+ * Runs beside the child's own work, in its own thread, so it still fires while the main thread is
+ * stuck in synchronous parsing (which cannot hear the channel close): the child stops itself once
+ * the process that started it is gone, however that process ended.
+ */
+export const WATCHDOG = String.raw`
+{
+  const { Worker } = require('node:worker_threads');
+  new Worker('const { workerData: parent } = require("node:worker_threads"); setInterval(() => { if (process.ppid !== parent) process.kill(process.pid, "SIGKILL"); }, 1000);', { eval: true, workerData: process.ppid }).unref();
+}
+`;
+
+export const CHILD_SOURCE = WATCHDOG + String.raw`
 let worker;
 const reply = (message) => process.send(message);
 process.on('disconnect', () => process.exit(0));
@@ -58,7 +70,9 @@ interface Live { process: ChildProcess; pending: Map<number, Pending> }
 
 /** Every running child, so none outlives this process (the child also exits when its channel to us closes). */
 const running = new Set<ChildProcess>();
-process.once('exit', () => { for (const child of running) child.kill('SIGKILL'); });
+/** Stop every running child now; called when this process is told to stop, which skips its exit listener. */
+export function stopAllSandboxes(): void { for (const child of running) child.kill('SIGKILL'); }
+process.once('exit', stopAllSandboxes);
 
 export class Sandbox {
   private live: Live | null = null;

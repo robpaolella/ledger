@@ -593,6 +593,30 @@ describe('optional local vision model', () => {
     setConfig(sqlite, 'llm.base_url', original.value);
   });
 
+  it('opens a new direct connection for every request, whatever the shared agent keeps open', async () => {
+    const { verifiedVision, readWithVision } = await import('../src/services/receiptAi.js');
+    const shared = http.globalAgent;
+    http.globalAgent = new http.Agent({ keepAlive: true }); // what a default Node install pools connections with
+    let connections = 0;
+    const count = () => { connections++; };
+    ollama.on('connection', count);
+    try {
+      const verified = await verifiedVision(sqlite);
+      expect(verified).not.toBeNull();
+      const picture = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+      replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' })];
+      await readWithVision(verified!, picture);
+      await readWithVision(verified!, picture);
+      expect(connections).toBe(4); // status, tags and two chats, each on a connection of its own
+      expect(Object.keys(http.globalAgent.sockets)).toEqual([]);
+      expect(Object.keys(http.globalAgent.freeSockets)).toEqual([]);
+    } finally {
+      ollama.off('connection', count);
+      http.globalAgent.destroy();
+      http.globalAgent = shared;
+    }
+  });
+
   it('tells a saved model from one that can be used right now', async () => {
     await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' });
     expect((await call('viewer', 'GET', '/api/receipts/reader')).body.data).toMatchObject({ visionModel: 'qwen2.5vl:7b', visionReady: true });
@@ -678,6 +702,33 @@ describe('optional local vision model', () => {
     const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
     expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['APPLES', 'MILK', 'BREAD']);
     expect(r.readError).toBeNull();
+  });
+
+  it('asks the model about a page with a total and one line but no subtotal or tax, and keeps the built-in line and its tax mark', async () => {
+    const page = await textPicture(['CORNER SHOP', 'APPLES 10.00 T', 'TOTAL 25.00']);
+    replies = [
+      // The model reads the same line without its mark, and a second line the built-in reader missed.
+      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'Apples fresh', amount: 10, taxed: null }, { description: 'MILK', amount: 15, taxed: false }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'partial.png', data: page }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r.items.map((i: Detail['items'][number]) => [i.description, i.taxed, i.source])).toEqual([['APPLES', true, 'builtin'], ['MILK', false, 'ai']]);
+    expect(r).toMatchObject({ readStatus: 'read', total: 25, readError: null });
+  });
+
+  it('keeps only the built-in lines, and says they could not be checked, when the model adds lines that still prove nothing', async () => {
+    const page = await textPicture(['CORNER STORE', 'APPLES 10.00 T', 'TOTAL 25.00']);
+    replies = [
+      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'APPLES', amount: 10 }, { description: 'GUESS', amount: 3 }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'unproved.png', data: page }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['APPLES']);
+    expect(r.readError).toMatch(/could not be checked/);
   });
 
   it('says so, and keeps what it has, when the item lines still do not add up', async () => {
