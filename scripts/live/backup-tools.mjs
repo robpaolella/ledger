@@ -193,7 +193,6 @@ function publish(staged) {
 async function restore(file) {
   const source = path.resolve(file);
   plainFile(source);
-  assertRestoreFinished(source);
   verified(source);
   const saved = path.join(path.dirname(source), 'receipts');
   const hasPictures = fs.existsSync(saved);
@@ -216,7 +215,7 @@ async function restore(file) {
       fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE, 'staged'); // tests only: lets a test try to open the database now
       while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
     }
-    assertRestoreFinished(source); // the source may have entered an unfinished restore while it was copied
+    assertRestoreFinished(source); // looked at once the source is staged: one already in an unfinished restore, or entering it meanwhile, is refused before anything is saved or replaced
     // Only pictures the current database owns can be set aside for it: one a committed deletion left is removed at start-up.
     if (incoming && !held.placeholder && fs.existsSync(path.join(data, 'receipts'))) {
       const owned = new Set(referencedPictures(held.db));

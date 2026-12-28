@@ -943,11 +943,14 @@ test('a database that is unfinished-restore marked, with rows only in its kept l
   const { database, data, kept } = unfinishedRestore(dir);
   fs.mkdirSync(path.join(dir, 'backups'));
   const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  const owner = new Database(database); withPictureRow(owner, hash("c")); owner.close();
+  put(path.join(data, 'receipts'), hash('c'), 'jpg', 'a picture a receipt owns');
   const before = bytesOf(database, kept, `${database}.restore-lock`);
   const names = fs.readdirSync(data).filter(n => !n.endsWith('.owner-lock')).sort();
   const backup = run(dir, 'db-backup.sh');
   assert.notEqual(backup.status, 0, backup.stdout);
   assert.match(backup.stderr, /did not finish/);
+  assert.equal(fs.existsSync(path.join(dir, 'backups/receipts')), false, 'no picture was copied before the refusal');
   const restore = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
   assert.notEqual(restore.status, 0);
   assert.match(restore.stderr, /stopped part-way/);

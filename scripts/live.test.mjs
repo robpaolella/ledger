@@ -243,11 +243,14 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       fs.writeFileSync(kept, 'synthetic kept log');
       const count = () => fs.readdirSync(path.join(temp, 'backups')).filter(n => /^ledger-.*\.db$/.test(n)).length;
       const before = count();
+      const mirrored = path.join(temp, 'backups/receipts/ab', `ab${'0'.repeat(62)}.preview.jpg`);
+      fs.rmSync(mirrored);
       fs.writeFileSync(marker, '999999');
       let result = cli('start');
       assert.equal(result.status, 1);
       assert.match(result.stderr, /did not finish/);
       assert.equal(count(), before, 'no backup was published');
+      assert.equal(fs.existsSync(mirrored), false, 'no picture was copied before the refusal');
       fs.rmSync(marker);
       result = run('bash', [script, 'start'], { env: { ...env, LEDGER_LIVE_TEST_RESTORE_DURING_BACKUP: '1' } });
       assert.equal(result.status, 1);
