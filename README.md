@@ -70,6 +70,25 @@ docker run -d -p 3001:3001 -v ./data:/app/packages/server/data robpaolella/ledge
 | `JWT_SECRET` | Auto-generated | Signing key for auth tokens. If not set, a random secret is generated and persisted in the data volume. |
 | `PORT` | `3001` | Server port |
 | `NODE_ENV` | `production` | Set automatically in Docker |
+| `TRUST_PROXY` | `loopback` | Which proxies Ledger believes when they say who is signing in, so each person gets their own sign-in limit. Comma-separated addresses (`172.18.0.2`), CIDR subnets (`10.0.0.0/8`), or `loopback`, `linklocal`, `uniquelocal`; `off` or `false` trusts no proxy. `true` and hop counts such as `1` are refused with a log line. See [Opening Ledger from phones](#opening-ledger-from-phones-over-https). |
+
+## Opening Ledger from phones over https
+
+Phones only allow the live receipt camera and the copy buttons on a secure page: an `https` address with a certificate the phone trusts. On plain `http`, or with a certificate the phone rejects, Ledger falls back to the camera app, which still attaches photos but gives no live preview. Ledger serves plain `http` on port 3001, so put something in front of it that adds https. Any of these works; the names below are examples:
+
+- **Reverse proxy** (Nginx Proxy Manager, Caddy, Traefik, nginx): serve `https://ledger.example.com` with a trusted certificate (for example Let's Encrypt) and forward to Ledger's port 3001.
+- **Tailscale Serve**: run `tailscale serve --bg 3001` on the computer running Ledger and open the `https://<machine>.<tailnet>.ts.net` address it prints.
+- **Tunnel** (Cloudflare Tunnel and similar): point the tunnel at `http://localhost:3001` and open the https hostname it gives you.
+- **VPN**: a VPN only carries traffic, so still put one of the above in front of Ledger to get https on the VPN address.
+
+Whichever you use:
+
+- **Set `TRUST_PROXY`.** Without it every person behind the proxy shares one sign-in limit (5 tries a minute), so one person's wrong passwords can lock everyone out. Ledger trusts only a proxy on the same computer by default. If your proxy runs elsewhere, or in another Docker container, set `TRUST_PROXY` to its address, for example `TRUST_PROXY=172.18.0.2`. When Ledger sees forwarded requests from an address it does not trust, it logs that address and the exact value to set. Never use `true` or a hop count; Ledger refuses both because they would let anyone sidestep the limit by sending their own `X-Forwarded-For` header.
+- **Allow large uploads.** Allow request bodies at least as large as Ledger's largest upload (64 MB covers every limit Ledger sets). nginx's default of 1 MB is too small; set `client_max_body_size 64m;` (or the same setting in your proxy's advanced options) and do not buffer or re-chunk request bodies.
+- **Leave the camera allowed.** Do not send a `Permissions-Policy` header with `camera=()`; it blocks the live camera.
+- **Keep port 3001 off the internet.** Publish it only to the proxy (for example `127.0.0.1:3001:3001` in `docker-compose.yml`, or a firewall rule), so everyone comes through https.
+- **Sign in again at a new address.** Each address is a separate site to the browser, so sessions do not carry over.
+- **Require two-step sign-in on a public address.** In Settings, Users, turn on two-step sign-in for every admin and member before opening Ledger to the internet.
 
 ## Local Development
 
