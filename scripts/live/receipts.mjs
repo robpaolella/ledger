@@ -41,7 +41,8 @@ export function listReceiptFiles(root) {
  * to the source during this call, which is the only proof a backup accepts that a copy is whole.
  */
 export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
-  const files = listReceiptFiles(from).filter(relative => !only || only.has(relative));
+  // An empty file is no picture: it is never published into a copy (a later, repaired source would then differ from it).
+  const files = listReceiptFiles(from).filter(relative => (!only || only.has(relative)) && fs.statSync(path.join(from, relative)).size > 0);
   fs.mkdirSync(to, { recursive: true, mode: 0o700 });
   plain(to, true);
   let added = 0;
@@ -54,7 +55,7 @@ export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
       plain(target, false);
       // A name hashes the uploaded bytes, not the stored re-encoded files, so only comparing the bytes shows a copy is whole.
       if (!fs.readFileSync(target).equals(fs.readFileSync(path.join(from, relative)))) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
-      if (fs.statSync(target).size > 0) seen?.add(relative); // an empty picture is never certified as saved
+      if (fs.statSync(target).size > 0) seen?.add(relative);
       continue;
     }
     const partial = `${target}.${process.pid}.partial`;
@@ -66,7 +67,7 @@ export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
       fs.rmSync(partial, { force: true });
       throw error;
     }
-    if (fs.statSync(target).size > 0) seen?.add(relative);
+    seen?.add(relative);
     added++;
   }
   return added;
@@ -104,11 +105,27 @@ export function missingPictures(db, original) {
   return referencedPictures(db).filter(name => !ordinaryIn(original, name) && !setAside(original, name));
 }
 
+/** Copy pictures a deletion that never committed has set aside (their receipts still exist) under their own names; returns how many. */
+export function copySetAside(from, to, names) {
+  let added = 0;
+  for (const name of names) {
+    const target = path.join(to, name);
+    if (ordinaryIn(from, name) || fs.existsSync(target)) continue;
+    const staged = setAside(from, name);
+    if (!staged || !fs.lstatSync(staged).isFile() || fs.statSync(staged).size === 0) continue;
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    const partial = `${target}.${process.pid}.partial`;
+    try { fs.copyFileSync(staged, partial, fs.constants.COPYFILE_EXCL); fs.chmodSync(partial, 0o600); fs.renameSync(partial, target); added++; } catch (error) { fs.rmSync(partial, { force: true }); throw error; }
+  }
+  return added;
+}
+
 function setAside(root, name) {
   try {
     const dir = path.join(root, path.dirname(name));
-    return fs.readdirSync(dir).some(entry => entry.startsWith(`${path.basename(name)}.`) && entry.endsWith('.removing.partial'));
-  } catch { return false; }
+    const entry = fs.readdirSync(dir).find(e => e.startsWith(`${path.basename(name)}.`) && e.endsWith('.removing.partial'));
+    return entry ? path.join(dir, entry) : null;
+  } catch { return null; }
 }
 
 /**

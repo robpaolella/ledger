@@ -133,7 +133,8 @@ app.listen(PORT, () => {
 startDailyScheduler();
 
 // Files a deletion or upload left half-done when the server last stopped, before any request can see them.
-recoverStagedFiles((sha) => sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ? LIMIT 1').get(sha) !== undefined);
+const recovered = recoverStagedFiles((sha) => sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ? LIMIT 1').get(sha) !== undefined);
+if (recovered.strays.length) console.warn(`${recovered.strays.length} receipt file(s) are not referenced by any receipt and were left in place (they are not backed up): ${recovered.strays.slice(0, 20).join(', ')}${recovered.strays.length > 20 ? ', …' : ''}`);
 
 // Receipts still waiting to be read when the server last stopped.
 resumeReceiptReads(sqlite);

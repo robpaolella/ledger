@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,7 +62,7 @@ describe('a child that starts after its server has already gone', () => {
     const script = `
       import { Sandbox, stopSandboxesOnSignals } from './src/services/receiptSandbox.ts';
       stopSandboxesOnSignals();
-      const box = new Sandbox(0, "process.on('message', () => { for (;;) {} });");
+      const box = new Sandbox(0, "process.on('message', () => { const end = Date.now() + 20000; while (Date.now() < end) {} });");
       box.call('busy', {}).catch(() => undefined);
       setTimeout(() => { console.log(box.pid); }, 300);
       setInterval(() => undefined, 1000);
@@ -81,7 +81,10 @@ describe('a child that starts after its server has already gone', () => {
       expect(alive(pid())).toBe(false);
     } finally {
       // Whatever failed above, neither the server nor its stuck child may outlive the test.
+      // The child spins for at most twenty seconds on its own; this ends it now, also when its pid was never printed.
+      const kids = spawnSync('pgrep', ['-P', String(server.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).map(Number);
       server.kill('SIGKILL');
+      for (const kid of kids) if (alive(kid)) process.kill(kid, 'SIGKILL');
       if (/^\d+$/.test(out.trim()) && alive(pid())) process.kill(pid(), 'SIGKILL');
     }
   }, 30_000);
@@ -91,7 +94,7 @@ describe('files left half-done by a stop', () => {
   const sha = (c: string) => c.repeat(64);
   const prepared = (c: string) => ({ sha256: sha(c), kind: 'jpeg' as const, stored: Buffer.from(`original ${c}`), preview: Buffer.from(`preview ${c}`), width: 1, height: 1 });
 
-  it('puts back a set-aside picture a receipt still refers to, removes one whose deletion committed, half-written files, and finished files no receipt refers to', () => {
+  it('puts back a set-aside picture a receipt still refers to, removes one whose deletion committed, half-written files, and finished files no receipt refers to are listed and kept', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipts-recover-'));
     writeReceiptFile(root, prepared('a')); // its receipt still exists
     writeReceiptFile(root, prepared('b')); // its receipt was deleted
@@ -103,8 +106,8 @@ describe('files left half-done by a stop', () => {
     writeReceiptFile(root, prepared('e')); // a saved receipt's files stay
 
     const result = recoverStagedFiles(root, (s) => s === sha('a') || s === sha('e'));
-    expect(result).toEqual({ restored: 2, removed: 5 });
-    expect(fs.readdirSync(path.join(root, 'dd'))).toEqual([]);
+    expect(result).toEqual({ restored: 2, removed: 3, strays: [path.join('dd', `${sha('d')}.jpg`), path.join('dd', `${sha('d')}.preview.jpg`)].sort() });
+    expect(fs.readdirSync(path.join(root, 'dd')).sort()).toEqual([`${sha('d')}.jpg`, `${sha('d')}.preview.jpg`]);
     expect(fs.readdirSync(path.join(root, 'ee')).sort()).toEqual([`${sha('e')}.jpg`, `${sha('e')}.preview.jpg`]);
     expect(fs.readFileSync(path.join(root, 'aa', `${sha('a')}.jpg`), 'utf8')).toBe('original a');
     expect(fs.readFileSync(path.join(root, 'aa', `${sha('a')}.preview.jpg`), 'utf8')).toBe('preview a');

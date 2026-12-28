@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { copyReceiptFiles, listReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { copyReceiptFiles, copySetAside, listReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const Database = createRequire(process.env.LEDGER_SQLITE_FROM ?? path.join(here, '../../packages/server/package.json'))('better-sqlite3');
@@ -152,6 +152,8 @@ function claimName() {
     const holder = Number(starting ? text.slice(6) : text);
     let running = false;
     try { process.kill(holder, 0); running = true; } catch (error) { running = error.code === 'EPERM'; }
+    // As in the server's guard: a start lock is only believed for two minutes (a process number can be reused).
+    if (starting && Date.now() - fs.statSync(lock).mtimeMs > 120_000) running = false;
     if (running) throw new Error(starting ? `Ledger is starting (process ${holder}); wait for it to finish.` : `Another restore is running (process ${holder}); wait for it to finish.`);
     const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
     if (!starting && !fs.existsSync(database) && kept.length) {
@@ -161,8 +163,9 @@ function claimName() {
     // nobody else can have replaced it meanwhile, as a new lock needs the name to be free.
     const mutex = `${lock}.takeover`;
     try { fs.writeFileSync(mutex, mine, { flag: 'wx', mode: 0o600 }); } catch (error) {
-      if (error.code === 'EEXIST') throw new Error(`Another process is clearing a dead restore lock (${mutex}); try again in a moment, or delete that file if nothing is running.`);
-      throw error;
+      if (error.code !== 'EEXIST') throw error;
+      try { if (Date.now() - fs.statSync(mutex).mtimeMs > 120_000) { fs.rmSync(mutex, { force: true }); continue; } } catch { continue; }
+      throw new Error(`Another process is clearing a dead restore lock (${mutex}); try again in a moment.`);
     }
     try {
       let now = null;
@@ -239,7 +242,11 @@ async function restore(file) {
       // The saved database must come back with its pictures: the restored (older) database may not refer to
       // pictures only the current one does, and Ledger removes pictures no receipt refers to when it starts.
       const live = path.join(data, 'receipts');
-      if (fs.existsSync(live)) copyReceiptFiles(live, path.join(backups, 'receipts'), { only: new Set(referencedPictures(held.db)) });
+      if (fs.existsSync(live)) {
+        const names = referencedPictures(held.db);
+        copyReceiptFiles(live, path.join(backups, 'receipts'), { only: new Set(names) });
+        copySetAside(live, path.join(backups, 'receipts'), names); // a deletion stopped before it committed: its receipt still needs them
+      }
       console.log('✓ Current database and its receipt pictures saved first');
     }
     try { previous = publish(staged); } catch (error) { unresolved = Boolean(error.unresolved); throw error; }

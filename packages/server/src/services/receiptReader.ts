@@ -187,30 +187,37 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // quantity and tax mark, and takes the model's tax mark only where it had none.
     const modelMade = new Set<ParsedItem>();
     const fromModel = (list: ParsedItem[]): ParsedItem[] => { for (const it of list) modelMade.add(it); return list; };
-    // A price alone does not say which purchase a model line is. It is matched to a built-in line only
-    // when that is the one line at that price on both sides, or when exactly one of the lines at that
-    // price shares a word with it; otherwise it is left out (neither attached to a line nor added),
-    // and the receipt can only be accepted if it adds up without it.
+    // A price alone does not say which purchase a model line is, so every line is judged against the
+    // whole page before any is used, which makes the result independent of the order the model replied in.
+    // A model line belongs to the built-in line at its price that shares the most words with it, or to the
+    // only line at that price when it is also the only model line there. A built-in line claimed by two
+    // model lines, or a model line that fits none, is left unconfirmed (no tax mark taken). A model line
+    // is added as a new purchase only when every built-in line at its price is already claimed by another
+    // model line and it shares no word with any of them; otherwise it is left out, and the receipt can
+    // only be accepted if it adds up without it.
     const wordsOf = (text: string): Set<string> => new Set((text.toLowerCase().match(/[a-z]{3,}/g) ?? []));
     const mergePage = (builtin: ParsedItem[], model: ParsedItem[]): ParsedItem[] => {
       const out = builtin.map((it) => ({ ...it }));
-      const taken = new Set<number>();
-      for (const line of model) {
-        const samePrice = (it: { amount: number }) => Math.abs(it.amount - line.amount) <= 0.005;
-        const free = out.map((it, k) => k).filter((k) => !taken.has(k) && !modelMade.has(out[k]) && samePrice(out[k]));
+      const atPrice = (line: { amount: number }) => out.map((_, k) => k).filter((k) => Math.abs(out[k].amount - line.amount) <= 0.005);
+      const targets = model.map((line) => {
+        const here = atPrice(line);
+        if (!here.length) return { kind: 'new' as const };
         const lineWords = wordsOf(line.description);
-        // With every line at this price already matched, a further model line is a new purchase only if
-        // no line at this price on the page (matched or not) could be the same purchase.
-        if (!free.length) {
-          if (!out.some((it) => samePrice(it) && [...wordsOf(it.description)].some((w) => lineWords.has(w)))) out.push(...fromModel([{ ...line }]));
-          continue;
-        }
-        const alike = free.filter((k) => [...wordsOf(out[k].description)].some((w) => lineWords.has(w)));
-        const only = free.length === 1 && model.filter(samePrice).length === 1 ? free[0] : alike.length === 1 ? alike[0] : -1;
-        if (only < 0) continue;
-        taken.add(only);
-        if (out[only].taxed === null) out[only].taxed = line.taxed;
-      }
+        const score = (k: number) => [...wordsOf(out[k].description)].filter((w) => lineWords.has(w)).length;
+        const best = Math.max(...here.map(score));
+        const winners = here.filter((k) => score(k) === best);
+        if (best > 0 && winners.length === 1) return { kind: 'line' as const, at: winners[0] };
+        if (here.length === 1 && model.filter((m) => Math.abs(m.amount - line.amount) <= 0.005).length === 1) return { kind: 'line' as const, at: here[0] };
+        return { kind: 'unclear' as const, shares: best > 0 };
+      });
+      const claims = new Map<number, number>();
+      for (const t of targets) if (t.kind === 'line') claims.set(t.at, (claims.get(t.at) ?? 0) + 1);
+      model.forEach((line, i) => {
+        const t = targets[i];
+        if (t.kind === 'new') out.push(...fromModel([{ ...line }]));
+        else if (t.kind === 'line' && claims.get(t.at) === 1 && out[t.at].taxed === null) out[t.at].taxed = line.taxed;
+        else if (t.kind === 'unclear' && !t.shares && atPrice(line).every((k) => claims.get(k) === 1 && k < builtin.length)) out.push(...fromModel([{ ...line }]));
+      });
       return out;
     };
     // Pages the built-in reader gave nothing for take the model's lines; the rest keep their own.

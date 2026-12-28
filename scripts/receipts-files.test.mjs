@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -493,7 +494,7 @@ async function runServer(database, done) {
   return output;
 }
 
-test('an older database restored, Ledger started, then the saved database restored again: the pictures only the newer one had come back', async () => {
+test('an older database restored, Ledger started, then the saved database restored again: the pictures only the newer one had come back, also those a stopped deletion had set aside', async () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
   const receipts = path.join(data, 'receipts');
@@ -513,15 +514,20 @@ test('an older database restored, Ledger started, then the saved database restor
   live.prepare('INSERT INTO t VALUES (?)').run('newer');
   addReceipt(hash('b'), 1); // added after the backup, so no backup has these pictures
   put(receipts, hash('b'), 'jpg', 'newer original'); put(receipts, hash('b'), 'preview.jpg', 'newer preview');
+  addReceipt(hash('c'), 1); // its deletion stopped after setting the files aside and before committing
+  put(receipts, hash('c'), 'jpg', 'staged original'); put(receipts, hash('c'), 'preview.jpg', 'staged preview');
+  for (const ext of ['jpg', 'preview.jpg']) fs.renameSync(path.join(receipts, 'cc', `${hash('c')}.${ext}`), path.join(receipts, 'cc', `${hash('c')}.${ext}.4242.removing.partial`));
   live.close();
 
   const restored = run(dir, 'db-restore.sh', [`backups/${older}`], 'y\n');
   assert.equal(restored.status, 0, restored.stderr + restored.stdout);
   assert.ok(fs.existsSync(path.join(dir, 'backups/receipts/bb', `${hash('b')}.preview.jpg`)), 'the saved database keeps its pictures');
 
-  // The real start-up removes pictures no receipt refers to.
-  const output = await runServer(path.join(data, 'ledger.db'), () => !fs.existsSync(path.join(receipts, 'bb', `${hash('b')}.jpg`)));
-  assert.equal(fs.existsSync(path.join(receipts, 'bb', `${hash('b')}.jpg`)), false, output);
+  // The real start-up finishes the deletion the older database knows nothing of, and only lists pictures no receipt refers to.
+  const output = await runServer(path.join(data, 'ledger.db'), () => !fs.readdirSync(path.join(receipts, 'cc')).some(n => n.endsWith('.removing.partial')));
+  assert.deepEqual(fs.readdirSync(path.join(receipts, 'cc')), [], output);
+  assert.equal(fs.existsSync(path.join(receipts, 'bb', `${hash('b')}.jpg`)), true, 'a picture no receipt refers to is kept, not deleted');
+  assert.match(output, /not referenced by any receipt and were left in place/);
   assert.equal(fs.existsSync(path.join(receipts, 'aa', `${hash('a')}.jpg`)), true);
 
   const saved = fs.readdirSync(path.join(dir, 'backups')).find(n => n.startsWith('ledger-pre-restore-'));
@@ -529,6 +535,8 @@ test('an older database restored, Ledger started, then the saved database restor
   assert.equal(back.status, 0, back.stderr + back.stdout);
   assert.equal(fs.readFileSync(path.join(receipts, 'bb', `${hash('b')}.jpg`), 'utf8'), 'newer original');
   assert.equal(fs.readFileSync(path.join(receipts, 'bb', `${hash('b')}.preview.jpg`), 'utf8'), 'newer preview');
+  assert.equal(fs.readFileSync(path.join(receipts, 'cc', `${hash('c')}.jpg`), 'utf8'), 'staged original');
+  assert.equal(fs.readFileSync(path.join(receipts, 'cc', `${hash('c')}.preview.jpg`), 'utf8'), 'staged preview');
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['older', 'newer']);
 });
 
@@ -608,5 +616,87 @@ test('the command-line backup is refused when a referenced picture or its previe
     const out = run(dir, 'db-backup.sh');
     assert.notEqual(out.status, 0, out.stdout);
     assert.equal(backupFileOrNone(dir), undefined);
+  }
+});
+
+test('a start lock that names the starting process itself, or is old, is a leftover and does not block (a container restarts as process 1)', async () => {
+  const dir = scratch();
+  const data = path.join(dir, 'data'); fs.mkdirSync(data);
+  const lock = path.join(data, 'ledger.db.restore-lock');
+  // The guard run as a process whose number equals the one in the lock, as a restarted container's Ledger is.
+  fs.writeFileSync(lock, `start ${process.pid}`);
+  const own = spawnSync(process.execPath, ['--import', 'tsx', '-e', `Object.defineProperty(process, 'pid', { value: ${process.pid} }); await import('./src/services/restoreGuard.ts'); console.log('started');`, '--input-type=module'], {
+    cwd: path.join(repo, 'packages/server'), encoding: 'utf8', env: { ...process.env, DATABASE_PATH: path.join(data, 'ledger.db') },
+  });
+  assert.equal(own.status, 0, own.stderr);
+  assert.match(own.stdout, /started/);
+  // An old lock of a live process (its number may have been reused) is not believed either.
+  fs.writeFileSync(lock, `start ${process.pid}`);
+  const old = new Date(Date.now() - 10 * 60_000); fs.utimesSync(lock, old, old);
+  const aged = startServerBriefly(path.join(data, 'ledger.db'));
+  assert.doesNotMatch(await aged, /Another Ledger is starting/);
+});
+
+/** Start the real server and stop it as soon as it has either refused or been up for a moment; returns its output. */
+async function startServerBriefly(database) {
+  return runServer(database, () => !fs.existsSync(`${database}.restore-lock`) && fs.existsSync(database));
+}
+
+test('a failed backup over an empty picture leaves nothing wrong in the backup folder, and a retry succeeds once the picture is repaired', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const live = liveDb(path.join(data, 'ledger.db'), ['one']);
+  withPictureRow(live, hash('a'), 'jpeg', 1); live.close();
+  put(path.join(data, 'receipts'), hash('a'), 'jpg', '');
+  put(path.join(data, 'receipts'), hash('a'), 'preview.jpg', 'preview');
+  const first = run(dir, 'db-backup.sh');
+  assert.notEqual(first.status, 0);
+  assert.equal(fs.existsSync(path.join(dir, 'backups/receipts/aa', `${hash('a')}.jpg`)), false, 'an empty picture is not copied');
+  put(path.join(data, 'receipts'), hash('a'), 'jpg', 'repaired original');
+  const second = run(dir, 'db-backup.sh');
+  assert.equal(second.status, 0, second.stderr + second.stdout);
+  assert.equal(fs.readFileSync(path.join(dir, 'backups/receipts/aa', `${hash('a')}.jpg`), 'utf8'), 'repaired original');
+});
+
+test('stopping the real server with a reading child active ends the child with it, through the entry point itself', async () => {
+  const dir = scratch(); const data = path.join(dir, 'data'); fs.mkdirSync(data);
+  const database = path.join(data, 'ledger.db');
+  const port = await new Promise(resolve => { const s = net.createServer().listen(0, () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const serverRequire = createRequire(path.join(repo, 'packages/server/package.json'));
+  const jwt = serverRequire('jsonwebtoken'); const sharp = serverRequire('sharp');
+  const secret = 'x'.repeat(48);
+  const server = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
+    cwd: path.join(repo, 'packages/server'), stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, DATABASE_PATH: database, PORT: String(port), JWT_SECRET: secret, NODE_ENV: 'test' },
+  });
+  let output = '';
+  server.stdout.on('data', c => { output += c; }); server.stderr.on('data', c => { output += c; });
+  const exited = new Promise(resolve => server.on('exit', (code, signal) => resolve({ code, signal })));
+  const kids = () => spawnSync('pgrep', ['-P', String(server.pid)], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).map(Number);
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  let spawned = [];
+  try {
+    for (let i = 0; i < 1500 && !/running|listening|Server/i.test(output) && server.exitCode === null; i++) await new Promise(r => setTimeout(r, 20));
+    const db = new Database(database);
+    const id = Number(db.prepare("INSERT INTO users (username, password_hash, display_name, role) VALUES ('t','x','t','owner')").run().lastInsertRowid);
+    db.close();
+    const token = jwt.sign({ userId: id, username: 't', displayName: 't', role: 'owner' }, secret, { expiresIn: '1h' });
+    // A large noisy picture keeps the reading child busy for a long time.
+    const picture = await sharp({ create: { width: 5000, height: 5000, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 50 } } }).jpeg({ quality: 60 }).toBuffer();
+    const form = new FormData(); form.append('files', new Blob([new Uint8Array(picture)]), 'busy.jpg');
+    const res = await fetch(`http://127.0.0.1:${port}/api/receipts`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: form });
+    assert.equal(res.status, 201, output);
+    for (let i = 0; i < 1500 && !kids().length; i++) await new Promise(r => setTimeout(r, 20));
+    spawned = kids();
+    assert.ok(spawned.length > 0, `no reading child started: ${output}`);
+    server.kill('SIGTERM');
+    const result = await exited;
+    assert.equal(result.code, 0, output);
+    // The server's own exit stopped the child; the child's own watchdog would only notice a second later.
+    for (let i = 0; i < 15 && spawned.some(alive); i++) await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(spawned.filter(alive), []);
+  } finally {
+    server.kill('SIGKILL');
+    for (const pid of [...spawned, ...kids()]) if (alive(pid)) process.kill(pid, 'SIGKILL');
   }
 });

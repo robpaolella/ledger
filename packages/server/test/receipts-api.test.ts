@@ -767,6 +767,25 @@ describe('optional local vision model', () => {
     expect(r.readError).toMatch(/do not add up/);
   });
 
+  it('does not lend a tax mark to another same-price purchase, whichever order the model lists its lines in', async () => {
+    const lines = [{ description: 'WHOLE MILK', amount: 5, taxed: true }, { description: 'WHOLE MILK ORGANIC', amount: 5, taxed: true }, { description: 'EGGS', amount: 3, taxed: false }];
+    const seen: unknown[][] = [];
+    for (const [i, order] of [lines, [...lines].reverse()].entries()) {
+      const pic = await textPicture([`MILK MART ${i}`, 'WHOLE MILK 5.00', 'OAT MILK 5.00', 'SUBTOTAL 13.00', 'TOTAL 13.00']); // EGGS was not read
+      replies = [
+        () => ({ status: 200, content: JSON.stringify({ items: order }) }),
+        () => ({ status: 200, content: '{"results":[]}' }),
+      ];
+      const up = await post('editor', [{ name: `milks-${i}.png`, data: pic }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      seen.push(r.items.map((it: Detail['items'][number]) => [it.description, it.taxed]).sort());
+    }
+    expect(seen[0]).toEqual(seen[1]);
+    expect(seen[0]).toContainEqual(['OAT MILK', null]);
+    expect(seen[0]).toContainEqual(['WHOLE MILK', null]);
+  });
+
   it('says so, and keeps what it has, when the item lines still do not add up', async () => {
     const one = await textPicture(['CORNER SHOP', 'PEARS 10.00', 'SUBTOTAL 99.00', 'TOTAL 99.00']);
     replies = [
