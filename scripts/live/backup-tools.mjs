@@ -1,7 +1,9 @@
 // Backup and restore of the database and receipt pictures for db-backup.sh and db-restore.sh.
-// Run from the repository root. Order matters: pictures are copied first (they only ever add
-// files named by their content, so a failure leaves nothing half-changed), and the database is
-// replaced last, from a copy that was checked, after the current one was saved with its WAL.
+// Run from the repository root. Backup: snapshot the database (WAL included), copy the pictures the
+// snapshot refers to (they only ever get added, so they are still there), check every one is in the
+// copy byte for byte, and only then publish the snapshot. Restore: hold the database offline, stage
+// and check the restored copy, copy the pictures, save the current database, swap, and undo the
+// swap if it fails.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -59,8 +61,12 @@ async function backup() {
   try {
     // The snapshot comes first: pictures only ever get added, so every picture it refers to is
     // still there to copy afterwards. It appears as a backup only once the pictures are checked.
+    const mirror = () => (fs.existsSync(receipts) ? copyReceiptFiles(receipts, path.join(backups, 'receipts')) : null);
+    // Once before the snapshot (a picture deleted meanwhile is still kept) and once after (new ones).
+    const first = mirror();
     await snapshot(database, staged);
-    const added = fs.existsSync(receipts) ? copyReceiptFiles(receipts, path.join(backups, 'receipts')) : null;
+    const second = mirror();
+    const added = first === null ? null : first + second;
     const { incomplete, absent } = shortfall(staged, receipts, path.join(backups, 'receipts'));
     if (incomplete.length) throw new Error(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
     fs.renameSync(staged, target);
@@ -70,17 +76,24 @@ async function backup() {
   } finally { fs.rmSync(staged, { force: true }); }
 }
 
-/** Refuse to replace a database another process has open. Looking takes an exclusive lock for an instant. */
-function assertNotInUse(file) {
-  if (!fs.existsSync(file)) return;
+/**
+ * Take the destination database offline for the whole restore: an exclusive lock held until the
+ * swap is finished or undone, so Ledger (or another restore) cannot open it in between. Refuses
+ * when something already has it open. Returns null when there is no database yet.
+ */
+function holdOffline(file) {
+  if (!fs.existsSync(file)) return null;
+  plainFile(file);
   const db = new Database(file, { fileMustExist: true, timeout: 0 });
   try {
     db.pragma('locking_mode = EXCLUSIVE');
     db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get();
     db.exec('BEGIN IMMEDIATE; ROLLBACK;');
   } catch (error) {
+    db.close();
     throw new Error(`The database is in use (${error.code ?? error.message}). Stop Ledger before restoring.`);
-  } finally { db.close(); }
+  }
+  return db;
 }
 
 /** Put the staged database in place. The current files stay beside it until the new one is in, and come back if anything fails. */
@@ -97,41 +110,58 @@ function publish(staged) {
     if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'after-aside') throw new Error('Injected failure (tests only)');
     fs.renameSync(staged, database);
   } catch (error) {
-    for (const [file, to] of aside.reverse()) fs.renameSync(to, file);
+    const stuck = [];
+    for (const [file, to] of aside.reverse()) {
+      try { fs.renameSync(to, file); } catch { stuck.push(to); }
+    }
+    if (stuck.length) throw new Error(`${error.message}. The previous database could not be put back by name; its files are kept as: ${stuck.join(', ')}`);
     throw error;
   }
-  for (const [, to] of aside) fs.rmSync(to, { force: true });
+  return aside.map(([, to]) => to);
 }
 
 async function restore(file) {
   const source = path.resolve(file);
   plainFile(source);
   verified(source);
-  assertNotInUse(database);
   const saved = path.join(path.dirname(source), 'receipts');
   const hasPictures = fs.existsSync(saved);
   if (hasPictures) listReceiptFiles(saved);
 
-  // Everything that can fail is done before the database is touched: a staged, checked copy of the
-  // backup (with any changes still in its write-ahead log), the pictures, and the current database saved.
-  const staged = `${database}.${process.pid}.restoring`;
   fs.mkdirSync(data, { recursive: true });
+  const offline = holdOffline(database);
+  const staged = `${database}.${process.pid}.restoring`;
+  let previous = [];
   try {
+    // Everything that can fail is done before the database is replaced: a staged, checked copy of the
+    // backup (with any changes still in its write-ahead log), the pictures, and the current database saved.
     await snapshot(source, staged);
+    if (process.env.LEDGER_BACKUP_TOOLS_PAUSE) {
+      fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE, 'staged'); // tests only: lets a test try to open the database now
+      while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
+    }
     const added = hasPictures ? copyReceiptFiles(saved, path.join(data, 'receipts')) : 0;
     const { absent } = shortfall(staged, null, path.join(data, 'receipts'));
     fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
-    if (fs.existsSync(database)) {
-      plainFile(database);
-      await snapshot(database, path.join(backups, `ledger-pre-restore-${stamp()}.db`));
+    if (offline) {
+      const savedCopy = path.join(backups, `ledger-pre-restore-${stamp()}.db`);
+      await offline.backup(`${savedCopy}.partial`);
+      verified(`${savedCopy}.partial`);
+      fs.renameSync(`${savedCopy}.partial`, savedCopy);
       console.log('✓ Current database saved first');
     }
-    publish(staged);
+    previous = publish(staged);
     console.log(`✓ Database restored from ${file}`);
-    if (hasPictures) console.log(`✓ Receipt files restored (${added} new)`);
-    else console.log('Only the database was restored: no receipt files were found beside the backup, so receipts show "Picture missing" unless their pictures are still in the data folder.');
-    if (absent.length) console.log(`Note: ${absent.length} receipt picture file(s) are not in the data folder and will show "Picture missing".`);
-  } finally { fs.rmSync(staged, { force: true }); }
+    if (!hasPictures) console.log('Only the database was restored: no receipt files were found beside the backup, so receipts show "Picture missing" unless their pictures are still in the data folder.');
+    else if (absent.length) console.log(`✓ Receipt files copied (${added} new), but the restored database refers to ${absent.length} picture file(s) that are not in the data folder; those receipts show "Picture missing".`);
+    else console.log(`✓ Receipt files restored (${added} new)`);
+  } finally {
+    // Closing writes the old database's last changes into its own (now set-aside) files, never into the new ones.
+    offline?.close();
+    for (const to of previous) fs.rmSync(to, { force: true });
+    fs.rmSync(staged, { force: true });
+    fs.rmSync(`${database}.partial`, { force: true });
+  }
 }
 
 const [command, argument] = process.argv.slice(2);

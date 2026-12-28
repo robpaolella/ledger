@@ -68,10 +68,19 @@ export interface PreparedFile {
   height: number | null;
 }
 
-/** Parsing and decoding untrusted files happens in a child process that is killed when it overruns. */
-async function inSandbox<T>(op: string, payload: unknown, ms: number): Promise<T> {
-  const box = new Sandbox();
-  try { return await box.call<T>(op, payload, ms); } finally { box.kill(); }
+/**
+ * Parsing and decoding untrusted files happens in a child process that is killed when it overruns.
+ * One at a time: a HEIC conversion can take a gigabyte, and uploads run side by side.
+ */
+let turn: Promise<unknown> = Promise.resolve();
+function inSandbox<T>(op: string, payload: unknown, ms: number): Promise<T> {
+  const run = async (): Promise<T> => {
+    const box = new Sandbox();
+    try { return await box.call<T>(op, payload, ms); } finally { box.kill(); }
+  };
+  const result = turn.then(run, run);
+  turn = result.catch(() => undefined);
+  return result;
 }
 
 /** A PDF must open as a document with a sensible page count, within bounded time, before it is kept. */
@@ -152,32 +161,57 @@ function assertOrdinaryDirs(root: string, file: string): void {
   }
 }
 
+/** Create the receipts folder and the file's shard folder if missing; both must be real folders, never links, before anything is written. */
+function ensureOrdinaryDirs(root: string, file: string): void {
+  for (const dir of [root, path.dirname(file)]) {
+    let stat: fs.Stats;
+    try { stat = fs.lstatSync(dir); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      fs.mkdirSync(dir, { mode: 0o700 });
+      stat = fs.lstatSync(dir);
+    }
+    if (!stat.isDirectory()) throw new Error(`Receipt folder is not an ordinary folder: ${dir}`);
+  }
+}
+
 /**
- * Write a prepared file. Already-present bytes are left alone: the name is the content. Each
- * file lands whole or not at all, and a failure removes the temporary file this call made.
+ * Write a prepared file and return the paths this call created. Bytes already present are left
+ * alone (the name is the content), and a file is never replaced. Each file lands whole or not at
+ * all; a failure removes what this call made and nothing else.
  */
-export function writeReceiptFile(root: string, p: PreparedFile): void {
+export function writeReceiptFile(root: string, p: PreparedFile): string[] {
   const target = receiptFilePath(root, p.sha256, p.kind, 'original');
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  assertOrdinaryDirs(root, target);
+  ensureOrdinaryDirs(root, target);
+  const created: string[] = [];
   const put = (file: string, data: Buffer) => {
+    try {
+      if (fs.lstatSync(file).isFile()) return;
+      throw new Error(`Receipt file is not an ordinary file: ${file}`);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
     const partial = `${file}.${process.pid}.partial`;
     try {
       fs.writeFileSync(partial, data, { mode: 0o600 });
-      fs.renameSync(partial, file);
-    } catch (err) {
+      fs.linkSync(partial, file); // fails if the name appeared meanwhile, so nothing is ever replaced
+      created.push(file);
+    } finally {
       fs.rmSync(partial, { force: true });
-      throw err;
     }
   };
-  put(target, p.stored);
-  if (p.preview) put(receiptFilePath(root, p.sha256, p.kind, 'preview'), p.preview);
+  try {
+    put(target, p.stored);
+    if (p.preview) put(receiptFilePath(root, p.sha256, p.kind, 'preview'), p.preview);
+  } catch (err) {
+    discardCreated(created);
+    throw err;
+  }
+  return created;
 }
 
-/** Undo a write: remove the ordinary files this operation made. Anything else at those names is not ours and is left alone. */
-export function removeReceiptFile(root: string, sha256: string, kind: ReceiptKind): void {
-  for (const variant of ['original', 'preview'] as const) {
-    const file = receiptFilePath(root, sha256, kind, variant);
+/** Undo a write: remove the files that write created (never anything else at those names). */
+export function discardCreated(created: string[]): void {
+  for (const file of created) {
     try { if (fs.lstatSync(file).isFile()) fs.unlinkSync(file); } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
@@ -213,8 +247,12 @@ export function stageRemoval(root: string, files: { sha256: string; kind: Receip
   }
   return {
     rollback,
-    // The files are already out of reach; one that cannot be unlinked now is only an unused temporary name.
-    commit: () => { for (const m of moved.splice(0)) fs.rmSync(m.to, { force: true }); },
+    // Called after the database change committed: the files are already out of reach, and one that cannot be unlinked now is only an unused temporary name.
+    commit: () => {
+      for (const m of moved.splice(0)) {
+        try { fs.rmSync(m.to, { force: true }); } catch (err) { console.error('Removing a set-aside receipt file failed:', err); }
+      }
+    },
   };
 }
 

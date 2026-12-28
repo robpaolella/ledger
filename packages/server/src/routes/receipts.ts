@@ -5,12 +5,12 @@ import { sqlite } from '../db/index.js';
 import { requirePermission, requireRole, userHasPermission, denyPermission } from '../middleware/permissions.js';
 import { getConfig, setConfig } from '../services/appConfig.js';
 import {
-  CONTENT_TYPE, ReceiptFileError, prepareFile, writeReceiptFile, removeReceiptFile, stageRemoval,
+  CONTENT_TYPE, ReceiptFileError, prepareFile, writeReceiptFile, discardCreated, stageRemoval,
   openReceiptFile, type PreparedFile, type ReceiptKind,
 } from '../services/receiptStorage.js';
 import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
 import { applyFields, replaceItems, resetReading, type FieldValues, type ItemInput } from '../services/receipts.js';
-import { visionConfig } from '../services/receiptAi.js';
+import { verifiedVision, visionConfig } from '../services/receiptAi.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
 
 /**
@@ -29,8 +29,8 @@ const MAX_PAGES_PER_RECEIPT = 10;
 const upload = multer({
   storage: multer.memoryStorage(),
   // The per-file limit is applied by prepareFile, so one oversized file is refused alone; the whole request is bounded by uploadGate.
-  // The only text field is `combine`; anything else a client adds is refused rather than buffered.
-  limits: { files: MAX_FILES_PER_REQUEST, fields: 1, fieldSize: 16, parts: MAX_FILES_PER_REQUEST + 1, headerPairs: 20 },
+  // The only text field is `combine`; anything else is refused rather than buffered. Busboy stops at `parts` parts, so ten pictures plus `combine` need one more than their count.
+  limits: { files: MAX_FILES_PER_REQUEST, fields: 1, fieldSize: 16, parts: MAX_FILES_PER_REQUEST + 2, headerPairs: 20 },
 });
 
 interface ReceiptRow {
@@ -125,8 +125,9 @@ async function ingest(req: Request, files: Express.Multer.File[], opts: { into?:
           continue;
         }
       }
+      let created: string[] = [];
       try {
-        writeReceiptFile(prepared);
+        created = writeReceiptFile(prepared);
         const saved = sqlite.transaction(() => {
           const receiptId = target ?? Number(sqlite.prepare('INSERT INTO receipts (uploaded_by) VALUES (?)').run(req.user!.userId).lastInsertRowid);
           const page = (sqlite.prepare('SELECT COALESCE(MAX(page) + 1, 0) AS p FROM receipt_files WHERE receipt_id = ?').get(receiptId) as { p: number }).p;
@@ -145,7 +146,7 @@ async function ingest(req: Request, files: Express.Multer.File[], opts: { into?:
         console.error('Saving a receipt file failed:', err);
         // A concurrent upload of the same bytes owns the files if its row exists.
         if (!sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ?').get(prepared.sha256)) {
-          try { removeReceiptFile(prepared.sha256, prepared.kind); } catch (cleanup) { console.error('Cleaning up a receipt file failed:', cleanup); }
+          try { discardCreated(created); } catch (cleanup) { console.error('Cleaning up a receipt file failed:', cleanup); }
         }
         refused.push({ name, code: 'failed', reason: 'This file could not be saved.' });
         continue;
@@ -229,9 +230,11 @@ router.get('/', (req: Request, res: Response) => {
 });
 
 // GET /api/receipts/reader — what the reader can do on this install
-router.get('/reader', (_req: Request, res: Response) => {
+router.get('/reader', async (_req: Request, res: Response) => {
   const ai = visionConfig(sqlite);
-  res.json({ data: { builtIn: true, visionModel: ai?.model ?? null, pending: pendingReads() } });
+  // The saved choice and whether that model can be used right now are different things.
+  const ready = ai ? (await verifiedVision(sqlite)) !== null : false;
+  res.json({ data: { builtIn: true, visionModel: ai?.model ?? null, visionReady: ready, pending: pendingReads() } });
 });
 
 // PUT /api/receipts/reader { visionModel } — the optional local vision model (owner/admin)

@@ -47,8 +47,8 @@ export function copyReceiptFiles(from, to) {
     const target = path.join(to, relative);
     if (fs.existsSync(target) || isLink(target)) {
       plain(target, false);
-      // A name is a content fingerprint, so a file of another size under it is an unfinished or damaged copy.
-      if (fs.statSync(target).size !== fs.statSync(path.join(from, relative)).size) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
+      // A name is a content fingerprint, so a file with other bytes under it is an unfinished or damaged copy.
+      if (!fs.readFileSync(target).equals(fs.readFileSync(path.join(from, relative)))) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
       continue;
     }
     const partial = `${target}.${process.pid}.partial`;
@@ -80,7 +80,13 @@ export function referencedPictures(db) {
   return names;
 }
 
-const ordinary = file => { try { return fs.lstatSync(file).isFile(); } catch { return false; } };
+/** A file that is an ordinary file inside ordinary folders, from `root` down; a link anywhere on the way does not count. */
+function ordinaryIn(root, name) {
+  try {
+    return fs.lstatSync(root).isDirectory() && fs.lstatSync(path.join(root, path.dirname(name))).isDirectory()
+      && fs.lstatSync(path.join(root, name)).isFile();
+  } catch { return false; }
+}
 
 /**
  * Compare what a database refers to with a copy of the pictures. `incomplete` are files the copy
@@ -91,8 +97,8 @@ export function pictureShortfall(db, original, copy) {
   const incomplete = [];
   const absent = [];
   for (const name of referencedPictures(db)) {
-    if (ordinary(path.join(copy, name))) continue;
-    (original && ordinary(path.join(original, name)) ? incomplete : absent).push(name);
+    if (ordinaryIn(copy, name)) continue;
+    (original && ordinaryIn(original, name) ? incomplete : absent).push(name);
   }
   return { incomplete, absent };
 }

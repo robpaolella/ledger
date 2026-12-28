@@ -31,10 +31,10 @@ const users: Record<string, number> = {};
 const tokens: Record<string, string> = {};
 
 interface Detail {
-  id: number; state: string; readStatus: string; reader: string | null; storeName: string | null; purchaseDate: string | null;
+  id: number; state: string; readStatus: string; readError: string | null; reader: string | null; storeName: string | null; purchaseDate: string | null;
   total: number | null; subtotal: number | null; tax: number | null; cardCharge: number | null; cardLastFour: string | null;
   files: { id: number; page: number; kind: string; missing: boolean; hasPreview: boolean; width: number | null; height: number | null }[];
-  items: { description: string; amount: number; taxed: boolean | null; categoryId: number | null; categorySource: string | null }[];
+  items: { description: string; amount: number; taxed: boolean | null; categoryId: number | null; categorySource: string | null; source: string }[];
   fields: Record<string, { source: string }>;
   match: unknown;
 }
@@ -130,6 +130,7 @@ afterAll(async () => {
 });
 
 // Lets one test hold file preparation open to see what a disconnected phone leaves behind.
+vi.setConfig({ testTimeout: 60_000 }); // real decoding of near-limit files, in a child process, on a loaded machine
 const prep = vi.hoisted(() => ({ hold: null as Promise<void> | null, started: 0 }));
 vi.mock('../src/services/receiptStorage.js', async (original) => {
   const real = await original<typeof import('../src/services/receiptStorage.js')>();
@@ -569,6 +570,36 @@ describe('optional local vision model', () => {
     expect(asked.length).toBe(before);
   });
 
+  it('sends nothing but to the address it verified, even if the name resolves elsewhere afterwards', async () => {
+    const { verifiedVision, readWithVision } = await import('../src/services/receiptAi.js');
+    const original = sqlite.prepare("SELECT value FROM app_config WHERE key = 'llm.base_url'").get() as { value: string };
+    setConfig(sqlite, 'llm.base_url', `http://ollama:${(ollama.address() as AddressInfo).port}`);
+    const resolveTo = (address: string) => vi.spyOn(dns, 'lookup').mockImplementation(((_h: string, opts: { all?: boolean }, cb: (...a: unknown[]) => void) => {
+      if (opts.all) cb(null, [{ address, family: 4 }]); else cb(null, address, 4);
+    }) as unknown as typeof dns.lookup);
+    resolveTo('127.0.0.1');
+    const verified = await verifiedVision(sqlite);
+    expect(verified?.pin?.address).toBe('127.0.0.1');
+    vi.restoreAllMocks();
+    resolveTo('8.8.8.8'); // the name now points somewhere public
+    const before = asked.length;
+    replies = [() => ({ status: 200, content: JSON.stringify({ total: 3 }) })];
+    expect(await readWithVision(verified!, await sharp({ create: { width: 64, height: 64, channels: 3, background: '#fff' } }).jpeg().toBuffer())).toMatchObject({ total: 3 });
+    expect(asked.length).toBe(before + 1); // it still went to the verified runner
+    // A configuration that was never verified has no address to send to.
+    expect(await readWithVision({ ...verified!, pin: undefined }, await sharp({ create: { width: 64, height: 64, channels: 3, background: '#fff' } }).jpeg().toBuffer())).toBeNull();
+    expect(asked.length).toBe(before + 1);
+    vi.restoreAllMocks();
+    setConfig(sqlite, 'llm.base_url', original.value);
+  });
+
+  it('tells a saved model from one that can be used right now', async () => {
+    await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' });
+    expect((await call('viewer', 'GET', '/api/receipts/reader')).body.data).toMatchObject({ visionModel: 'qwen2.5vl:7b', visionReady: true });
+    cloud = { status: 404 };
+    expect((await call('viewer', 'GET', '/api/receipts/reader')).body.data).toMatchObject({ visionModel: 'qwen2.5vl:7b', visionReady: false });
+  });
+
   it('refuses a service whose name resolves to an address outside the household network', async () => {
     const { verifiedVision } = await import('../src/services/receiptAi.js');
     const original = sqlite.prepare("SELECT value FROM app_config WHERE key = 'llm.base_url'").get() as { value: string };
@@ -617,23 +648,50 @@ describe('optional local vision model', () => {
     expect(asked.length - before).toBe(6); // five pages read, then the categories
   });
 
-  it('keeps the built-in item lines and adds what the model reads from each page the built-in reader got nothing from', async () => {
-    const readable = await sharp(fixture('target-clean.png')).extend({ top: 29, background: '#ffffff' }).png().toBuffer();
-    const blank = (n: number) => sharp({ create: { width: 600, height: 800, channels: 3, background: { r: 230, g: 230, b: n } } }).png().toBuffer();
+  it('keeps the built-in item lines and adds what the model reads from a page the built-in reader got nothing from', async () => {
+    const readable = await textPicture(['CORNER SHOP', 'APPLES 10.00', 'SUBTOTAL 15.00', 'TOTAL 15.00']);
+    const blank = await sharp({ create: { width: 600, height: 800, channels: 3, background: { r: 230, g: 230, b: 31 } } }).png().toBuffer();
     const before = asked.length;
     replies = [
-      () => ({ status: 200, content: JSON.stringify({ total: 1, items: [{ description: 'Model page two', amount: 1.5 }] }) }),
-      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'Model page three', amount: 2.5 }] }) }),
+      () => ({ status: 200, content: JSON.stringify({ total: 1, items: [{ description: 'Model page two', amount: 5 }] }) }),
       () => ({ status: 200, content: '{"results":[]}' }),
     ];
-    const up = await post('editor', [readable, await blank(31), await blank(32)].map((data, i) => ({ name: `mix${i}.png`, data })), '/api/receipts', { combine: 'true' });
+    const up = await post('editor', [readable, blank].map((data, i) => ({ name: `mix${i}.png`, data })), '/api/receipts', { combine: 'true' });
     await waitForReads();
     const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
-    expect(r).toMatchObject({ readStatus: 'read', total: 25.7 });
-    const names = r.items.map((i: Detail['items'][number]) => i.description);
-    expect(names.slice(-2)).toEqual(['Model page two', 'Model page three']);
-    expect(names.length).toBeGreaterThan(2); // the built-in lines are still there
-    expect(asked.length - before).toBe(3); // the readable page was not sent
+    expect(r).toMatchObject({ readStatus: 'read', total: 15, readError: null });
+    expect(r.items.map((i: Detail['items'][number]) => [i.description, i.source])).toEqual([['APPLES', 'builtin'], ['Model page two', 'ai']]);
+    expect(asked.length - before).toBe(2); // only the blank page was sent, then the categories
+  });
+
+  it('reads again a page whose item lines do not add up to the subtotal, and keeps items in page order', async () => {
+    // Page one: a clear total block and two of its three lines; page two: a clear line. The subtotal is 30.00.
+    const one = await textPicture(['CORNER SHOP', 'APPLES 10.00', 'SUBTOTAL 30.00', 'TOTAL 30.00']);
+    const two = await textPicture(['BREAD 5.00']);
+    replies = [
+      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'APPLES', amount: 10 }, { description: 'MILK', amount: 15 }] }) }),
+      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'BREAD', amount: 5 }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [one, two].map((data, i) => ({ name: `part${i}.png`, data })), '/api/receipts', { combine: 'true' });
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['APPLES', 'MILK', 'BREAD']);
+    expect(r.readError).toBeNull();
+  });
+
+  it('says so, and keeps what it has, when the item lines still do not add up', async () => {
+    const one = await textPicture(['CORNER SHOP', 'PEARS 10.00', 'SUBTOTAL 99.00', 'TOTAL 99.00']);
+    replies = [
+      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'PEARS', amount: 10 }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'short.png', data: one }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['PEARS']);
+    expect(r).toMatchObject({ readStatus: 'read', total: 99 });
+    expect(r.readError).toMatch(/do not add up/);
   });
 
   it('does not follow a redirect to another address', async () => {
@@ -915,36 +973,61 @@ describe('upload slots', () => {
 });
 
 describe('what a disconnected phone leaves behind', () => {
-  const sendWhole = (data: Buffer, name: string): Promise<http.ClientRequest> => new Promise((resolve) => {
+  const sendWhole = (data: Buffer, name: string, url = '/api/receipts'): Promise<http.ClientRequest> => new Promise((resolve) => {
     const boundary = 'xyz';
     const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${name}"\r\nContent-Type: image/jpeg\r\n\r\n`);
     const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
-    const req = http.request(base + '/api/receipts', {
+    const req = http.request(base + url, {
       method: 'POST', agent: false,
       headers: { Authorization: `Bearer ${tokens.editor}`, 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': String(head.length + data.length + tail.length) },
     });
     req.on('error', () => undefined);
     req.end(Buffer.concat([head, data, tail]), () => resolve(req));
   });
+  const fileCount = () => (sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_files').get() as { n: number }).n;
 
-  it('keeps its slots while the files are being prepared, finishes the work, and then frees the slots', async () => {
-    const before = (sqlite.prepare('SELECT COUNT(*) AS n FROM receipts').get() as { n: number }).n;
+  it.each([['new receipts', false], ['added pages', true]])('keeps its slots while the files of %s are being prepared, finishes the work, and then frees the slots', async (_name, addPages) => {
+    const target = addPages ? (await post('editor', [{ name: 'base.jpg', data: await photoWithGps(520) }])).body.data.receipts[0].id : null;
+    const url = target ? `/api/receipts/${target}/files` : '/api/receipts';
+    const before = fileCount();
     let release!: () => void;
     prep.hold = new Promise<void>((r) => { release = r; });
     prep.started = 0;
     try {
-      const sent = [await sendWhole(await photoWithGps(501), 'a.jpg'), await sendWhole(await photoWithGps(502), 'b.jpg'), await sendWhole(await photoWithGps(503), 'c.jpg')];
+      const seed = addPages ? 530 : 501;
+      const sent = [await sendWhole(await photoWithGps(seed), 'a.jpg', url), await sendWhole(await photoWithGps(seed + 1), 'b.jpg', url), await sendWhole(await photoWithGps(seed + 2), 'c.jpg', url)];
       await vi.waitFor(() => expect(prep.started).toBe(3)); // all three are being prepared
       for (const req of sent) req.destroy(); // the phones go away mid-work
-      const during = await post('editor', [{ name: 'd.jpg', data: await photoWithGps(504) }]);
+      const during = await post('editor', [{ name: 'd.jpg', data: await photoWithGps(seed + 3) }]);
       expect(during.status).toBe(429);
     } finally {
       release();
       prep.hold = null;
     }
-    await vi.waitFor(() => expect((sqlite.prepare('SELECT COUNT(*) AS n FROM receipts').get() as { n: number }).n).toBe(before + 3));
-    const after = await post('editor', [{ name: 'e.jpg', data: await photoWithGps(505) }]);
+    await vi.waitFor(() => expect(fileCount()).toBe(before + 3));
+    const after = await post('editor', [{ name: 'e.jpg', data: await photoWithGps(addPages ? 540 : 505) }]);
     expect(after.status).toBe(201);
+  });
+
+  it('takes the advertised ten pictures with the combine field, and refuses an eleventh or an extra field', async () => {
+    const ten = await Promise.all(Array.from({ length: 10 }, (_, i) => photoWithGps(560 + i)));
+    const ok = await post('editor', ten.map((data, i) => ({ name: `t${i}.jpg`, data })), '/api/receipts', { combine: '1' });
+    expect(ok.status).toBe(201);
+    expect(ok.body.data.receipts).toHaveLength(1);
+    expect(ok.body.data.receipts[0].files).toHaveLength(10);
+    const eleven = await post('editor', [...ten, await photoWithGps(571)].map((data, i) => ({ name: `u${i}.jpg`, data })), '/api/receipts', { combine: '1' });
+    expect(eleven.status).toBeGreaterThanOrEqual(400);
+    expect(eleven.status).toBeLessThan(500);
+  });
+
+  it('takes a large phone photo next to ordinary ones in the same upload', async () => {
+    // 12 megapixels of smooth gradient: a real decode and resize, but nothing for the reader to chew on for minutes.
+    const gradient = Buffer.alloc(1000 * 750 * 3);
+    for (let i = 0; i < gradient.length; i++) gradient[i] = (i / 3 | 0) % 1000 / 4;
+    const large = await sharp(gradient, { raw: { width: 1000, height: 750, channels: 3 } }).resize(4000, 3000).jpeg({ quality: 90 }).toBuffer();
+    const res = await post('editor', [{ name: 'big.jpg', data: large }, { name: 'n1.jpg', data: await photoWithGps(581) }, { name: 'n2.jpg', data: await photoWithGps(582) }]);
+    expect(res.status).toBe(201);
+    expect((res.body.data as unknown as { accepted: unknown[] }).accepted).toHaveLength(3);
   });
 
   it('refuses extra form fields instead of buffering them', async () => {

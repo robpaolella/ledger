@@ -21,6 +21,8 @@ const alive = (pid: number): boolean => { try { process.kill(pid, 0); return tru
 const IDLES = "process.on('message', () => { setInterval(() => undefined, 1000); });";
 const SPINS = "process.on('message', () => { for (;;) { /* never yields */ } });";
 
+const ECHO = "process.on('message', ({ id, op }) => { if (op === 'hang') { for (;;) { /* never yields */ } } process.send({ id, ok: true, result: { op } }); });";
+
 let sqlite: Database.Database;
 let reader: typeof import('../src/services/receiptReader.js');
 let nextPicture = 0;
@@ -70,6 +72,21 @@ describe('the reading process', () => {
     const out = await fresh.call<{ pages: number }>('pdf', { data: fs.readFileSync(path.join(FIX, 'image-only.pdf')), text: false }, 20_000);
     expect(out.pages).toBe(1);
     fresh.kill();
+  });
+});
+
+describe('replacing a killed process', () => {
+  it('answers the next request on the same sandbox even before the old process has finished exiting', async () => {
+    const box = new Sandbox(0, ECHO);
+    await expect(box.call('hang', {}, 200)).rejects.toThrow(/stopped/);
+    const old = box.pid; // already forgotten: the sandbox started no new child yet
+    expect(old).toBeUndefined();
+    // The old process's exit is still on its way; the request that follows must not be failed by it.
+    const results = await Promise.all([box.call<{ op: string }>('one', {}, 5_000), box.call<{ op: string }>('two', {}, 5_000)]);
+    expect(results.map((r) => r.op)).toEqual(['one', 'two']);
+    await new Promise((r) => setTimeout(r, 200)); // by now the old exit has been delivered
+    expect((await box.call<{ op: string }>('three', {}, 5_000)).op).toBe('three');
+    box.kill();
   });
 });
 

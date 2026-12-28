@@ -3,7 +3,7 @@
 // Also runs db-backup.sh and db-restore.sh end to end on a scratch folder, on real SQLite files
 // (including changes that exist only in the write-ahead log).
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,10 +28,10 @@ test('copies new picture files, keeps existing ones, skips writes in progress', 
   assert.equal(copyReceiptFiles(from, to), 3);
   assert.equal(fs.readFileSync(path.join(to, 'aa', `${hash('a')}.jpg`), 'utf8'), 'one');
   assert.equal(fs.readdirSync(path.join(to, 'aa')).some(n => n.endsWith('.partial')), false);
-  fs.writeFileSync(path.join(to, 'bb', `${hash('b')}.pdf`), 'TWO');
+  fs.writeFileSync(path.join(to, 'bb', `${hash('b')}.pdf`), 'two');
   put(from, hash('c'), 'png', 'three');
   assert.equal(copyReceiptFiles(from, to), 1);
-  assert.equal(fs.readFileSync(path.join(to, 'bb', `${hash('b')}.pdf`), 'utf8'), 'TWO');
+  assert.equal(fs.readFileSync(path.join(to, 'bb', `${hash('b')}.pdf`), 'utf8'), 'two');
 });
 
 test('refuses links, stray files and a linked destination folder', () => {
@@ -109,12 +109,13 @@ test('a failed picture copy leaves the current database untouched', () => {
   put(path.join(dir, 'backups/receipts'), hash('a'), 'jpg', 'picture');
   const current = liveDb(path.join(data, 'ledger.db'), ['current']);
   fs.writeFileSync(path.join(data, 'receipts'), 'a file where the pictures folder must go');
+  current.close();
   const failed = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
   assert.notEqual(failed.status, 0);
+  assert.doesNotMatch(failed.stdout + failed.stderr, /in use/); // it reached the picture copy
   assert.doesNotMatch(failed.stdout, /Database restored/);
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['current']);
   assert.equal(fs.readdirSync(data).some(n => n.endsWith('.restoring')), false);
-  current.close();
 });
 
 test('restore refuses a backup that fails its integrity check and unsafe pictures, changing nothing', () => {
@@ -164,15 +165,20 @@ test('restore reads rows that exist only in the backup\'s write-ahead log', () =
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['in main file', 'only in the log']);
 });
 
-test('a failure while putting the restored database in place brings the old one back', () => {
+test('a failure while putting the restored database in place brings the old one back, including rows only in its log', () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
-  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  // A database left by a crashed Ledger: one row in the file, one only in the write-ahead log.
+  const crashed = liveDb(path.join(dir, 'crashed.db'), ['current']);
+  crashed.prepare('INSERT INTO t VALUES (?)').run('current, only in the log');
+  fs.copyFileSync(path.join(dir, 'crashed.db'), path.join(data, 'ledger.db'));
+  fs.copyFileSync(path.join(dir, 'crashed.db-wal'), path.join(data, 'ledger.db-wal'));
+  crashed.close();
   fs.mkdirSync(path.join(dir, 'backups'));
   const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
   const failed = spawnSync('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'after-aside' } });
   assert.notEqual(failed.status, 0);
-  assert.deepEqual(values(path.join(data, 'ledger.db')), ['current']);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['current', 'current, only in the log']);
   assert.deepEqual(fs.readdirSync(data).filter(n => n.endsWith('.previous') || n.endsWith('.restoring')), []);
 });
 
@@ -220,4 +226,46 @@ test('a picture the original folder has but the copy lacks is reported as incomp
     absent: [path.join('bb', `${hash('b')}.pdf`)],
   });
   db.close();
+});
+
+test('the database stays offline from the start of a restore until it is swapped: a new connection cannot open and write meanwhile', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  const marker = path.join(dir, 'staged.marker');
+  const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env: { ...env, LEDGER_BACKUP_TOOLS_PAUSE: marker }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  child.stdin.end('y\n');
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  for (let i = 0; i < 500 && !fs.existsSync(marker); i++) await new Promise(r => setTimeout(r, 20));
+  assert.equal(fs.existsSync(marker), true, output);
+  try {
+    const other = new Database(path.join(data, 'ledger.db'), { timeout: 0 });
+    try { assert.throws(() => other.prepare('INSERT INTO t VALUES (?)').run('written during restore'), /SQLITE_BUSY|locked|busy/i); } finally { other.close(); }
+  } finally {
+    fs.writeFileSync(`${marker}.go`, ''); // never leave the restore waiting, whatever the check found
+  }
+  assert.equal(await exited, 0, output);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
+});
+
+test('a copy that has the same size but other bytes, or sits in a linked folder, is not accepted as the picture', () => {
+  const dir = scratch();
+  const original = path.join(dir, 'original'); const copy = path.join(dir, 'copy');
+  put(original, hash('a'), 'jpg', 'one'); put(copy, hash('a'), 'jpg', 'two');
+  assert.throws(() => copyReceiptFiles(original, copy), /differs from the original/);
+  const db = new Database(':memory:');
+  withPictureRow(db, hash('c'));
+  put(original, hash('c'), 'jpg', 'x');
+  fs.mkdirSync(path.join(dir, 'elsewhere'));
+  fs.writeFileSync(path.join(dir, 'elsewhere', `${hash('c')}.jpg`), 'x');
+  fs.mkdirSync(copy, { recursive: true });
+  fs.symlinkSync(path.join(dir, 'elsewhere'), path.join(copy, 'cc'));
+  return import('./live/receipts.mjs').then(({ pictureShortfall }) => {
+    assert.deepEqual(pictureShortfall(db, original, copy).incomplete, [path.join('cc', `${hash('c')}.jpg`)]);
+    db.close();
+  });
 });

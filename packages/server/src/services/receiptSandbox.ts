@@ -14,6 +14,7 @@ const MODULE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const CHILD_SOURCE = String.raw`
 let worker;
 const reply = (message) => process.send(message);
+process.on('disconnect', () => process.exit(0));
 const ops = {
   async ocr({ image, langPath }) {
     if (!worker) {
@@ -52,72 +53,84 @@ process.on('message', async ({ id, op, payload }) => {
 `;
 
 interface Pending { resolve: (value: unknown) => void; reject: (err: Error) => void; timer?: NodeJS.Timeout }
+/** One child and the requests it alone owes an answer: a retiring child can never fail its replacement's requests. */
+interface Live { process: ChildProcess; pending: Map<number, Pending> }
+
+/** Every running child, so none outlives this process (the child also exits when its channel to us closes). */
+const running = new Set<ChildProcess>();
+process.once('exit', () => { for (const child of running) child.kill('SIGKILL'); });
 
 export class Sandbox {
-  private child: ChildProcess | null = null;
-  private pending = new Map<number, Pending>();
+  private live: Live | null = null;
   private next = 1;
   private idleTimer: NodeJS.Timeout | null = null;
 
   /** `idleMs`: stop the child after this long without work (0: never). `source` replaces the child's program (tests). */
   constructor(private readonly idleMs = 0, private readonly source = CHILD_SOURCE) {}
 
-  private start(): ChildProcess {
-    if (this.child) return this.child;
+  private start(): Live {
+    if (this.live) return this.live;
     const child = spawn(process.execPath, ['--max-old-space-size=1536', '-e', this.source], {
       cwd: MODULE_ROOT, stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced',
     });
+    const live: Live = { process: child, pending: new Map() };
+    running.add(child);
     child.on('message', (m: { id: number; ok: boolean; result?: unknown; error?: string }) => {
-      const p = this.pending.get(m.id);
+      const p = live.pending.get(m.id);
       if (!p) return;
-      this.pending.delete(m.id);
+      live.pending.delete(m.id);
       clearTimeout(p.timer);
       if (m.ok) p.resolve(m.result); else p.reject(new Error(m.error));
-      this.armIdle();
+      if (this.live === live) this.armIdle();
     });
     const gone = () => {
-      if (this.child === child) this.child = null;
-      for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('The reading process stopped')); this.pending.delete(id); }
+      running.delete(child);
+      if (this.live === live) this.live = null;
+      this.failAll(live, 'The reading process stopped');
     };
     child.on('exit', gone);
     child.on('error', gone);
-    this.child = child;
-    return child;
+    this.live = live;
+    return live;
+  }
+
+  private failAll(live: Live, message: string): void {
+    for (const [id, p] of live.pending) { clearTimeout(p.timer); p.reject(new Error(message)); live.pending.delete(id); }
   }
 
   private armIdle(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
-    if (this.idleMs && !this.pending.size && this.child) {
+    if (this.idleMs && this.live && !this.live.pending.size) {
       this.idleTimer = setTimeout(() => this.kill(), this.idleMs);
       this.idleTimer.unref();
     }
   }
 
   /** The child's pid while it runs (tests check it is gone after a kill). */
-  get pid(): number | undefined { return this.child?.pid; }
+  get pid(): number | undefined { return this.live?.process.pid; }
 
   call<T>(op: string, payload: unknown, timeoutMs?: number): Promise<T> {
-    const child = this.start();
+    const live = this.start();
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     const id = this.next++;
     return new Promise<T>((resolve, reject) => {
       const entry: Pending = { resolve: resolve as (v: unknown) => void, reject };
-      if (timeoutMs) entry.timer = setTimeout(() => { this.kill(); }, timeoutMs).unref();
-      this.pending.set(id, entry);
-      child.send({ id, op, payload }, (err) => {
-        if (err && this.pending.delete(id)) { clearTimeout(entry.timer); reject(err); }
+      if (timeoutMs) entry.timer = setTimeout(() => { if (this.live === live) this.kill(); else live.process.kill('SIGKILL'); }, timeoutMs).unref();
+      live.pending.set(id, entry);
+      live.process.send({ id, op, payload }, (err) => {
+        if (err && live.pending.delete(id)) { clearTimeout(entry.timer); reject(err); }
       });
     });
   }
 
-  /** Stop the child now and fail what it was doing. */
+  /** Stop the child now and fail what it was doing; the next call starts a new one at once. */
   kill(): void {
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
-    const child = this.child;
-    if (!child) return;
-    this.child = null;
-    for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('The reading process was stopped')); this.pending.delete(id); }
-    child.kill('SIGKILL');
+    const live = this.live;
+    if (!live) return;
+    this.live = null;
+    this.failAll(live, 'The reading process was stopped');
+    live.process.kill('SIGKILL');
   }
 }

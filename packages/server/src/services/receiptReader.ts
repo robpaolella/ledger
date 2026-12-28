@@ -118,24 +118,26 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     const ocr = deps.ocr ?? ocrImage;
     const ms = deps.pageTimeoutMs ?? PAGE_TIMEOUT_MS;
 
+    // Pictures are read from disk again when the model needs them, so a long receipt never holds all its pages in memory.
     const texts: string[] = [];
-    const scans: { image: Buffer; text: string }[] = [];
+    const scans: { file: string; text: string; items: ParsedItem[]; image: boolean }[] = [];
     let source: FieldSource = 'builtin';
     for (const f of files) {
       const file = openReceiptFile(f.sha256, f.kind, 'original', false);
       if (!file) continue;
       const bytes = fs.readFileSync(file);
+      // A page that fails to read still goes to the model, which may read it.
+      const scan = { file, text: '', items: [] as ParsedItem[], image: f.kind !== 'pdf' };
+      scans.push(scan);
       try {
         if (f.kind === 'pdf') {
-          texts.push(await withinPageTimeout((job) => pdfText(bytes, job), ms));
+          scan.text = await withinPageTimeout((job) => pdfText(bytes, job), ms);
           source = 'pdf';
         } else {
-          // A page that fails to read still goes to the model, which may read it.
-          const scan = { image: bytes, text: '' };
-          scans.push(scan);
           scan.text = await withinPageTimeout((job) => ocr(bytes, job), ms);
-          texts.push(scan.text);
         }
+        texts.push(scan.text);
+        scan.items = parseReceiptText(scan.text).items;
       } catch (err) {
         console.error(`Receipt ${receiptId} page ${f.page}: reading failed:`, err instanceof Error ? err.message : err);
       }
@@ -149,25 +151,56 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // gave no item lines (all of them while the total is missing), within a bounded time. What the
     // built-in reader or a person already filled in is never replaced.
     const aiFields: FieldValues = {};
-    const aiItems: ParsedItem[] = [];
+    const aiPages = new Map<number, ParsedItem[]>();
     const typedItems = hasTypedItems(sqlite, receiptId);
-    if (vision && scans.length) {
-      const started = Date.now();
-      for (const page of scans.slice(0, MAX_VISION_PAGES)) {
-        const needTotal = parsed.total === null && aiFields.total === undefined;
-        const needItems = !typedItems && parseReceiptText(page.text).items.length === 0;
-        if (!needTotal && !needItems) continue;
-        if (Date.now() - started > 2 * vision.timeoutMs) break;
-        const sharper = await sharp(page.image).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
-        const ai = await readWithVision(vision, sharper);
-        if (!ai) continue;
-        for (const name of FIELD_NAMES) {
-          if (parsed[name] === null && aiFields[name] === undefined && ai[name] !== undefined && ai[name] !== null) aiFields[name] = ai[name];
-        }
-        if (needItems) aiItems.push(...(ai.items ?? []));
+    const started = Date.now();
+    const askModel = async (index: number): Promise<boolean> => {
+      if (!vision || !scans[index].image || index >= MAX_VISION_PAGES || Date.now() - started > 2 * vision.timeoutMs) return false;
+      const picture = await sharp(fs.readFileSync(scans[index].file)).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+      const ai = await readWithVision(vision, picture);
+      if (!ai) return true;
+      for (const name of FIELD_NAMES) {
+        if (parsed[name] === null && aiFields[name] === undefined && ai[name] !== undefined && ai[name] !== null) aiFields[name] = ai[name];
       }
-      if (Object.keys(aiFields).length || aiItems.length) readBy = 'ollama';
+      if (ai.items?.length) aiPages.set(index, ai.items);
+      return true;
+    };
+    const known = (name: 'total' | 'subtotal' | 'tax' | 'tip'): number | null => (parsed[name] ?? (aiFields[name] as number | undefined) ?? null);
+    const assemble = (): ParsedItem[] => {
+      if (!aiPages.size) return parsed.items;
+      return scans.flatMap((scan, i) => (scan.items.length ? scan.items : aiPages.get(i) ?? []));
+    };
+    const askedPages = new Set<number>();
+    for (let i = 0; vision && i < scans.length; i++) {
+      const needItems = !typedItems && scans[i].items.length === 0;
+      if ((needItems || known('total') === null) && await askModel(i)) askedPages.add(i);
     }
+    // Item lines that cannot add up to the receipt's own subtotal are incomplete: a page read only in part
+    // is read again by the model, and its lines are used only if they make the receipt add up.
+    const addsUp = (items: ParsedItem[]): boolean | null => {
+      const subtotal = known('subtotal');
+      const total = known('total');
+      const tax = known('tax');
+      const reference = subtotal ?? (total !== null && tax !== null ? total - tax - (known('tip') ?? 0) : null);
+      if (reference === null || !items.length) return null;
+      return Math.abs(items.reduce((sum, it) => sum + it.amount, 0) - reference) <= 0.02;
+    };
+    let items = assemble();
+    let itemsNote: string | null = null;
+    if (!typedItems && addsUp(items) === false) {
+      const before = new Map(aiPages);
+      for (let i = 0; vision && i < scans.length; i++) {
+        if (!askedPages.has(i) && scans[i].items.length) await askModel(i);
+      }
+      const better = scans.flatMap((scan, i) => (aiPages.get(i) ?? scan.items));
+      if (addsUp(better) === true) items = better;
+      else {
+        aiPages.clear();
+        for (const [k, v] of before) aiPages.set(k, v);
+        itemsNote = 'Some item lines may be missing: they do not add up to the receipt subtotal.';
+      }
+    }
+    if (Object.keys(aiFields).length || aiPages.size) readBy = 'ollama';
 
     // The pictures may have changed while this read ran; a newer read is already queued for them.
     if (pageSet(sqlite, receiptId) !== pages) return;
@@ -181,14 +214,17 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       applyFields(sqlite, receiptId, values, source, parsed.confidence);
       applyFields(sqlite, receiptId, aiFields, 'ai', Object.fromEntries(Object.keys(aiFields).map((k) => [k, 0.6])));
       if (!hasTypedItems(sqlite, receiptId)) {
-        if (parsed.items.length || aiItems.length) {
-          replaceItems(sqlite, receiptId, [...parsed.items, ...aiItems.map((it) => ({ ...it, source: 'ai' as const }))], source);
+        if (items.length) {
+          const fromModel = new Set(items.filter((it) => !parsed.items.includes(it) && !scans.some((scan) => scan.items.includes(it))));
+          replaceItems(sqlite, receiptId, items.map((it) => (fromModel.has(it) ? { ...it, source: 'ai' as const } : it)), source);
         }
       }
     })();
 
     // Checked again: the first check was before the pictures were read, which can take minutes.
-    const categorizer = vision ? await verifiedVision(sqlite) : null;
+    // It must be the same runner that was verified first.
+    const again = vision ? await verifiedVision(sqlite) : null;
+    const categorizer = again && vision && again.pin?.address === vision.pin?.address && again.baseUrl === vision.baseUrl ? again : null;
     if (categorizer) {
       const rows = sqlite.prepare(
         "SELECT id, description, amount FROM receipt_items WHERE receipt_id = ? AND category_id IS NULL AND source != 'typed' ORDER BY position",
@@ -201,7 +237,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     }
 
     const total = (sqlite.prepare('SELECT total FROM receipts WHERE id = ?').get(receiptId) as { total: number | null }).total;
-    if (total !== null) set('read', null, readBy);
+    if (total !== null) set('read', itemsNote, readBy);
     else set('unreadable', files.length ? 'Could not find a total on this receipt.' : 'No picture was found for this receipt.', readBy);
   } catch (err) {
     console.error(`Receipt ${receiptId}: reading failed:`, err instanceof Error ? err.message : err);

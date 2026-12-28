@@ -18,6 +18,8 @@ export interface VisionSettings {
   baseUrl: string;
   model: string;
   timeoutMs: number;
+  /** The one address every request goes to, set by `verifiedVision` once it has checked that runner. */
+  pin?: { address: string; family: number };
 }
 
 /**
@@ -48,27 +50,35 @@ export function isLocalEndpoint(baseUrl: string): boolean {
   return /^[a-z0-9-]+$/.test(host) && !/^\d+$/.test(host);
 }
 
-/** Resolves a name for a connection, and refuses it unless every address is on the household's own network. */
-function guardedLookup(hostname: string, options: dns.LookupOptions, callback: (err: Error | null, address?: string | dns.LookupAddress[], family?: number) => void): void {
-  dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
-    const list = (addresses ?? []) as dns.LookupAddress[];
-    if (err || !list.length) return callback(err ?? new Error('No address'));
-    if (!list.every((a) => isPrivateAddress(a.address))) return callback(new Error('Not a local address'));
-    if (options.all) return callback(null, list);
-    callback(null, list[0].address, list[0].family);
+/** The address a name resolves to, only if every address it resolves to is on the household's own network. */
+function resolveLocal(baseUrl: string): Promise<{ address: string; family: number } | null> {
+  let host: string;
+  try { host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return Promise.resolve(null); }
+  const literal = net.isIP(host);
+  if (literal) return Promise.resolve(isPrivateAddress(host) ? { address: host, family: literal } : null);
+  return new Promise((resolve) => {
+    dns.lookup(host, { all: true }, (err, addresses) => {
+      const list = (addresses ?? []) as dns.LookupAddress[];
+      if (err || !list.length || !list.every((a) => isPrivateAddress(a.address))) return resolve(null);
+      resolve({ address: list[0].address, family: list[0].family });
+    });
   });
 }
 
 const MAX_REPLY_BYTES = 4 * 1024 * 1024;
 
-/** One request to the model service: no redirects followed, the destination checked as it connects, the reply size capped. */
-function localRequest(baseUrl: string, path: string, method: 'GET' | 'POST', body: string | undefined, timeoutMs: number): Promise<{ status: number; text: string } | null> {
+/** One request to the model service at a verified address: no redirects followed, the reply size capped. */
+function localRequest(baseUrl: string, pin: { address: string; family: number }, path: string, method: 'GET' | 'POST', body: string | undefined, timeoutMs: number): Promise<{ status: number; text: string } | null> {
   return new Promise((resolve) => {
     let url: URL;
     try { url = new URL(`${baseUrl}${path}`); } catch { return resolve(null); }
     const send = url.protocol === 'https:' ? https.request : http.request;
     const req = send(url, {
-      method, lookup: guardedLookup as net.LookupFunction, timeout: timeoutMs,
+      method, timeout: timeoutMs,
+      // Connect to the address that was verified, whatever the name resolves to now.
+      lookup: ((_host: string, options: { all?: boolean }, cb: (...a: unknown[]) => void) => {
+        if (options.all) cb(null, [{ address: pin.address, family: pin.family }]); else cb(null, pin.address, pin.family);
+      }) as net.LookupFunction,
       headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
     }, (res) => {
       const chunks: Buffer[] = [];
@@ -111,22 +121,25 @@ export async function verifiedVision(sqlite: Database.Database): Promise<VisionS
   if (!cfg) return null;
   // Ollama can forward a request to its hosted service when cloud use is on; only a server that
   // reports cloud use disabled is known to keep receipt pictures and purchases on this network.
-  const status = await localRequest(cfg.baseUrl, '/api/status', 'GET', undefined, 10_000);
+  const pin = await resolveLocal(cfg.baseUrl);
+  if (!pin) return null;
+  const status = await localRequest(cfg.baseUrl, pin, '/api/status', 'GET', undefined, 10_000);
   if (!status || status.status !== 200) return null;
   try { if ((JSON.parse(status.text) as { cloud?: { disabled?: unknown } }).cloud?.disabled !== true) return null; } catch { return null; }
-  const reply = await localRequest(cfg.baseUrl, '/api/tags', 'GET', undefined, 10_000);
+  const reply = await localRequest(cfg.baseUrl, pin, '/api/tags', 'GET', undefined, 10_000);
   if (!reply || reply.status !== 200) return null;
   try {
     const models = (JSON.parse(reply.text) as { models?: { name?: string; model?: string; remote_host?: unknown; remote_model?: unknown }[] }).models;
     const entry = models?.find((m) => m.name === cfg.model || m.model === cfg.model);
-    return entry && !entry.remote_host && !entry.remote_model ? cfg : null;
+    return entry && !entry.remote_host && !entry.remote_model ? { ...cfg, pin } : null;
   } catch { return null; }
 }
 
 async function chat(
   cfg: VisionSettings, system: string, user: string, schema: object, images: string[] | undefined,
 ): Promise<string | null> {
-  const reply = await localRequest(cfg.baseUrl, '/api/chat', 'POST', JSON.stringify({
+  if (!cfg.pin) return null; // only a verified runner is ever sent anything
+  const reply = await localRequest(cfg.baseUrl, cfg.pin, '/api/chat', 'POST', JSON.stringify({
     model: cfg.model, stream: false, think: false, format: schema, keep_alive: '30m',
     options: { temperature: 0, num_ctx: 8192 },
     messages: [

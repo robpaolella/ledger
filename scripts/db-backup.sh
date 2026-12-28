@@ -7,6 +7,8 @@ if [ ! -f "./packages/server/data/ledger.db" ]; then
   exit 1
 fi
 
-# Pictures are copied first, then the database is saved with its recent changes (SQLite's backup API),
-# so a backup that appears is complete. Anything but plain receipt files stops the backup.
+# The database is saved with its recent changes (SQLite's backup API), the pictures it refers to are
+# copied (once before the snapshot, so a picture deleted meanwhile is still kept, and once after, for new
+# ones), and the backup appears only when every one of them is in the copy. Anything but plain receipt
+# files stops the backup.
 exec node scripts/live/backup-tools.mjs backup

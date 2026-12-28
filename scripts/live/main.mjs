@@ -141,15 +141,17 @@ async function backup() {
   const target = path.join(backups, `ledger-${new Date().toISOString().replaceAll(':', '-')}-${process.pid}.db`);
   const Database = createRequire(path.join(checkout, 'packages/server/package.json'))('better-sqlite3');
   const db = new Database(database, { readonly: true, fileMustExist: true });
-  let receipts;
+  // Pictures once before the snapshot (one deleted meanwhile is still kept) and once after (new ones).
+  let receipts = mirrorReceipts();
   try {
     await db.backup(`${target}.partial`);
     // The snapshot only appears, and older ones are only dropped, once the pictures are safe too.
-    receipts = mirrorReceipts();
+    receipts += mirrorReceipts();
     const copied = new Database(`${target}.partial`, { readonly: true });
     try {
-      const { incomplete } = pictureShortfall(copied, path.join(dir, 'receipts'), path.join(backups, 'receipts'));
+      const { incomplete, absent } = pictureShortfall(copied, path.join(dir, 'receipts'), path.join(backups, 'receipts'));
       if (incomplete.length) fail(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
+      if (absent.length) console.log(`Note: ${absent.length} receipt picture file(s) were already missing, so they are not in this backup.`);
     } finally { copied.close(); }
     fs.renameSync(`${target}.partial`, target);
   } finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
