@@ -39,17 +39,17 @@ export function listReceiptFiles(root) {
  * `only` limits the copy to those names (a backup copies pictures a receipt refers to, never a file
  * an interrupted upload left behind); `seen` collects every name that was copied or found identical
  * to the source during this call, which is the only proof a backup accepts that a copy is whole.
- * `created` collects the paths this call added, so a caller that is then refused can take back exactly those.
+ * `created` ({ files, dirs }) collects what this call added, files and the folders it had to make, so a caller
+ * that is then refused can take back exactly those and nothing that was already there.
  */
 export function copyReceiptFiles(from, to, { only = null, seen = null, created = null } = {}) {
   // An empty file is no picture: it is never published into a copy (a later, repaired source would then differ from it).
   const files = listReceiptFiles(from).filter(relative => (!only || only.has(relative)) && fs.statSync(path.join(from, relative)).size > 0);
+  if (created && !fs.existsSync(to)) created.dirs.push(to);
   fs.mkdirSync(to, { recursive: true, mode: 0o700 });
   plain(to, true);
   let added = 0;
-  for (const relative of files) {
-    if (copyOne(path.join(from, relative), path.join(to, relative), relative, seen)) { added++; created?.push(path.join(to, relative)); }
-  }
+  for (const relative of files) if (copyOne(path.join(from, relative), path.join(to, relative), relative, seen, created)) added++;
   return added;
 }
 
@@ -66,8 +66,9 @@ export function mirrorReceiptFiles(from, to, only, seen) {
  * ordinary, non-empty file with the same bytes (it is then only noted in `seen`); anything else is refused,
  * and never replaced. The destination's folder must be an ordinary one. Returns whether a file was added.
  */
-function copyOne(source, target, relative, seen) {
+function copyOne(source, target, relative, seen, created = null) {
   const dir = path.dirname(target);
+  if (created && !fs.existsSync(dir)) created.dirs.push(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   plain(dir, true);
   if (fs.existsSync(target) || isLink(target)) {
@@ -87,6 +88,7 @@ function copyOne(source, target, relative, seen) {
     fs.rmSync(partial, { force: true });
     throw error;
   }
+  created?.files.push(target);
   seen?.add(relative);
   return true;
 }

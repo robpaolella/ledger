@@ -162,8 +162,21 @@ function claimName() {
       throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. ${RECOVERY}${RECOVERY_LAST}`);
     }
     fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
+    // The count is published whole or not at all, so a failed write leaves the previous value (never an empty file a retry would count from zero).
     const count = `${database}.restore-count`;
-    fs.writeFileSync(count, String(Number(restoreGeneration(database) || 0) + 1), { mode: 0o600 });
+    const previous = restoreGeneration(database);
+    const next = previous === '' ? 1 : Number.isInteger(Number(previous)) ? Number(previous) + 1 : Date.now();
+    const temp = `${count}.${process.pid}.partial`;
+    try {
+      fs.writeFileSync(temp, String(next), { mode: 0o600 });
+      if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'count') throw new Error('Injected failure (tests only)');
+      fs.renameSync(temp, count);
+    } catch (error) {
+      fs.rmSync(temp, { force: true });
+      // Nothing was swapped: a marker this run wrote is no unfinished restore, so only one an earlier restore left stays.
+      if (!existed) fs.rmSync(marker, { force: true });
+      throw error;
+    }
   } catch (error) { owner.close(); throw error; }
   // `keep`: leave the marker (an unfinished swap, or one an earlier restore left that this run never began to replace).
   const release = (keep) => { if (!keep) fs.rmSync(marker, { force: true }); owner.close(); };
@@ -200,11 +213,15 @@ function publish(staged) {
   return aside.map(([, to]) => to);
 }
 
-/** Remove exactly the files a refused restore installed, and the folders it made for them once empty. */
-function undoCopies(created, root, rootExisted) {
-  for (const file of created) fs.rmSync(file, { force: true });
-  for (const file of created) { try { fs.rmdirSync(path.dirname(file)); } catch { /* not empty: others live there */ } }
-  if (!rootExisted) { try { fs.rmdirSync(root); } catch { /* not empty */ } }
+/**
+ * Remove exactly the files a refused restore installed and the folders it made for them, once empty. A removal
+ * that fails does not stop the rest or hide why the restore was refused: what is left is returned for the caller to name.
+ */
+function undoCopies(created) {
+  const left = [];
+  for (const file of created.files) { try { fs.rmSync(file, { force: true }); } catch { left.push(file); } }
+  for (const dir of created.dirs.reverse()) { try { fs.rmdirSync(dir); } catch (error) { if (error.code !== 'ENOENT') left.push(dir); } }
+  return left;
 }
 
 async function restore(file) {
@@ -226,9 +243,8 @@ async function restore(file) {
   let unresolved = false;
   const staged = `${database}.${process.pid}.restoring`;
   let previous = [];
-  const created = [];
+  const created = { files: [], dirs: [] };
   const liveRoot = path.join(data, 'receipts');
-  const rootExisted = fs.existsSync(liveRoot);
   try {
     // Everything that can fail is done before the database is replaced: a staged, checked copy of the
     // backup (with any changes still in its write-ahead log), the pictures, and the current database saved.
@@ -286,7 +302,10 @@ async function restore(file) {
     held.db.close();
     // A refused or failed restore leaves the data folder as it found it: the pictures this run installed are taken back
     // (not when the swap could not be undone, which keeps everything as it is).
-    if (!published && !unresolved) undoCopies(created, liveRoot, rootExisted);
+    if (!published && !unresolved) {
+      const left = undoCopies(created);
+      if (left.length) console.error(`Note: the pictures this restore had installed could not all be removed again; these are still in the data folder: ${left.join(', ')}`);
+    }
     if (held.placeholder && !published) for (const side of ['', '-journal']) fs.rmSync(`${database}${side}`, { force: true });
     for (const to of previous) fs.rmSync(to, { force: true });
     fs.rmSync(staged, { force: true });
