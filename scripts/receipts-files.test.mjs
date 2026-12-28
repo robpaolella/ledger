@@ -1158,12 +1158,13 @@ for (const variant of ['a marker appears', 'a restore of the source began and en
   });
 }
 
-test('a settled restore source that is replaced while it is staged, its matched old log set aside, and then recovered before the last check, is refused with the destination and its pictures intact', async () => {
+test('a settled restore source replaced between its verification and its snapshot, with its matched old log set aside, and then recovered before the last check, is refused with the destination and its pictures intact', async () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
   const database = path.join(data, 'ledger.db');
   const current = liveDb(database, ['current']); current.close();
   put(path.join(data, 'receipts'), hash('a'), 'jpg', 'already here');
+  const pictureBefore = fs.readFileSync(path.join(data, 'receipts', 'aa', `${hash('a')}.jpg`));
   fs.mkdirSync(path.join(dir, 'backups'));
   const source = path.join(dir, 'backups/ledger-1.db');
   const old = liveDb(source, ['staged from this']);
@@ -1172,23 +1173,43 @@ test('a settled restore source that is replaced while it is staged, its matched 
   const replacement = scratch();
   const swapped = liveDb(path.join(replacement, 'ledger.db'), ['replacement']); swapped.close();
   const logBytes = fs.readFileSync(`${source}-wal`);
-  const result = await restorePausedBeforeSwap(dir, 'backups/ledger-1.db', () => {
-    // The restore has staged what it read; now a restore of the source runs: old pair set aside, replacement in, marker and count written.
+  const proof = scratch();
+  fs.copyFileSync(source, path.join(proof, 'pair.db')); fs.writeFileSync(path.join(proof, 'pair.db-wal'), logBytes);
+  const pair = new Database(path.join(proof, 'pair.db'));
+  assert.deepEqual(pair.prepare('SELECT v FROM t').all().map(r => r.v), ['staged from this', 'only in the old log'], 'the log holds a row the main file lacks');
+  pair.close();
+  const verified = path.join(dir, 'verified.flag'); const staged = path.join(dir, 'staged.flag');
+  const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env: { ...env, LEDGER_BACKUP_TOOLS_PAUSE_BEFORE_SNAPSHOT: verified, LEDGER_BACKUP_TOOLS_PAUSE: staged }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  child.stdin.end('y\n');
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  const waitFor = async flag => { for (let i = 0; i < 500 && !fs.existsSync(flag); i++) await new Promise(r => setTimeout(r, 20)); assert.equal(fs.existsSync(flag), true, output); };
+  try {
+    await waitFor(verified);
+    // The source was verified as settled; now a restore of the source runs: old pair set aside, replacement in, marker and count written.
     for (const side of ['', '-wal', '-shm']) if (fs.existsSync(`${source}${side}`)) fs.renameSync(`${source}${side}`, `${source}${side}.20260101-1.previous`);
     fs.copyFileSync(path.join(replacement, 'ledger.db'), source);
     fs.writeFileSync(`${source}.restore-lock`, '999999');
     fs.writeFileSync(`${source}.restore-count`, '1');
-    assert.equal(fs.readFileSync(`${source}-wal.20260101-1.previous`).equals(logBytes), true, 'the old log is kept whole beside the replacement');
+    fs.writeFileSync(`${verified}.go`, '');
+    await waitFor(staged);
+    // The restore staged the replacement, not the old database, and the old log is still kept whole beside it.
+    const copy = fs.readdirSync(data).find(n => n.endsWith('.restoring'));
+    assert.ok(copy, 'a staged copy exists at the pause');
+    assert.deepEqual(values(path.join(data, copy)), ['replacement']);
+    assert.equal(fs.readFileSync(`${source}-wal.20260101-1.previous`).equals(logBytes), true, 'the kept log is the old pair\'s, byte for byte');
     // Recovery finishes: everything it kept and the marker go before the restore's last check.
     for (const side of ['', '-wal', '-shm']) fs.rmSync(`${source}${side}.20260101-1.previous`, { force: true });
     fs.rmSync(`${source}.restore-lock`);
-  });
-  old.close();
-  assert.notEqual(result.code, 0, result.output);
-  assert.match(result.output, /ran while it was being read/);
+  } finally { fs.writeFileSync(`${verified}.go`, ''); fs.writeFileSync(`${staged}.go`, ''); }
+  assert.notEqual(await exited, 0, output);
+  assert.match(output, /ran while it was being read/);
   assert.deepEqual(values(database), ['current']);
+  assert.equal(fs.readFileSync(path.join(data, 'receipts', 'aa', `${hash('a')}.jpg`)).equals(pictureBefore), true);
   assert.deepEqual(listReceiptFiles(path.join(data, 'receipts')), [path.join('aa', `${hash('a')}.jpg`)], 'only the picture that was there before');
   assert.equal(fs.existsSync(`${database}.restore-lock`), false);
+  old.close();
 });
 
 test('a retry after a first restore that stopped before its swap does not save the empty stand-in as the current database', () => {
@@ -1422,7 +1443,7 @@ test('a count that cannot be read stops the restore before any marker is written
   assert.deepEqual(values(database), ['one']);
 });
 
-test('a temporary count file that cannot be removed neither hides the original error nor keeps the marker this run wrote', () => {
+test('a temporary count file this run did not create is left alone, the marker it wrote is removed, and the refusal names the file', () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
   const database = path.join(data, 'ledger.db');
@@ -1432,8 +1453,24 @@ test('a temporary count file that cannot be removed neither hides the original e
   // `exec` keeps the shell's process number, so the folder can take the temporary file's name before the restore starts.
   const out = spawnSync('bash', ['-c', `mkdir -p "${database}.restore-count.$$.partial/inner" && exec node scripts/live/backup-tools.mjs restore backups/older.db`], { cwd: dir, encoding: 'utf8', env });
   assert.notEqual(out.status, 0, out.stdout);
-  assert.match(out.stderr, /illegal operation on a directory/, 'the error that stopped the restore is the one reported');
-  assert.equal(fs.existsSync(`${database}.restore-lock`), false);
+  assert.match(out.stderr, /EEXIST/, 'the error that stopped the restore is the one reported');
+  assert.equal(fs.readdirSync(data).some(n => n.endsWith('.partial')), true, 'what was already at the temporary name is still there');
+  assert.equal(fs.existsSync(`${database}.restore-lock`), false, 'the marker this run wrote is gone');
+  assert.deepEqual(values(database), ['one']);
+});
+
+test('a marker this run wrote that cannot be removed again is named beside the original error', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const live = liveDb(database, ['one']); live.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); older.close();
+  const out = spawnSync('bash', ['scripts/db-restore.sh', 'backups/older.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'count-stuck' } });
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr, /Injected failure/);
+  assert.match(out.stderr, new RegExp(`could not remove ${database.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.restore-lock`));
+  assert.match(out.stderr, /Ledger will not start until that marker is removed/);
   assert.deepEqual(values(database), ['one']);
 });
 

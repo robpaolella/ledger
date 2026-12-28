@@ -166,17 +166,24 @@ function claimName() {
     const previous = restoreGeneration(database);
     const next = previous === '' ? 1 : Number.isInteger(Number(previous)) ? Number(previous) + 1 : Date.now();
     const temp = `${count}.${process.pid}.partial`;
+    // Only what this run created is taken back: an earlier restore's marker, or a file already at the temporary name, is not ours.
+    let madeMarker = false; let madeTemp = false;
     try {
-      fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
+      if (!existed) { fs.writeFileSync(marker, String(process.pid), { mode: 0o600, flag: 'wx' }); madeMarker = true; }
       // The count is published whole or not at all, so a failed write leaves the previous value (never an empty file a retry would count from zero).
-      fs.writeFileSync(temp, String(next), { mode: 0o600 });
+      fs.writeFileSync(temp, String(next), { mode: 0o600, flag: 'wx' }); madeTemp = true;
       if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'count') throw new Error('Injected failure (tests only)');
+      if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'count-stuck') { // tests only: the marker this run wrote cannot be removed again
+        fs.rmSync(marker); fs.mkdirSync(path.join(marker, 'inner'), { recursive: true });
+        throw new Error('Injected failure (tests only)');
+      }
       fs.renameSync(temp, count);
     } catch (error) {
-      // Nothing was swapped: a marker this run wrote is no unfinished restore, so only one an earlier restore left stays.
-      // Neither removal may replace the error that stopped the restore.
-      try { fs.rmSync(temp, { force: true }); } catch { /* the original error is reported */ }
-      if (!existed) try { fs.rmSync(marker, { force: true }); } catch { /* the original error is reported */ }
+      // Nothing was swapped. A cleanup that fails never hides why the restore stopped, but is named: a marker left here stops Ledger starting.
+      const left = [];
+      if (madeTemp) try { fs.rmSync(temp, { force: true }); } catch { left.push(temp); }
+      if (madeMarker) try { fs.rmSync(marker, { force: true }); } catch { left.push(marker); }
+      if (left.length) error.message += `. Cleanup could not remove ${left.join(' and ')}${left.includes(marker) ? '; Ledger will not start until that marker is removed' : ''}`;
       throw error;
     }
   } catch (error) { owner.close(); throw error; }
@@ -250,6 +257,10 @@ async function restore(file) {
   try {
     // Everything that can fail is done before the database is replaced: a staged, checked copy of the
     // backup (with any changes still in its write-ahead log), the pictures, and the current database saved.
+    if (process.env.LEDGER_BACKUP_TOOLS_PAUSE_BEFORE_SNAPSHOT) { // tests only: the source was verified and is not read yet
+      fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE_BEFORE_SNAPSHOT, 'verified');
+      while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE_BEFORE_SNAPSHOT}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
+    }
     await snapshot(source, staged);
     // Only pictures the current database owns can be set aside for it: one a committed deletion left is removed at start-up.
     if (incoming && !held.placeholder && fs.existsSync(path.join(data, 'receipts'))) {

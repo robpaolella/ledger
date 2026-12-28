@@ -35,6 +35,20 @@ export function listReceiptFiles(root) {
 }
 
 /**
+ * Make a folder and any missing parents one level at a time, recording each level only when this call's own
+ * mkdir succeeded: a level that already exists, or that someone else made meanwhile, is never recorded.
+ */
+function makeDir(dir, created) {
+  const missing = [];
+  for (let at = dir; !fs.existsSync(at) && !isLink(at); at = path.dirname(at)) missing.unshift(at);
+  for (const level of missing) {
+    try { fs.mkdirSync(level, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') continue; throw error; }
+    created?.dirs.push(level);
+  }
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+}
+
+/**
  * Copy what the destination lacks; returns how many files were added. Nothing is removed or replaced.
  * `only` limits the copy to those names (a backup copies pictures a receipt refers to, never a file
  * an interrupted upload left behind); `seen` collects every name that was copied or found identical
@@ -42,14 +56,6 @@ export function listReceiptFiles(root) {
  * `created` ({ files, dirs }) collects what this call added, files and the folders it had to make, so a caller
  * that is then refused can take back exactly those and nothing that was already there.
  */
-/** Make a folder (and any missing parents), recording the ones this call made only once the creation has succeeded. */
-function makeDir(dir, created) {
-  const missing = [];
-  for (let at = dir; !fs.existsSync(at) && !isLink(at); at = path.dirname(at)) missing.unshift(at);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  created?.dirs.push(...missing);
-}
-
 export function copyReceiptFiles(from, to, { only = null, seen = null, created = null } = {}) {
   // An empty file is no picture: it is never published into a copy (a later, repaired source would then differ from it).
   const files = listReceiptFiles(from).filter(relative => (!only || only.has(relative)) && fs.statSync(path.join(from, relative)).size > 0);
@@ -85,18 +91,16 @@ function copyOne(source, target, relative, seen, created = null) {
     if (existing.length > 0) seen?.add(relative);
     return false;
   }
+  // Read first: a source that disappeared fails here, before this call has created anything to take back.
+  const bytes = fs.readFileSync(source);
   const partial = `${target}.${process.pid}.partial`;
-  let copied = false;
+  // Exclusive creation: a refusal means the file was already there and is not ours; success makes the file ours to remove.
+  const fd = fs.openSync(partial, 'wx', 0o600);
   try {
-    fs.copyFileSync(source, partial, fs.constants.COPYFILE_EXCL);
-    copied = true;
-    fs.chmodSync(partial, 0o600);
+    try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
     fs.renameSync(partial, target);
   } catch (error) {
-    // An exclusive-creation refusal means the file was already there and is not ours to remove.
-    if (copied || error.code !== 'EEXIST') {
-      try { fs.rmSync(partial, { force: true }); } catch { error.message += `; the partial copy ${partial} could not be removed`; }
-    }
+    try { fs.rmSync(partial, { force: true }); } catch { error.message += `; the partial copy ${partial} could not be removed`; }
     throw error;
   }
   created?.files.push(target);
@@ -163,8 +167,8 @@ export function missingPictures(db, original) {
  * own names, with the same checks as any other copy; returns how many were added. A name whose original
  * is an ordinary file is left to copyReceiptFiles.
  */
-export function copySetAside(from, to, names, { seen = null } = {}) {
-  fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+export function copySetAside(from, to, names, { seen = null, created = null } = {}) {
+  makeDir(to, created);
   plain(to, true);
   let added = 0;
   for (const name of names) {
@@ -173,7 +177,7 @@ export function copySetAside(from, to, names, { seen = null } = {}) {
     if (!staged) continue;
     plain(staged, false);
     if (fs.statSync(staged).size === 0) continue; // never certified: the picture stays incomplete in the check
-    if (copyOne(staged, path.join(to, name), name, seen)) added++;
+    if (copyOne(staged, path.join(to, name), name, seen, created)) added++;
   }
   return added;
 }
