@@ -45,7 +45,12 @@ export function copyReceiptFiles(from, to) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     plain(dir, true);
     const target = path.join(to, relative);
-    if (fs.existsSync(target) || isLink(target)) { plain(target, false); continue; }
+    if (fs.existsSync(target) || isLink(target)) {
+      plain(target, false);
+      // A name is a content fingerprint, so a file of another size under it is an unfinished or damaged copy.
+      if (fs.statSync(target).size !== fs.statSync(path.join(from, relative)).size) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
+      continue;
+    }
     const partial = `${target}.${process.pid}.partial`;
     try {
       fs.copyFileSync(path.join(from, relative), partial, fs.constants.COPYFILE_EXCL);
@@ -58,6 +63,38 @@ export function copyReceiptFiles(from, to) {
     added++;
   }
   return added;
+}
+
+const EXTENSION = { jpeg: 'jpg', png: 'png', webp: 'webp', pdf: 'pdf' };
+
+/** The picture files a database refers to, as paths relative to a receipts folder. */
+export function referencedPictures(db) {
+  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'receipt_files'").get();
+  if (!exists) return [];
+  const names = [];
+  for (const { sha256, kind, has_preview } of db.prepare('SELECT sha256, kind, has_preview FROM receipt_files').all()) {
+    const folder = sha256.slice(0, 2);
+    names.push(path.join(folder, `${sha256}.${EXTENSION[kind]}`));
+    if (has_preview) names.push(path.join(folder, `${sha256}.preview.jpg`));
+  }
+  return names;
+}
+
+const ordinary = file => { try { return fs.lstatSync(file).isFile(); } catch { return false; } };
+
+/**
+ * Compare what a database refers to with a copy of the pictures. `incomplete` are files the copy
+ * lacks although the original folder has them (a copy that must not be published as complete);
+ * `absent` are files that exist in neither (receipts that already showed "Picture missing").
+ */
+export function pictureShortfall(db, original, copy) {
+  const incomplete = [];
+  const absent = [];
+  for (const name of referencedPictures(db)) {
+    if (ordinary(path.join(copy, name))) continue;
+    (original && ordinary(path.join(original, name)) ? incomplete : absent).push(name);
+  }
+  return { incomplete, absent };
 }
 
 function isLink(target) {

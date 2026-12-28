@@ -28,10 +28,10 @@ test('copies new picture files, keeps existing ones, skips writes in progress', 
   assert.equal(copyReceiptFiles(from, to), 3);
   assert.equal(fs.readFileSync(path.join(to, 'aa', `${hash('a')}.jpg`), 'utf8'), 'one');
   assert.equal(fs.readdirSync(path.join(to, 'aa')).some(n => n.endsWith('.partial')), false);
-  fs.writeFileSync(path.join(to, 'bb', `${hash('b')}.pdf`), 'kept');
+  fs.writeFileSync(path.join(to, 'bb', `${hash('b')}.pdf`), 'TWO');
   put(from, hash('c'), 'png', 'three');
   assert.equal(copyReceiptFiles(from, to), 1);
-  assert.equal(fs.readFileSync(path.join(to, 'bb', `${hash('b')}.pdf`), 'utf8'), 'kept');
+  assert.equal(fs.readFileSync(path.join(to, 'bb', `${hash('b')}.pdf`), 'utf8'), 'TWO');
 });
 
 test('refuses links, stray files and a linked destination folder', () => {
@@ -143,4 +143,81 @@ test('restore says when only the database came back', () => {
   assert.equal(dbOnly.status, 0, dbOnly.stderr + dbOnly.stdout);
   assert.match(dbOnly.stdout, /Only the database was restored/);
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
+});
+
+const withPictureRow = (db, sha, kind = 'jpeg', preview = 0) => {
+  db.exec('CREATE TABLE IF NOT EXISTS receipt_files (id INTEGER PRIMARY KEY, sha256 TEXT, kind TEXT, has_preview INTEGER)');
+  db.prepare('INSERT INTO receipt_files (sha256, kind, has_preview) VALUES (?, ?, ?)').run(sha, kind, preview);
+};
+
+test('restore reads rows that exist only in the backup\'s write-ahead log', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const live = liveDb(path.join(dir, 'crashed.db'), ['in main file']);
+  live.prepare('INSERT INTO t VALUES (?)').run('only in the log');
+  fs.copyFileSync(path.join(dir, 'crashed.db'), path.join(dir, 'backups/ledger-1.db'));
+  fs.copyFileSync(path.join(dir, 'crashed.db-wal'), path.join(dir, 'backups/ledger-1.db-wal'));
+  live.close();
+  const restored = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.equal(restored.status, 0, restored.stderr + restored.stdout);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['in main file', 'only in the log']);
+});
+
+test('a failure while putting the restored database in place brings the old one back', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  const failed = spawnSync('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'after-aside' } });
+  assert.notEqual(failed.status, 0);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['current']);
+  assert.deepEqual(fs.readdirSync(data).filter(n => n.endsWith('.previous') || n.endsWith('.restoring')), []);
+});
+
+test('restore refuses a database that another process has open', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const open = liveDb(path.join(data, 'ledger.db'), ['current']);
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  const refused = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr + refused.stdout, /in use/);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['current']);
+  open.close();
+});
+
+test('backup is not saved when a picture copy differs, and notes pictures that were already missing', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const db = liveDb(path.join(data, 'ledger.db'), ['one']);
+  withPictureRow(db, hash('a')); withPictureRow(db, hash('b'));
+  db.close();
+  put(path.join(data, 'receipts'), hash('a'), 'jpg', 'picture');
+  const first = run(dir, 'db-backup.sh');
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  assert.match(first.stdout, /1 receipt picture file\(s\) were already missing/);
+  assert.equal(fs.readdirSync(path.join(dir, 'backups')).filter(n => /^ledger-\d.*\.db$/.test(n)).length, 1);
+
+  fs.writeFileSync(path.join(dir, 'backups/receipts/aa', `${hash('a')}.jpg`), 'short');
+  const second = run(dir, 'db-backup.sh');
+  assert.notEqual(second.status, 0);
+  assert.match(second.stderr + second.stdout, /differs from the original/);
+  assert.equal(fs.readdirSync(path.join(dir, 'backups')).filter(n => /^ledger-\d.*\.db$/.test(n)).length, 1);
+});
+
+test('a picture the original folder has but the copy lacks is reported as incomplete, one that neither has as already missing', async () => {
+  const { pictureShortfall } = await import('./live/receipts.mjs');
+  const dir = scratch();
+  const original = path.join(dir, 'original'); const copy = path.join(dir, 'copy');
+  put(original, hash('a'), 'jpg', 'one'); put(original, hash('a'), 'preview.jpg', 'p'); put(copy, hash('a'), 'jpg', 'one');
+  const db = new Database(':memory:');
+  withPictureRow(db, hash('a'), 'jpeg', 1); withPictureRow(db, hash('b'), 'pdf');
+  assert.deepEqual(pictureShortfall(db, original, copy), {
+    incomplete: [path.join('aa', `${hash('a')}.preview.jpg`)],
+    absent: [path.join('bb', `${hash('b')}.pdf`)],
+  });
+  db.close();
 });

@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { lanUrls } from './network.mjs';
-import { copyReceiptFiles } from './receipts.mjs';
+import { copyReceiptFiles, pictureShortfall } from './receipts.mjs';
 
 process.umask(0o077);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -146,6 +146,11 @@ async function backup() {
     await db.backup(`${target}.partial`);
     // The snapshot only appears, and older ones are only dropped, once the pictures are safe too.
     receipts = mirrorReceipts();
+    const copied = new Database(`${target}.partial`, { readonly: true });
+    try {
+      const { incomplete } = pictureShortfall(copied, path.join(dir, 'receipts'), path.join(backups, 'receipts'));
+      if (incomplete.length) fail(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
+    } finally { copied.close(); }
     fs.renameSync(`${target}.partial`, target);
   } finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
   const files = fs.readdirSync(backups).filter(name => /^ledger-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-\d+\.db$/.test(name)).sort().reverse();

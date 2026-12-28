@@ -3,10 +3,8 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import type Database from 'better-sqlite3';
 import sharp from 'sharp';
-import { extractText } from 'unpdf';
-import { createWorker, type Worker } from 'tesseract.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
-import { openPdf } from './receiptFiles.js';
+import { Sandbox } from './receiptSandbox.js';
 import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
@@ -24,49 +22,38 @@ const require = createRequire(import.meta.url);
 const langPath = (): string =>
   path.join(path.dirname(require.resolve('@tesseract.js-data/eng/package.json')), '4.0.0_best_int');
 
-/** One OCR engine start. `dead` engines are never used again and are terminated as soon as they exist. */
-interface Engine { promise: Promise<Worker>; dead: boolean }
-let engine: Engine | null = null;
-let idleTimer: NodeJS.Timeout | null = null;
-let busy = 0;
+/** The OCR engine and PDF reader run in a child process that is killed when a page overruns; it is reused while reads keep coming. */
 const IDLE_MS = 60_000;
+let readerBox = new Sandbox(IDLE_MS);
 
-/** The work of one page: when its deadline passes, everything it owns is released without waiting on it. */
+/** Replace the child's program (tests that need a page that never finishes); undefined restores the real one. */
+export function useReaderSandboxSource(source?: string): void {
+  readerBox.kill();
+  readerBox = new Sandbox(IDLE_MS, source);
+}
+
+/** The reading process, while it runs (tests check that it is really gone after a timeout). */
+export const readerProcessId = (): number | undefined => readerBox.pid;
+
+/** Stop the OCR engine (it holds tens of MB); the next read starts it again. */
+export function stopOcrWorker(): void {
+  readerBox.kill();
+}
+
+/** The work of one page: when its deadline passes, the child process holding it is killed. */
 export interface ReadJob { expired: boolean; cleanups: (() => void)[] }
 const newJob = (): ReadJob => ({ expired: false, cleanups: [] });
 const expire = (job: ReadJob): void => {
   job.expired = true;
   for (const cleanup of job.cleanups.splice(0)) cleanup();
 };
-/** Charge a resource to the job. A job that already expired never gets one: it is released at once and the work stops. */
-function own(job: ReadJob, cleanup: () => void): void {
-  if (job.expired) { cleanup(); throw new Error('timed out'); }
-  job.cleanups.push(cleanup);
-}
 
-function dropEngine(e: Engine): void {
-  e.dead = true;
-  if (engine === e) engine = null;
-  // A start that never finishes cannot be terminated; if it ever does, it is terminated then.
-  void e.promise.then((w) => w.terminate()).catch(() => undefined);
-}
-
-function acquireEngine(): Engine {
-  if (engine) return engine;
-  // cacheMethod 'none' keeps the engine from writing or fetching language data anywhere.
-  const e: Engine = { dead: false, promise: createWorker('eng', 1, { langPath: langPath(), gzip: true, cacheMethod: 'none' }) };
-  e.promise.then((w) => { if (e.dead) void w.terminate().catch(() => undefined); }, () => { if (engine === e) engine = null; });
-  engine = e;
-  return e;
-}
-
-/** Stop the OCR engine (it holds tens of MB); the next read starts it again. */
-export async function stopOcrWorker(): Promise<void> {
-  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-  const e = engine;
-  if (!e) return;
-  dropEngine(e);
-  await Promise.race([e.promise.then(() => undefined, () => undefined), new Promise((r) => setTimeout(r, 5_000).unref())]);
+/** Run one request in the reader's child process, killing it if the job's deadline passes first. */
+async function inReader<T>(job: ReadJob, op: string, payload: unknown): Promise<T> {
+  if (job.expired) throw new Error('timed out');
+  const box = readerBox;
+  job.cleanups.push(() => box.kill());
+  return box.call<T>(op, payload);
 }
 
 export async function ocrImage(image: Buffer, job: ReadJob = newJob()): Promise<string> {
@@ -74,44 +61,12 @@ export async function ocrImage(image: Buffer, job: ReadJob = newJob()): Promise<
     .resize({ width: OCR_EDGE, height: OCR_EDGE, fit: 'inside', withoutEnlargement: true })
     // Without a stated density Tesseract guesses one from the picture and warns on low values.
     .withMetadata({ density: 300 }).png().toBuffer();
-  if (job.expired) throw new Error('timed out');
-  // The idle stop must not fire while a read is using the engine; the charge is returned on timeout too.
-  busy++;
-  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    busy--;
-    if (busy === 0 && engine) {
-      idleTimer = setTimeout(() => { void stopOcrWorker(); }, IDLE_MS);
-      idleTimer.unref();
-    }
-  };
-  try {
-    own(job, release);
-    const e = acquireEngine();
-    own(job, () => dropEngine(e));
-    const w = await e.promise;
-    if (job.expired || e.dead) throw new Error('timed out');
-    const { data } = await w.recognize(prepared);
-    return data.text;
-  } finally {
-    release();
-  }
+  return (await inReader<{ text: string }>(job, 'ocr', { image: prepared, langPath: langPath() })).text;
 }
 
-/** Read the text layer of a PDF; the job's deadline destroys the document even before it has opened. */
+/** Read the text layer of a PDF. */
 export async function pdfText(pdf: Buffer, job: ReadJob = newJob()): Promise<string> {
-  const opened = await openPdf(pdf);
-  opened.document.catch(() => undefined);
-  try {
-    own(job, () => { void opened.stop().catch(() => undefined); });
-    const { text } = await extractText(await opened.document, { mergePages: true });
-    return text;
-  } finally {
-    await opened.stop().catch(() => undefined);
-  }
+  return (await inReader<{ text: string }>(job, 'pdf', { data: pdf, text: true })).text;
 }
 
 /** One page may not hold up the queue: after this the page is skipped and what it held is released, without waiting on it. */
@@ -164,7 +119,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     const ms = deps.pageTimeoutMs ?? PAGE_TIMEOUT_MS;
 
     const texts: string[] = [];
-    const images: Buffer[] = [];
+    const scans: { image: Buffer; text: string }[] = [];
     let source: FieldSource = 'builtin';
     for (const f of files) {
       const file = openReceiptFile(f.sha256, f.kind, 'original', false);
@@ -175,8 +130,11 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
           texts.push(await withinPageTimeout((job) => pdfText(bytes, job), ms));
           source = 'pdf';
         } else {
-          images.push(bytes);
-          texts.push(await withinPageTimeout((job) => ocr(bytes, job), ms));
+          // A page that fails to read still goes to the model, which may read it.
+          const scan = { image: bytes, text: '' };
+          scans.push(scan);
+          scan.text = await withinPageTimeout((job) => ocr(bytes, job), ms);
+          texts.push(scan.text);
         }
       } catch (err) {
         console.error(`Receipt ${receiptId} page ${f.page}: reading failed:`, err instanceof Error ? err.message : err);
@@ -187,24 +145,26 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     let readBy = source === 'pdf' ? 'pdf' : 'builtin';
     const vision = await verifiedVision(sqlite);
 
-    // Whatever the built-in reader missed (no total, or no item lines): the local model reads the
-    // pictures page by page, stopping once nothing is missing, and fills only the gaps.
+    // What the built-in reader missed is read by the local model page by page: every picture that
+    // gave no item lines (all of them while the total is missing), within a bounded time. What the
+    // built-in reader or a person already filled in is never replaced.
     const aiFields: FieldValues = {};
-    let aiItems: ParsedItem[] = [];
+    const aiItems: ParsedItem[] = [];
     const typedItems = hasTypedItems(sqlite, receiptId);
-    const missing = () => (parsed.total === null && aiFields.total === undefined)
-      || (!typedItems && parsed.items.length === 0 && aiItems.length === 0);
-    if (vision && images.length && missing()) {
+    if (vision && scans.length) {
       const started = Date.now();
-      for (const image of images.slice(0, MAX_VISION_PAGES)) {
-        if (!missing() || Date.now() - started > 2 * vision.timeoutMs) break;
-        const sharper = await sharp(image).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+      for (const page of scans.slice(0, MAX_VISION_PAGES)) {
+        const needTotal = parsed.total === null && aiFields.total === undefined;
+        const needItems = !typedItems && parseReceiptText(page.text).items.length === 0;
+        if (!needTotal && !needItems) continue;
+        if (Date.now() - started > 2 * vision.timeoutMs) break;
+        const sharper = await sharp(page.image).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
         const ai = await readWithVision(vision, sharper);
         if (!ai) continue;
         for (const name of FIELD_NAMES) {
           if (parsed[name] === null && aiFields[name] === undefined && ai[name] !== undefined && ai[name] !== null) aiFields[name] = ai[name];
         }
-        if (!typedItems && parsed.items.length === 0 && aiItems.length === 0) aiItems = ai.items ?? [];
+        if (needItems) aiItems.push(...(ai.items ?? []));
       }
       if (Object.keys(aiFields).length || aiItems.length) readBy = 'ollama';
     }
@@ -221,17 +181,20 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       applyFields(sqlite, receiptId, values, source, parsed.confidence);
       applyFields(sqlite, receiptId, aiFields, 'ai', Object.fromEntries(Object.keys(aiFields).map((k) => [k, 0.6])));
       if (!hasTypedItems(sqlite, receiptId)) {
-        if (parsed.items.length) replaceItems(sqlite, receiptId, parsed.items, source);
-        else if (aiItems.length) replaceItems(sqlite, receiptId, aiItems, 'ai');
+        if (parsed.items.length || aiItems.length) {
+          replaceItems(sqlite, receiptId, [...parsed.items, ...aiItems.map((it) => ({ ...it, source: 'ai' as const }))], source);
+        }
       }
     })();
 
-    if (vision) {
+    // Checked again: the first check was before the pictures were read, which can take minutes.
+    const categorizer = vision ? await verifiedVision(sqlite) : null;
+    if (categorizer) {
       const rows = sqlite.prepare(
         "SELECT id, description, amount FROM receipt_items WHERE receipt_id = ? AND category_id IS NULL AND source != 'typed' ORDER BY position",
       ).all(receiptId) as { id: number; description: string; amount: number }[];
       const store = (sqlite.prepare('SELECT store_name FROM receipts WHERE id = ?').get(receiptId) as { store_name: string | null }).store_name;
-      const picks = await categorizeItems(sqlite, vision, store, rows.map((r) => ({ key: r.id, ...r })));
+      const picks = await categorizeItems(sqlite, categorizer, store, rows.map((r) => ({ key: r.id, ...r })));
       if (pageSet(sqlite, receiptId) !== pages) return;
       const update = sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'ai' WHERE id = ?");
       for (const [itemId, categoryId] of picks) update.run(categoryId, itemId);

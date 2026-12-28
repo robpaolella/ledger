@@ -2,47 +2,35 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { Sandbox } from '../src/services/receiptSandbox.js';
 
 // Intent (receipt-storage review): a page that never finishes must not stop later receipts, and
-// the engine or document it held must be released without waiting on it. These run the real queue
-// and reader against a controlled OCR engine and PDF library, on a scratch database.
+// the work it held must really stop, not merely be forgotten. These run the real queue, reader
+// and child process on a scratch database; only the child's program is swapped for one that hangs.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipts-recovery-'));
 process.env.DATABASE_PATH = path.join(scratch, 'test.db');
 process.env.JWT_SECRET = 'receipts-recovery-secret';
 
-interface FakeWorker { recognize: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn> }
-const h = vi.hoisted(() => ({
-  starts: 0,
-  next: (() => Promise.reject(new Error('no engine scripted'))) as () => Promise<unknown>,
-  pdf: { destroy: undefined as undefined | (() => void), openDelayMs: 0 },
-}));
-vi.mock('tesseract.js', () => ({ createWorker: vi.fn(() => { h.starts++; return h.next(); }) }));
-vi.mock('unpdf', () => ({
-  getResolvedPDFJS: async () => {
-    if (h.pdf.openDelayMs) await new Promise((r) => setTimeout(r, h.pdf.openDelayMs));
-    return { getDocument: () => ({ promise: new Promise(() => undefined), destroy: async () => { h.pdf.destroy?.(); } }) };
-  },
-  extractText: async () => ({ text: '' }),
-}));
-
 const FIX = path.join(__dirname, 'fixtures/receipts');
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+// Programs for the child that never answer: one idles forever (an engine that never finishes starting),
+// one never returns control (parsing that cannot be interrupted from inside).
+const IDLES = "process.on('message', () => { setInterval(() => undefined, 1000); });";
+const SPINS = "process.on('message', () => { for (;;) { /* never yields */ } });";
+
 let sqlite: Database.Database;
 let reader: typeof import('../src/services/receiptReader.js');
 let nextPicture = 0;
 
-const goodWorker = (): FakeWorker => ({
-  recognize: vi.fn(async () => ({ data: { text: fs.readFileSync(path.join(FIX, 'target-clean.txt'), 'utf8') } })),
-  terminate: vi.fn(async () => undefined),
-});
-const hungWorker = (): FakeWorker => ({ recognize: vi.fn(() => new Promise(() => undefined)), terminate: vi.fn(async () => undefined) });
-
 async function addReceipt(kind: 'png' | 'pdf'): Promise<number> {
-  const { prepareFile, fingerprint, writeReceiptFile } = await import('../src/services/receiptStorage.js');
-  const sharp = (await import('sharp')).default;
-  const prepared = kind === 'png'
-    ? await prepareFile(await sharp(path.join(FIX, 'target-clean.png')).extend({ top: 100 + nextPicture++, background: '#ffffff' }).png().toBuffer())
-    : (() => { const bytes = Buffer.from(`%PDF-1.4 recovery ${nextPicture++}`); return { sha256: fingerprint(bytes), kind: 'pdf' as const, stored: bytes, preview: null, width: null, height: null }; })();
+  const { prepareFile, writeReceiptFile } = await import('../src/services/receiptStorage.js');
+  const bytes = kind === 'png'
+    ? await sharp(path.join(FIX, 'target-clean.png')).extend({ top: 100 + nextPicture++, background: '#ffffff' }).png().toBuffer()
+    : Buffer.concat([fs.readFileSync(path.join(FIX, 'image-only.pdf')), Buffer.from('\n'.repeat(++nextPicture))]);
+  const prepared = await prepareFile(bytes);
   writeReceiptFile(prepared);
   const id = Number(sqlite.prepare('INSERT INTO receipts (uploaded_by) VALUES (NULL)').run().lastInsertRowid);
   sqlite.prepare('INSERT INTO receipt_files (receipt_id, page, sha256, kind, bytes, has_preview) VALUES (?, 0, ?, ?, ?, ?)')
@@ -62,66 +50,71 @@ beforeAll(async () => {
   runMigrations(sqlite);
   reader = await import('../src/services/receiptReader.js');
 });
-afterAll(async () => {
-  await reader.stopOcrWorker();
+beforeEach(() => reader.useReaderSandboxSource());
+afterAll(() => {
+  reader.stopOcrWorker();
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-describe('a page that never finishes', () => {
-  beforeEach(async () => { await reader.stopOcrWorker(); h.starts = 0; });
+describe('the reading process', () => {
+  it.each([['idles', IDLES], ['never yields', SPINS]])('is killed when it %s past its deadline, and a new one then answers', async (_name, source) => {
+    const stuck = new Sandbox(0, source);
+    const waiting = stuck.call('ocr', {}, 300);
+    await waitForPid(stuck);
+    const pid = stuck.pid!;
+    await expect(waiting).rejects.toThrow(/stopped/);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(alive(pid)).toBe(false);
 
-  it('gives up on an engine that never starts, reads the next receipt on a fresh one, and terminates the late engine unused', async () => {
-    let lateStart!: (w: FakeWorker) => void;
-    const late = goodWorker();
-    h.next = () => new Promise((resolve) => { lateStart = resolve as (w: FakeWorker) => void; });
-    const stuck = await addReceipt('png');
-    const started = Date.now();
-    await readThroughQueue(stuck, 300);
-    expect(Date.now() - started).toBeLessThan(5_000);
-    expect(state(stuck)).toMatchObject({ read_status: 'unreadable', total: null });
-
-    const fresh = goodWorker();
-    h.next = async () => fresh;
-    const next = await addReceipt('png');
-    await readThroughQueue(next, 5_000);
-    expect(state(next)).toMatchObject({ read_status: 'read', total: 25.7 });
-
-    lateStart(late); // the first start finally finishes, long after it was abandoned
-    await vi.waitFor(() => expect(late.terminate).toHaveBeenCalled());
-    expect(late.recognize).not.toHaveBeenCalled();
-    expect(h.starts).toBe(2);
-  });
-
-  it('drops an engine whose recognition hangs, repeatedly, and still reads the receipt after', async () => {
-    const hung = [hungWorker(), hungWorker()];
-    let n = 0;
-    h.next = async () => hung[n++];
-    for (const worker of hung) {
-      const id = await addReceipt('png');
-      await readThroughQueue(id, 300);
-      expect(state(id).read_status).toBe('unreadable');
-      expect(worker.terminate).toHaveBeenCalled();
-    }
-    const good = goodWorker();
-    h.next = async () => good;
-    const id = await addReceipt('png');
-    await readThroughQueue(id, 5_000);
-    expect(state(id)).toMatchObject({ read_status: 'read', total: 25.7 });
-  });
-
-  it('destroys a PDF that never opens, and one whose library was still loading when the time ran out', async () => {
-    const destroyed = vi.fn();
-    h.pdf.destroy = destroyed;
-    const stuck = await addReceipt('pdf');
-    await readThroughQueue(stuck, 200);
-    expect(state(stuck).read_status).toBe('unreadable');
-    expect(destroyed).toHaveBeenCalledTimes(1);
-
-    h.pdf.openDelayMs = 600; // the deadline passes before the document is even requested
-    const slow = await addReceipt('pdf');
-    await readThroughQueue(slow, 200);
-    expect(state(slow).read_status).toBe('unreadable');
-    await vi.waitFor(() => expect(destroyed).toHaveBeenCalledTimes(2));
-    h.pdf.openDelayMs = 0;
+    const fresh = new Sandbox();
+    const out = await fresh.call<{ pages: number }>('pdf', { data: fs.readFileSync(path.join(FIX, 'image-only.pdf')), text: false }, 20_000);
+    expect(out.pages).toBe(1);
+    fresh.kill();
   });
 });
+
+async function waitForPid(box: Sandbox): Promise<void> {
+  for (let i = 0; i < 50 && !box.pid; i++) await new Promise((r) => setTimeout(r, 10));
+}
+
+describe('a page that never finishes, through the real queue', () => {
+  it.each([['an engine that never starts', IDLES], ['work that cannot be interrupted', SPINS]])('gives up on %s, stops its process, and reads the next receipt', async (_name, source) => {
+    reader.useReaderSandboxSource(source);
+    const stuck = await addReceipt('png');
+    const started = Date.now();
+    const reading = readThroughQueue(stuck, 400);
+    await waitForReaderPid();
+    const pid = reader.readerProcessId()!;
+    await reading;
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(state(stuck).read_status).toBe('unreadable');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(alive(pid)).toBe(false);
+
+    reader.useReaderSandboxSource(); // the real engine
+    const next = await addReceipt('png');
+    await readThroughQueue(next, 60_000);
+    expect(state(next)).toMatchObject({ read_status: 'read', total: 25.7 });
+  }, 90_000);
+
+  it('gives up on a PDF whose parsing never returns, and still reads a text-less scan afterwards', async () => {
+    reader.useReaderSandboxSource(SPINS);
+    const stuck = await addReceipt('pdf');
+    const reading = readThroughQueue(stuck, 400);
+    await waitForReaderPid();
+    const pid = reader.readerProcessId()!;
+    await reading;
+    expect(state(stuck).read_status).toBe('unreadable');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(alive(pid)).toBe(false);
+
+    reader.useReaderSandboxSource();
+    const scan = await addReceipt('pdf');
+    await readThroughQueue(scan, 30_000);
+    expect(state(scan)).toMatchObject({ read_status: 'unreadable', total: null }); // opened and read: it just has no text
+  }, 60_000);
+});
+
+async function waitForReaderPid(): Promise<void> {
+  for (let i = 0; i < 100 && !reader.readerProcessId(); i++) await new Promise((r) => setTimeout(r, 10));
+}

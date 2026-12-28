@@ -102,13 +102,18 @@ export function visionConfig(sqlite: Database.Database): VisionSettings | null {
 }
 
 /**
- * Settings that are safe to use right now: the address spelling is local, and the service itself
- * lists the model as one it runs (a hosted model is listed with a remote host). Anything that
+ * Settings that are safe to use right now: the address spelling is local, the service reports its
+ * cloud use disabled, and it lists the model as one it runs (a hosted model is listed with a remote host). Anything that
  * cannot be confirmed counts as off, and the built-in reading stands.
  */
 export async function verifiedVision(sqlite: Database.Database): Promise<VisionSettings | null> {
   const cfg = visionConfig(sqlite);
   if (!cfg) return null;
+  // Ollama can forward a request to its hosted service when cloud use is on; only a server that
+  // reports cloud use disabled is known to keep receipt pictures and purchases on this network.
+  const status = await localRequest(cfg.baseUrl, '/api/status', 'GET', undefined, 10_000);
+  if (!status || status.status !== 200) return null;
+  try { if ((JSON.parse(status.text) as { cloud?: { disabled?: unknown } }).cloud?.disabled !== true) return null; } catch { return null; }
   const reply = await localRequest(cfg.baseUrl, '/api/tags', 'GET', undefined, 10_000);
   if (!reply || reply.status !== 200) return null;
   try {

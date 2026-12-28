@@ -5,7 +5,7 @@ import { sqlite } from '../db/index.js';
 import { requirePermission, requireRole, userHasPermission, denyPermission } from '../middleware/permissions.js';
 import { getConfig, setConfig } from '../services/appConfig.js';
 import {
-  CONTENT_TYPE, ReceiptFileError, prepareFile, writeReceiptFile, removeReceiptFile,
+  CONTENT_TYPE, ReceiptFileError, prepareFile, writeReceiptFile, removeReceiptFile, stageRemoval,
   openReceiptFile, type PreparedFile, type ReceiptKind,
 } from '../services/receiptStorage.js';
 import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
@@ -29,7 +29,8 @@ const MAX_PAGES_PER_RECEIPT = 10;
 const upload = multer({
   storage: multer.memoryStorage(),
   // The per-file limit is applied by prepareFile, so one oversized file is refused alone; the whole request is bounded by uploadGate.
-  limits: { files: MAX_FILES_PER_REQUEST },
+  // The only text field is `combine`; anything else a client adds is refused rather than buffered.
+  limits: { files: MAX_FILES_PER_REQUEST, fields: 1, fieldSize: 16, parts: MAX_FILES_PER_REQUEST + 1, headerPairs: 20 },
 });
 
 interface ReceiptRow {
@@ -302,16 +303,25 @@ router.delete('/:id/files/:fileId', (req: Request, res: Response) => {
   if (!mayDelete(req, owner)) return denyPermission(res, 'transactions.delete');
   const count = (sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_files WHERE receipt_id = ?').get(id) as { n: number }).n;
   if (count <= 1) return res.status(409).json({ error: 'A receipt needs at least one picture; delete the receipt instead' });
-  // The file goes first: if it cannot be removed the picture stays on the receipt and the person is told.
-  try { removeReceiptFile(f.sha256, f.kind); } catch (err) {
+  // The files are set aside first and removed for good only once the database change has been
+  // committed; if either step fails the picture and its metadata are put back as they were.
+  let removal;
+  try { removal = stageRemoval([f]); } catch (err) {
     console.error('DELETE /receipts/:id/files error:', err);
     return res.status(500).json({ error: 'The picture could not be removed; try again' });
   }
-  sqlite.transaction(() => {
-    sqlite.prepare('DELETE FROM receipt_files WHERE id = ?').run(fileId);
-    // What was read from the removed page must not stay on the receipt.
-    resetReading(sqlite, id!);
-  })();
+  try {
+    sqlite.transaction(() => {
+      sqlite.prepare('DELETE FROM receipt_files WHERE id = ?').run(fileId);
+      // What was read from the removed page must not stay on the receipt.
+      resetReading(sqlite, id!);
+    })();
+  } catch (err) {
+    removal.rollback();
+    console.error('DELETE /receipts/:id/files error:', err);
+    return res.status(500).json({ error: 'The picture could not be removed; try again' });
+  }
+  removal.commit();
   enqueueReceiptRead(sqlite, id!);
   res.json({ data: detail(id!) });
 });
@@ -416,12 +426,16 @@ router.delete('/:id', (req: Request, res: Response) => {
     return res.status(409).json({ error: 'Unmatch this receipt before deleting it' });
   }
   const files = sqlite.prepare('SELECT sha256, kind FROM receipt_files WHERE receipt_id = ?').all(r.id) as { sha256: string; kind: ReceiptKind }[];
-  // Files first, so a file that cannot be removed leaves the receipt in place to try again, never half-deleted and reported done.
-  try { for (const f of files) removeReceiptFile(f.sha256, f.kind); } catch (err) {
+  // Files are set aside first and removed for good after the database change commits; on any failure they come back.
+  let removal;
+  try {
+    removal = stageRemoval(files);
+    try { sqlite.prepare('DELETE FROM receipts WHERE id = ?').run(r.id); } catch (err) { removal.rollback(); throw err; }
+  } catch (err) {
     console.error('DELETE /receipts/:id error:', err);
     return res.status(500).json({ error: 'The receipt could not be fully removed; try again' });
   }
-  sqlite.prepare('DELETE FROM receipts WHERE id = ?').run(r.id);
+  removal.commit();
   res.json({ data: { id: r.id } });
 });
 

@@ -2,9 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import sharp from 'sharp';
-import heicConvert from 'heic-convert';
-import { getResolvedPDFJS } from 'unpdf';
-import decodeHeic from 'heic-decode';
+import { Sandbox } from './receiptSandbox.js';
 
 /**
  * Receipt pictures live in `<data folder>/receipts`, beside the database and never under
@@ -25,6 +23,9 @@ const MAX_PIXELS = 100_000_000;
 /** A receipt PDF is a few pages; more than this is not a receipt. */
 const MAX_PDF_PAGES = 30;
 const PDF_CHECK_MS = 10_000;
+/** A HEIC unpacks to a bitmap of about four bytes a pixel plus the decoder's working copies; 48 MP is the largest phone mode. */
+const MAX_HEIC_PIXELS = 48_000_000;
+const HEIC_CONVERT_MS = 30_000;
 
 export type ReceiptKind = 'jpeg' | 'png' | 'webp' | 'pdf';
 export type SniffedKind = ReceiptKind | 'heic';
@@ -67,43 +68,19 @@ export interface PreparedFile {
   height: number | null;
 }
 
-/** The picture size a HEIC declares, read by the decoder's parser without unpacking any pixels. */
-async function heicPixels(buf: Buffer): Promise<number> {
-  const images = await decodeHeic.all({ buffer: buf });
-  try { return images[0] ? images[0].width * images[0].height : 0; } finally { images.dispose(); }
+/** Parsing and decoding untrusted files happens in a child process that is killed when it overruns. */
+async function inSandbox<T>(op: string, payload: unknown, ms: number): Promise<T> {
+  const box = new Sandbox();
+  try { return await box.call<T>(op, payload, ms); } finally { box.kill(); }
 }
-
-/**
- * Open a PDF so that giving up is possible at any moment: the loading task exists before the
- * document does, and destroying it stops the work either way.
- */
-export async function openPdf(bytes: Buffer): Promise<{ stop: () => Promise<void>; document: Promise<PDFDocumentProxy> }> {
-  const { getDocument } = await getResolvedPDFJS();
-  const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true, useWasm: false });
-  let stopped: Promise<void> | undefined;
-  return { stop: () => (stopped ??= task.destroy()), document: task.promise };
-}
-type PDFDocumentProxy = Awaited<ReturnType<Awaited<ReturnType<typeof getResolvedPDFJS>>['getDocument']>['promise']>;
 
 /** A PDF must open as a document with a sensible page count, within bounded time, before it is kept. */
 async function checkPdf(pdf: Buffer): Promise<void> {
-  const refuse = () => new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable PDF.');
-  let timer: NodeJS.Timeout | undefined;
-  let stop: (() => Promise<void>) | undefined;
-  try {
-    const opened = await openPdf(pdf);
-    stop = opened.stop;
-    opened.document.catch(() => undefined); // a rejection after we gave up is expected
-    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), PDF_CHECK_MS); });
-    const doc = await Promise.race([opened.document, timeout]);
-    const pages = doc.numPages;
-    if (!(pages >= 1 && pages <= MAX_PDF_PAGES)) throw refuse();
-  } catch (err) {
-    throw err instanceof ReceiptFileError ? err : refuse();
-  } finally {
-    clearTimeout(timer);
-    await stop?.().catch(() => undefined);
+  let pages: number;
+  try { ({ pages } = await inSandbox<{ pages: number }>('pdf', { data: pdf, text: false }, PDF_CHECK_MS)); } catch {
+    throw new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable PDF.');
   }
+  if (!(pages >= 1 && pages <= MAX_PDF_PAGES)) throw new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable PDF.');
 }
 
 export const fingerprint = (buf: Buffer): string => crypto.createHash('sha256').update(buf).digest('hex');
@@ -146,12 +123,14 @@ export async function prepareFile(upload: Buffer): Promise<PreparedFile> {
   if (sniffed === 'heic') {
     // Browsers cannot show HEIC and stripping its location data in place is not possible,
     // so it is kept as a JPEG.
+    let converted: { tooLarge?: boolean; jpeg?: Uint8Array };
     try {
-      if (await heicPixels(upload) > MAX_PIXELS) throw new ReceiptFileError('unreadable', 'That picture is too large to read.');
-      photo = Buffer.from(await heicConvert({ buffer: upload, format: 'JPEG', quality: 0.92 }));
-    } catch (err) {
-      throw err instanceof ReceiptFileError ? err : new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable picture.');
+      converted = await inSandbox('heic', { data: upload, maxPixels: MAX_HEIC_PIXELS, quality: 0.92 }, HEIC_CONVERT_MS);
+    } catch {
+      throw new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable picture.');
     }
+    if (converted.tooLarge || !converted.jpeg) throw new ReceiptFileError('unreadable', 'That picture is too large to read.');
+    photo = Buffer.from(converted.jpeg);
     kind = 'jpeg';
   } else {
     kind = sniffed;
@@ -166,6 +145,13 @@ export function receiptFilePath(root: string, sha256: string, kind: ReceiptKind,
   return path.join(root, sha256.slice(0, 2), name);
 }
 
+/** The one policy for runtime files: the receipts folder and the shard folder are real folders, not links. */
+function assertOrdinaryDirs(root: string, file: string): void {
+  for (const dir of [root, path.dirname(file)]) {
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error(`Receipt folder is not an ordinary folder: ${dir}`);
+  }
+}
+
 /**
  * Write a prepared file. Already-present bytes are left alone: the name is the content. Each
  * file lands whole or not at all, and a failure removes the temporary file this call made.
@@ -173,6 +159,7 @@ export function receiptFilePath(root: string, sha256: string, kind: ReceiptKind,
 export function writeReceiptFile(root: string, p: PreparedFile): void {
   const target = receiptFilePath(root, p.sha256, p.kind, 'original');
   fs.mkdirSync(path.dirname(target), { recursive: true });
+  assertOrdinaryDirs(root, target);
   const put = (file: string, data: Buffer) => {
     const partial = `${file}.${process.pid}.partial`;
     try {
@@ -187,13 +174,48 @@ export function writeReceiptFile(root: string, p: PreparedFile): void {
   if (p.preview) put(receiptFilePath(root, p.sha256, p.kind, 'preview'), p.preview);
 }
 
-/** Remove a file and its reduced copy. One that is already gone is fine; any other failure is thrown. */
+/** Undo a write: remove the ordinary files this operation made. Anything else at those names is not ours and is left alone. */
 export function removeReceiptFile(root: string, sha256: string, kind: ReceiptKind): void {
   for (const variant of ['original', 'preview'] as const) {
-    try { fs.unlinkSync(receiptFilePath(root, sha256, kind, variant)); } catch (err) {
+    const file = receiptFilePath(root, sha256, kind, variant);
+    try { if (fs.lstatSync(file).isFile()) fs.unlinkSync(file); } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
   }
+}
+
+/**
+ * Take files out of place without destroying them yet, so a deletion can still be undone if
+ * something later in it fails: `rollback` puts every one back, `commit` removes them for good.
+ * A failure while staging puts back what was already moved and throws.
+ */
+export function stageRemoval(root: string, files: { sha256: string; kind: ReceiptKind }[]): { commit: () => void; rollback: () => void } {
+  const moved: { from: string; to: string }[] = [];
+  const rollback = () => { for (const m of moved.splice(0).reverse()) fs.renameSync(m.to, m.from); };
+  try {
+    for (const f of files) {
+      for (const variant of ['original', 'preview'] as const) {
+        const from = receiptFilePath(root, f.sha256, f.kind, variant);
+        const to = `${from}.${process.pid}.removing.partial`;
+        try {
+          assertOrdinaryDirs(root, from);
+          if (!fs.lstatSync(from).isFile()) throw new Error(`Receipt file is not an ordinary file: ${from}`);
+          fs.renameSync(from, to);
+          moved.push({ from, to });
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+      }
+    }
+  } catch (err) {
+    rollback();
+    throw err;
+  }
+  return {
+    rollback,
+    // The files are already out of reach; one that cannot be unlinked now is only an unused temporary name.
+    commit: () => { for (const m of moved.splice(0)) fs.rmSync(m.to, { force: true }); },
+  };
 }
 
 /**
@@ -204,7 +226,8 @@ export function openReceiptFile(root: string, sha256: string, kind: ReceiptKind,
   const use = variant === 'preview' && hasPreview ? 'preview' : 'original';
   const p = receiptFilePath(root, sha256, kind, use);
   try {
-    if (!fs.lstatSync(path.dirname(p)).isDirectory() || !fs.lstatSync(p).isFile()) return null;
+    assertOrdinaryDirs(root, p);
+    if (!fs.lstatSync(p).isFile()) return null;
   } catch { return null; }
   return p;
 }

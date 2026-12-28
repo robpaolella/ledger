@@ -160,8 +160,9 @@ Live data and database | Stores the household's real financial history, which mu
 ## Watch out for
 - `data/` holds Robert's live financial data (`ledger.db` plus `ledger.db-wal`, which holds the
   most recent changes). Never write to, reset, migrate or delete it, and never point the dev
-  server, Docker, tests or scripts at it; use test data or a copy. `npm run db:backup` copies
-  only `ledger.db` and misses recent data, so ask Robert before any backup or restore.
+  server, Docker, tests or scripts at it; use test data or a copy. `npm run db:backup` and
+  `db:restore` now include the recent changes in the WAL and check what they write, but still
+  ask Robert before running either against `data/`.
 - Amount sign convention is not intuitive: positive = money out, negative = money in, for
   every category type. Never infer income/expense from the amount sign — check
   `categories.type` instead. Display every amount with `formatMoney()`

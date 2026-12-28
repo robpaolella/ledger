@@ -54,6 +54,8 @@ export interface ItemInput {
   taxed?: boolean | null;
   categoryId?: number | null;
   categorySource?: 'remembered' | 'ai' | 'typed' | null;
+  /** Who read this line, when it differs from the list's source (a model-read line beside built-in ones). */
+  source?: FieldSource;
 }
 
 /**
@@ -70,7 +72,7 @@ export function replaceItems(sqlite: Database.Database, receiptId: number, items
     items.forEach((it, i) => insert.run(
       receiptId, i, it.description, it.quantity ?? null, it.amount,
       it.taxed === undefined || it.taxed === null ? null : it.taxed ? 1 : 0,
-      it.categoryId ?? null, it.categoryId ? (it.categorySource ?? null) : null, source,
+      it.categoryId ?? null, it.categoryId ? (it.categorySource ?? null) : null, it.source ?? source,
     ));
     if (source === 'typed') {
       sqlite.prepare(`
