@@ -141,12 +141,16 @@ async function backup() {
   const target = path.join(backups, `ledger-${new Date().toISOString().replaceAll(':', '-')}-${process.pid}.db`);
   const Database = createRequire(path.join(checkout, 'packages/server/package.json'))('better-sqlite3');
   const db = new Database(database, { readonly: true, fileMustExist: true });
-  try { await db.backup(`${target}.partial`); fs.renameSync(`${target}.partial`, target); }
-  finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
+  let receipts;
+  try {
+    await db.backup(`${target}.partial`);
+    // The snapshot only appears, and older ones are only dropped, once the pictures are safe too.
+    receipts = mirrorReceipts();
+    fs.renameSync(`${target}.partial`, target);
+  } finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
   const files = fs.readdirSync(backups).filter(name => /^ledger-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-\d+\.db$/.test(name)).sort().reverse();
   for (const name of files.slice(30)) fs.unlinkSync(path.join(backups, name));
   console.log('Pre-start backup saved (newest 30 retained).');
-  const receipts = mirrorReceipts();
   if (receipts) console.log(`Receipt files backed up (${receipts} new).`);
   return target;
 }

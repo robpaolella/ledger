@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import sharp from 'sharp';
 import heicConvert from 'heic-convert';
-import { getDocumentProxy } from 'unpdf';
+import { getResolvedPDFJS } from 'unpdf';
+import decodeHeic from 'heic-decode';
 
 /**
  * Receipt pictures live in `<data folder>/receipts`, beside the database and never under
@@ -66,37 +67,42 @@ export interface PreparedFile {
   height: number | null;
 }
 
-/**
- * The largest picture size a HEIC file declares (its `ispe` boxes), read before the decoder
- * expands it to pixels; Sharp's own pixel limit only applies after that conversion.
- */
-function heicPixels(buf: Buffer): number {
-  let max = 0;
-  for (let at = buf.indexOf('ispe'); at !== -1 && at + 16 <= buf.length; at = buf.indexOf('ispe', at + 4)) {
-    max = Math.max(max, buf.readUInt32BE(at + 8) * buf.readUInt32BE(at + 12));
-  }
-  return max;
+/** The picture size a HEIC declares, read by the decoder's parser without unpacking any pixels. */
+async function heicPixels(buf: Buffer): Promise<number> {
+  const images = await decodeHeic.all({ buffer: buf });
+  try { return images[0] ? images[0].width * images[0].height : 0; } finally { images.dispose(); }
 }
+
+/**
+ * Open a PDF so that giving up is possible at any moment: the loading task exists before the
+ * document does, and destroying it stops the work either way.
+ */
+export async function openPdf(bytes: Buffer): Promise<{ stop: () => Promise<void>; document: Promise<PDFDocumentProxy> }> {
+  const { getDocument } = await getResolvedPDFJS();
+  const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true, useWasm: false });
+  let stopped: Promise<void> | undefined;
+  return { stop: () => (stopped ??= task.destroy()), document: task.promise };
+}
+type PDFDocumentProxy = Awaited<ReturnType<Awaited<ReturnType<typeof getResolvedPDFJS>>['getDocument']>['promise']>;
 
 /** A PDF must open as a document with a sensible page count, within bounded time, before it is kept. */
 async function checkPdf(pdf: Buffer): Promise<void> {
   const refuse = () => new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable PDF.');
   let timer: NodeJS.Timeout | undefined;
-  const opened = getDocumentProxy(new Uint8Array(pdf));
+  let stop: (() => Promise<void>) | undefined;
   try {
-    const doc = await Promise.race([
-      opened,
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), PDF_CHECK_MS); }),
-    ]);
+    const opened = await openPdf(pdf);
+    stop = opened.stop;
+    opened.document.catch(() => undefined); // a rejection after we gave up is expected
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), PDF_CHECK_MS); });
+    const doc = await Promise.race([opened.document, timeout]);
     const pages = doc.numPages;
-    await doc.loadingTask.destroy();
     if (!(pages >= 1 && pages <= MAX_PDF_PAGES)) throw refuse();
   } catch (err) {
-    // A document that opens after the deadline is destroyed so it does not linger.
-    void opened.then((doc) => doc.loadingTask.destroy()).catch(() => undefined);
     throw err instanceof ReceiptFileError ? err : refuse();
   } finally {
     clearTimeout(timer);
+    await stop?.().catch(() => undefined);
   }
 }
 
@@ -140,11 +146,11 @@ export async function prepareFile(upload: Buffer): Promise<PreparedFile> {
   if (sniffed === 'heic') {
     // Browsers cannot show HEIC and stripping its location data in place is not possible,
     // so it is kept as a JPEG.
-    if (heicPixels(upload) > MAX_PIXELS) throw new ReceiptFileError('unreadable', 'That picture is too large to read.');
     try {
+      if (await heicPixels(upload) > MAX_PIXELS) throw new ReceiptFileError('unreadable', 'That picture is too large to read.');
       photo = Buffer.from(await heicConvert({ buffer: upload, format: 'JPEG', quality: 0.92 }));
-    } catch {
-      throw new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable picture.');
+    } catch (err) {
+      throw err instanceof ReceiptFileError ? err : new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable picture.');
     }
     kind = 'jpeg';
   } else {
@@ -160,29 +166,45 @@ export function receiptFilePath(root: string, sha256: string, kind: ReceiptKind,
   return path.join(root, sha256.slice(0, 2), name);
 }
 
-/** Write a prepared file. Already-present bytes are left alone: the name is the content. */
+/**
+ * Write a prepared file. Already-present bytes are left alone: the name is the content. Each
+ * file lands whole or not at all, and a failure removes the temporary file this call made.
+ */
 export function writeReceiptFile(root: string, p: PreparedFile): void {
   const target = receiptFilePath(root, p.sha256, p.kind, 'original');
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const put = (file: string, data: Buffer) => {
     const partial = `${file}.${process.pid}.partial`;
-    fs.writeFileSync(partial, data, { mode: 0o600 });
-    fs.renameSync(partial, file);
+    try {
+      fs.writeFileSync(partial, data, { mode: 0o600 });
+      fs.renameSync(partial, file);
+    } catch (err) {
+      fs.rmSync(partial, { force: true });
+      throw err;
+    }
   };
   put(target, p.stored);
   if (p.preview) put(receiptFilePath(root, p.sha256, p.kind, 'preview'), p.preview);
 }
 
-/** Remove a file and its reduced copy; a file already gone is fine. */
+/** Remove a file and its reduced copy. One that is already gone is fine; any other failure is thrown. */
 export function removeReceiptFile(root: string, sha256: string, kind: ReceiptKind): void {
   for (const variant of ['original', 'preview'] as const) {
-    try { fs.unlinkSync(receiptFilePath(root, sha256, kind, variant)); } catch { /* already missing */ }
+    try { fs.unlinkSync(receiptFilePath(root, sha256, kind, variant)); } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
   }
 }
 
-/** The file to serve, or null when it is not on disk (for example after a restore without pictures). */
+/**
+ * The file to serve or read, or null when it is not there as an ordinary file (for example after
+ * a restore without pictures). A link or special file is treated as missing, as backups refuse it.
+ */
 export function openReceiptFile(root: string, sha256: string, kind: ReceiptKind, variant: 'original' | 'preview', hasPreview: boolean): string | null {
   const use = variant === 'preview' && hasPreview ? 'preview' : 'original';
   const p = receiptFilePath(root, sha256, kind, use);
-  return fs.existsSync(p) ? p : null;
+  try {
+    if (!fs.lstatSync(path.dirname(p)).isDirectory() || !fs.lstatSync(p).isFile()) return null;
+  } catch { return null; }
+  return p;
 }

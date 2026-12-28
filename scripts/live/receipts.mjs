@@ -47,9 +47,14 @@ export function copyReceiptFiles(from, to) {
     const target = path.join(to, relative);
     if (fs.existsSync(target) || isLink(target)) { plain(target, false); continue; }
     const partial = `${target}.${process.pid}.partial`;
-    fs.copyFileSync(path.join(from, relative), partial, fs.constants.COPYFILE_EXCL);
-    fs.chmodSync(partial, 0o600);
-    fs.renameSync(partial, target);
+    try {
+      fs.copyFileSync(path.join(from, relative), partial, fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(partial, 0o600);
+      fs.renameSync(partial, target);
+    } catch (error) {
+      fs.rmSync(partial, { force: true });
+      throw error;
+    }
     added++;
   }
   return added;

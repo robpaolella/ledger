@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import type Database from 'better-sqlite3';
 import sharp from 'sharp';
-import { extractText, getDocumentProxy } from 'unpdf';
+import { extractText } from 'unpdf';
 import { createWorker, type Worker } from 'tesseract.js';
-import { receiptFilePath, type ReceiptKind } from './receiptStorage.js';
+import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
+import { openPdf } from './receiptFiles.js';
 import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
-import { categorizeItems, readWithVision, visionConfig } from './receiptAi.js';
+import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
 
 /**
  * Background reading of receipts, one at a time. The built-in reader is Tesseract with the
@@ -23,73 +24,111 @@ const require = createRequire(import.meta.url);
 const langPath = (): string =>
   path.join(path.dirname(require.resolve('@tesseract.js-data/eng/package.json')), '4.0.0_best_int');
 
-let worker: Promise<Worker> | null = null;
+/** One OCR engine start. `dead` engines are never used again and are terminated as soon as they exist. */
+interface Engine { promise: Promise<Worker>; dead: boolean }
+let engine: Engine | null = null;
 let idleTimer: NodeJS.Timeout | null = null;
 let busy = 0;
 const IDLE_MS = 60_000;
 
-function ocrWorker(): Promise<Worker> {
+/** The work of one page: when its deadline passes, everything it owns is released without waiting on it. */
+export interface ReadJob { expired: boolean; cleanups: (() => void)[] }
+const newJob = (): ReadJob => ({ expired: false, cleanups: [] });
+const expire = (job: ReadJob): void => {
+  job.expired = true;
+  for (const cleanup of job.cleanups.splice(0)) cleanup();
+};
+/** Charge a resource to the job. A job that already expired never gets one: it is released at once and the work stops. */
+function own(job: ReadJob, cleanup: () => void): void {
+  if (job.expired) { cleanup(); throw new Error('timed out'); }
+  job.cleanups.push(cleanup);
+}
+
+function dropEngine(e: Engine): void {
+  e.dead = true;
+  if (engine === e) engine = null;
+  // A start that never finishes cannot be terminated; if it ever does, it is terminated then.
+  void e.promise.then((w) => w.terminate()).catch(() => undefined);
+}
+
+function acquireEngine(): Engine {
+  if (engine) return engine;
   // cacheMethod 'none' keeps the engine from writing or fetching language data anywhere.
-  worker ??= createWorker('eng', 1, { langPath: langPath(), gzip: true, cacheMethod: 'none' });
-  return worker;
+  const e: Engine = { dead: false, promise: createWorker('eng', 1, { langPath: langPath(), gzip: true, cacheMethod: 'none' }) };
+  e.promise.then((w) => { if (e.dead) void w.terminate().catch(() => undefined); }, () => { if (engine === e) engine = null; });
+  engine = e;
+  return e;
 }
 
 /** Stop the OCR engine (it holds tens of MB); the next read starts it again. */
 export async function stopOcrWorker(): Promise<void> {
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-  const w = worker; worker = null;
-  if (w) await w.then((x) => x.terminate()).catch(() => undefined);
+  const e = engine;
+  if (!e) return;
+  dropEngine(e);
+  await Promise.race([e.promise.then(() => undefined, () => undefined), new Promise((r) => setTimeout(r, 5_000).unref())]);
 }
 
-/** Drop a worker that may be hung without waiting for it; the next read starts a fresh one. */
-function abandonOcrWorker(): void {
-  void stopOcrWorker();
-}
-
-export async function ocrImage(image: Buffer): Promise<string> {
+export async function ocrImage(image: Buffer, job: ReadJob = newJob()): Promise<string> {
   const prepared = await sharp(image, { failOn: 'none' }).rotate().grayscale().normalize()
     .resize({ width: OCR_EDGE, height: OCR_EDGE, fit: 'inside', withoutEnlargement: true })
     // Without a stated density Tesseract guesses one from the picture and warns on low values.
     .withMetadata({ density: 300 }).png().toBuffer();
-  // The idle stop must not fire while a read is using the engine.
+  if (job.expired) throw new Error('timed out');
+  // The idle stop must not fire while a read is using the engine; the charge is returned on timeout too.
   busy++;
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-  try {
-    const { data } = await (await ocrWorker()).recognize(prepared);
-    return data.text;
-  } finally {
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
     busy--;
-    if (busy === 0 && worker) {
+    if (busy === 0 && engine) {
       idleTimer = setTimeout(() => { void stopOcrWorker(); }, IDLE_MS);
       idleTimer.unref();
     }
+  };
+  try {
+    own(job, release);
+    const e = acquireEngine();
+    own(job, () => dropEngine(e));
+    const w = await e.promise;
+    if (job.expired || e.dead) throw new Error('timed out');
+    const { data } = await w.recognize(prepared);
+    return data.text;
+  } finally {
+    release();
   }
 }
 
-/** Read the text layer of a PDF. `track` receives the open document so a caller that gives up can destroy it. */
-export async function pdfText(pdf: Buffer, track?: (destroy: () => Promise<void>) => void): Promise<string> {
-  const doc = await getDocumentProxy(new Uint8Array(pdf));
-  track?.(() => doc.loadingTask.destroy());
+/** Read the text layer of a PDF; the job's deadline destroys the document even before it has opened. */
+export async function pdfText(pdf: Buffer, job: ReadJob = newJob()): Promise<string> {
+  const opened = await openPdf(pdf);
+  opened.document.catch(() => undefined);
   try {
-    const { text } = await extractText(doc, { mergePages: true });
+    own(job, () => { void opened.stop().catch(() => undefined); });
+    const { text } = await extractText(await opened.document, { mergePages: true });
     return text;
   } finally {
-    await doc.loadingTask.destroy().catch(() => undefined);
+    await opened.stop().catch(() => undefined);
   }
 }
 
-/** One page may not hold up the queue: after this the page is skipped and its engine let go, without waiting on it. */
+/** One page may not hold up the queue: after this the page is skipped and what it held is released, without waiting on it. */
 const PAGE_TIMEOUT_MS = 120_000;
-const MAX_VISION_PAGES = 3;
+/** Pages sent to the model while looking for what the built-in reader missed; a receipt holds at most this many pages. */
+const MAX_VISION_PAGES = 10;
 
-async function withinPageTimeout<T>(work: Promise<T>, onTimeout: () => void, ms = PAGE_TIMEOUT_MS): Promise<T> {
+async function withinPageTimeout<T>(work: (job: ReadJob) => Promise<T>, ms = PAGE_TIMEOUT_MS): Promise<T> {
+  const job = newJob();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { onTimeout(); reject(new Error('timed out')); }, ms);
+    timer = setTimeout(() => { expire(job); reject(new Error('timed out')); }, ms);
   });
+  const running = work(job);
   // The abandoned work may still settle later; its outcome is no longer wanted.
-  work.catch(() => undefined);
-  try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
+  running.catch(() => undefined);
+  try { return await Promise.race([running, timeout]); } finally { clearTimeout(timer); }
 }
 
 interface FileRow { id: number; sha256: string; kind: ReceiptKind; page: number }
@@ -102,9 +141,8 @@ const pageSet = (sqlite: Database.Database, receiptId: number): string | null =>
 };
 
 export interface ReaderDeps {
-  fetchImpl?: typeof fetch;
   /** Replaces the OCR engine (tests of a stuck page). */
-  ocr?: (image: Buffer) => Promise<string>;
+  ocr?: (image: Buffer, job: ReadJob) => Promise<string>;
   pageTimeoutMs?: number;
 }
 
@@ -129,17 +167,16 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     const images: Buffer[] = [];
     let source: FieldSource = 'builtin';
     for (const f of files) {
-      const file = receiptFilePath(f.sha256, f.kind, 'original');
-      if (!fs.existsSync(file)) continue;
+      const file = openReceiptFile(f.sha256, f.kind, 'original', false);
+      if (!file) continue;
       const bytes = fs.readFileSync(file);
       try {
         if (f.kind === 'pdf') {
-          let destroyOpen: (() => Promise<void>) | undefined;
-          texts.push(await withinPageTimeout(pdfText(bytes, (destroy) => { destroyOpen = destroy; }), () => { void destroyOpen?.().catch(() => undefined); }, ms));
+          texts.push(await withinPageTimeout((job) => pdfText(bytes, job), ms));
           source = 'pdf';
         } else {
           images.push(bytes);
-          texts.push(await withinPageTimeout(ocr(bytes), abandonOcrWorker, ms));
+          texts.push(await withinPageTimeout((job) => ocr(bytes, job), ms));
         }
       } catch (err) {
         console.error(`Receipt ${receiptId} page ${f.page}: reading failed:`, err instanceof Error ? err.message : err);
@@ -148,20 +185,26 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // Parsed in memory only: the raw text of a receipt is not kept.
     const parsed: ParsedReceipt = parseReceiptText(texts.join('\n'));
     let readBy = source === 'pdf' ? 'pdf' : 'builtin';
-    const vision = visionConfig(sqlite);
+    const vision = await verifiedVision(sqlite);
 
-    // No total from the built-in reader: the local model reads the pictures and fills only what is missing.
+    // Whatever the built-in reader missed (no total, or no item lines): the local model reads the
+    // pictures page by page, stopping once nothing is missing, and fills only the gaps.
     const aiFields: FieldValues = {};
     let aiItems: ParsedItem[] = [];
-    if (parsed.total === null && vision && images.length) {
+    const typedItems = hasTypedItems(sqlite, receiptId);
+    const missing = () => (parsed.total === null && aiFields.total === undefined)
+      || (!typedItems && parsed.items.length === 0 && aiItems.length === 0);
+    if (vision && images.length && missing()) {
+      const started = Date.now();
       for (const image of images.slice(0, MAX_VISION_PAGES)) {
+        if (!missing() || Date.now() - started > 2 * vision.timeoutMs) break;
         const sharper = await sharp(image).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
-        const ai = await readWithVision(vision, sharper, deps.fetchImpl);
+        const ai = await readWithVision(vision, sharper);
         if (!ai) continue;
         for (const name of FIELD_NAMES) {
           if (parsed[name] === null && aiFields[name] === undefined && ai[name] !== undefined && ai[name] !== null) aiFields[name] = ai[name];
         }
-        aiItems = aiItems.concat(ai.items ?? []);
+        if (!typedItems && parsed.items.length === 0 && aiItems.length === 0) aiItems = ai.items ?? [];
       }
       if (Object.keys(aiFields).length || aiItems.length) readBy = 'ollama';
     }
@@ -188,7 +231,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         "SELECT id, description, amount FROM receipt_items WHERE receipt_id = ? AND category_id IS NULL AND source != 'typed' ORDER BY position",
       ).all(receiptId) as { id: number; description: string; amount: number }[];
       const store = (sqlite.prepare('SELECT store_name FROM receipts WHERE id = ?').get(receiptId) as { store_name: string | null }).store_name;
-      const picks = await categorizeItems(sqlite, vision, store, rows.map((r) => ({ key: r.id, ...r })), deps.fetchImpl);
+      const picks = await categorizeItems(sqlite, vision, store, rows.map((r) => ({ key: r.id, ...r })));
       if (pageSet(sqlite, receiptId) !== pages) return;
       const update = sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'ai' WHERE id = ?");
       for (const [itemId, categoryId] of picks) update.run(categoryId, itemId);

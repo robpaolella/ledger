@@ -1,3 +1,7 @@
+import dns from 'node:dns';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import type Database from 'better-sqlite3';
 import { getConfig } from './appConfig.js';
 import { stripThink } from './llmCategorize.js';
@@ -19,67 +23,114 @@ export interface VisionSettings {
 /**
  * Receipt pictures and item lists may only go to an Ollama service on this machine or this
  * household's own network. The address is shared with the transaction categorizer, which may
- * point anywhere, so it is checked again here.
+ * point anywhere, so it is checked again here: by its spelling first, then, at the moment of
+ * connecting, by the addresses it actually resolves to (see `localRequest`).
  */
+export function isPrivateAddress(ip: string): boolean {
+  const mapped = ip.toLowerCase().match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  const address = mapped ? mapped[1] : ip.toLowerCase();
+  if (net.isIPv4(address)) {
+    const [a, b] = address.split('.').map(Number);
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  return net.isIPv6(address) && (address === '::1' || /^(fe[89ab]|f[cd])/.test(address));
+}
+
 export function isLocalEndpoint(baseUrl: string): boolean {
   let url: URL;
   try { url = new URL(baseUrl); } catch { return false; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   if (url.username || url.password) return false;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host === '::1' || host === 'host.docker.internal' || host.endsWith('.local') || host.endsWith('.internal')) return true;
-  const v4 = host.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
-  }
-  if (/^(fe80|fc|fd)/.test(host) && host.includes(':')) return true;
-  // A single-word name such as "ollama" is a container or LAN machine, never a public site.
-  return /^[a-z0-9-]+$/.test(host) && !host.includes('.') && !/^\d+$/.test(host);
+  if (net.isIP(host)) return isPrivateAddress(host);
+  if (host === 'localhost' || host === 'host.docker.internal' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  // A single-word name such as "ollama" is a container or LAN machine; whether it really is one is checked on connect.
+  return /^[a-z0-9-]+$/.test(host) && !/^\d+$/.test(host);
+}
+
+/** Resolves a name for a connection, and refuses it unless every address is on the household's own network. */
+function guardedLookup(hostname: string, options: dns.LookupOptions, callback: (err: Error | null, address?: string | dns.LookupAddress[], family?: number) => void): void {
+  dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
+    const list = (addresses ?? []) as dns.LookupAddress[];
+    if (err || !list.length) return callback(err ?? new Error('No address'));
+    if (!list.every((a) => isPrivateAddress(a.address))) return callback(new Error('Not a local address'));
+    if (options.all) return callback(null, list);
+    callback(null, list[0].address, list[0].family);
+  });
+}
+
+const MAX_REPLY_BYTES = 4 * 1024 * 1024;
+
+/** One request to the model service: no redirects followed, the destination checked as it connects, the reply size capped. */
+function localRequest(baseUrl: string, path: string, method: 'GET' | 'POST', body: string | undefined, timeoutMs: number): Promise<{ status: number; text: string } | null> {
+  return new Promise((resolve) => {
+    let url: URL;
+    try { url = new URL(`${baseUrl}${path}`); } catch { return resolve(null); }
+    const send = url.protocol === 'https:' ? https.request : http.request;
+    const req = send(url, {
+      method, lookup: guardedLookup as net.LookupFunction, timeout: timeoutMs,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      res.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > MAX_REPLY_BYTES) { req.destroy(); resolve(null); } else chunks.push(c);
+      });
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', () => resolve(null));
+    });
+    const deadline = setTimeout(() => { req.destroy(); resolve(null); }, timeoutMs);
+    req.on('close', () => clearTimeout(deadline));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+    req.end(body);
+  });
 }
 
 /** Ollama's hosted models run in the cloud even when asked through the local service. */
-const isCloudModel = (model: string): boolean => /(?:^|[:\-_/])cloud$/i.test(model);
+const isCloudName = (model: string): boolean => /(?:^|[:\-_/])cloud$/i.test(model);
 
 /** The AI categorizer's Ollama address plus a vision-capable model chosen for receipts; null = off (or not local). */
 export function visionConfig(sqlite: Database.Database): VisionSettings | null {
   const baseUrl = (getConfig(sqlite, 'llm.base_url') ?? '').trim().replace(/\/+$/, '');
   const model = (getConfig(sqlite, 'receipts.vision_model') ?? '').trim();
-  if (!baseUrl || !model || !isLocalEndpoint(baseUrl) || isCloudModel(model)) return null;
+  if (!baseUrl || !model || !isLocalEndpoint(baseUrl) || isCloudName(model)) return null;
   // A vision model takes tens of seconds per receipt on a CPU-only host.
   const timeoutMs = Math.max(10_000, Number(getConfig(sqlite, 'receipts.vision_timeout_ms') ?? 180_000) || 180_000);
   return { baseUrl, model, timeoutMs };
 }
 
-async function chat(
-  cfg: VisionSettings, system: string, user: string, schema: object, images: string[] | undefined, fetchImpl: typeof fetch,
-): Promise<string | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), cfg.timeoutMs);
+/**
+ * Settings that are safe to use right now: the address spelling is local, and the service itself
+ * lists the model as one it runs (a hosted model is listed with a remote host). Anything that
+ * cannot be confirmed counts as off, and the built-in reading stands.
+ */
+export async function verifiedVision(sqlite: Database.Database): Promise<VisionSettings | null> {
+  const cfg = visionConfig(sqlite);
+  if (!cfg) return null;
+  const reply = await localRequest(cfg.baseUrl, '/api/tags', 'GET', undefined, 10_000);
+  if (!reply || reply.status !== 200) return null;
   try {
-    const res = await fetchImpl(`${cfg.baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      // An answer that points elsewhere would send the picture off the household network.
-      redirect: 'error',
-      body: JSON.stringify({
-        model: cfg.model, stream: false, think: false, format: schema, keep_alive: '30m',
-        options: { temperature: 0, num_ctx: 8192 },
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user, ...(images ? { images } : {}) },
-        ],
-      }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json() as { message?: { content?: string } };
-    return data.message?.content ?? null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+    const models = (JSON.parse(reply.text) as { models?: { name?: string; model?: string; remote_host?: unknown; remote_model?: unknown }[] }).models;
+    const entry = models?.find((m) => m.name === cfg.model || m.model === cfg.model);
+    return entry && !entry.remote_host && !entry.remote_model ? cfg : null;
+  } catch { return null; }
+}
+
+async function chat(
+  cfg: VisionSettings, system: string, user: string, schema: object, images: string[] | undefined,
+): Promise<string | null> {
+  const reply = await localRequest(cfg.baseUrl, '/api/chat', 'POST', JSON.stringify({
+    model: cfg.model, stream: false, think: false, format: schema, keep_alive: '30m',
+    options: { temperature: 0, num_ctx: 8192 },
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user, ...(images ? { images } : {}) },
+    ],
+  }), cfg.timeoutMs);
+  if (!reply || reply.status < 200 || reply.status > 299) return null;
+  try { return (JSON.parse(reply.text) as { message?: { content?: string } }).message?.content ?? null; } catch { return null; }
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 100) / 100 : null);
@@ -141,13 +192,13 @@ export function parseVisionReceipt(content: string): Partial<ParsedReceipt> | nu
 
 /** Read a receipt photo with the vision model. */
 export async function readWithVision(
-  cfg: VisionSettings, image: Buffer, fetchImpl: typeof fetch = fetch,
+  cfg: VisionSettings, image: Buffer,
 ): Promise<Partial<ParsedReceipt> | null> {
   const content = await chat(
     cfg,
     'You read store receipts. Answer only with JSON. Use null for anything you cannot read; never guess digits.',
     'Read this receipt: store name, purchase date (yyyy-mm-dd), total, subtotal, tax, tip, the last four digits of the card used, and each item line with its price and whether it is marked taxed.',
-    READ_SCHEMA, [image.toString('base64')], fetchImpl,
+    READ_SCHEMA, [image.toString('base64')],
   );
   return content ? parseVisionReceipt(content) : null;
 }
@@ -170,7 +221,7 @@ const CATEGORY_SCHEMA = {
 /** Suggest a category per item; the map holds only items given a category the household actually has. */
 export async function categorizeItems(
   sqlite: Database.Database, cfg: VisionSettings, storeName: string | null,
-  items: { key: number; description: string; amount: number }[], fetchImpl: typeof fetch = fetch,
+  items: { key: number; description: string; amount: number }[],
 ): Promise<Map<number, number>> {
   const out = new Map<number, number>();
   if (!items.length) return out;
@@ -181,7 +232,7 @@ export async function categorizeItems(
     cfg,
     'You categorize items bought at a store. Choose one category id per item from the list, or null when unsure. Answer only with JSON.',
     `Store: ${storeName ?? 'unknown'}\nCategories:\n${cats.map((c) => `${c.id}: ${c.group_name} > ${c.sub_name}`).join('\n')}\n\nItems:\n${items.map((i) => `${i.key}: ${i.description} (${i.amount.toFixed(2)})`).join('\n')}`,
-    CATEGORY_SCHEMA, undefined, fetchImpl,
+    CATEGORY_SCHEMA, undefined,
   );
   if (!content) return out;
   try {

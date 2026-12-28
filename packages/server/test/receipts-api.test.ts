@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import dns from 'node:dns';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +9,7 @@ import type Database from 'better-sqlite3';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import sharp from 'sharp';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Intent (LEDG-41, receipt-storage): receipts are stored privately beside the database, served only
 // to signed-in people, accepted by contents, stored once per fingerprint, read in the background by
@@ -103,7 +104,7 @@ beforeAll(async () => {
   const grant = sqlite.prepare('INSERT INTO user_permissions (user_id, permission, granted) VALUES (?, ?, 1)');
   const roles: [string, string, string[]][] = [
     ['owner', 'owner', []], ['editor', 'member', ['transactions.edit']], ['editor2', 'member', ['transactions.edit']],
-    ['viewer', 'member', []], ['deleter', 'member', ['transactions.edit', 'transactions.delete']], ['admin', 'admin', []],
+    ['viewer', 'member', []], ['delOnly', 'member', ['transactions.delete']], ['deleter', 'member', ['transactions.edit', 'transactions.delete']], ['admin', 'admin', []],
   ];
   for (const [name, role, perms] of roles) {
     users[name] = Number(addUser.run(name, name, role).lastInsertRowid);
@@ -213,7 +214,22 @@ describe('what is accepted', () => {
   it('refuses a file over the size limit', async () => {
     const huge = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(16 * 1024 * 1024)]);
     const res = await post('editor', [{ name: 'huge.jpg', data: huge }]);
-    expect(res.status).toBe(413);
+    expect(res.status).toBe(422);
+    expect(res.body.refused[0]).toMatchObject({ name: 'huge.jpg', code: 'too_large' });
+  });
+
+  it('refuses only the oversized file and keeps the valid ones around it, on both upload routes', async () => {
+    const huge = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(16 * 1024 * 1024)]);
+    const res = await post('editor', [{ name: 'a.jpg', data: await photoWithGps(331) }, { name: 'big.jpg', data: huge }, { name: 'c.jpg', data: await photoWithGps(332) }]);
+    expect(res.status).toBe(201);
+    expect(res.body.data.receipts).toHaveLength(2);
+    expect(res.body.data.refused.map((r) => [r.name, r.code])).toEqual([['big.jpg', 'too_large']]);
+    const id = res.body.data.receipts[0].id;
+    const more = await post('editor', [{ name: 'd.jpg', data: await photoWithGps(333) }, { name: 'big2.jpg', data: huge }, { name: 'e.jpg', data: await photoWithGps(334) }], `/api/receipts/${id}/files`);
+    expect(more.status).toBe(201);
+    expect(more.body.data.receipts[0].files).toHaveLength(3);
+    expect(more.body.data.refused.map((r) => r.code)).toEqual(['too_large']);
+    await waitForReads();
   });
 
   it('refuses the same file twice and says which receipt has it, while taking the new files in the same request', async () => {
@@ -414,8 +430,16 @@ describe('optional local vision model', () => {
   type Reply = { status: number; content?: string };
   let replies: ((body: { messages: { content: string; images?: string[] }[] }) => Reply)[] = [];
   const asked: unknown[] = [];
+  let tagRequests = 0;
+  // What the stand-in service says it runs; a hosted model is listed with a remote host.
+  let installed: Record<string, unknown>[] = [{ name: 'qwen2.5vl:7b', model: 'qwen2.5vl:7b' }];
   beforeAll(async () => {
     ollama = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/api/tags') {
+        tagRequests++;
+        res.end(JSON.stringify({ models: installed }));
+        return;
+      }
       let raw = '';
       req.on('data', (c) => { raw += c; });
       req.on('end', () => {
@@ -430,6 +454,7 @@ describe('optional local vision model', () => {
     setConfig(sqlite, 'llm.base_url', `http://127.0.0.1:${(ollama.address() as AddressInfo).port}`);
   });
   afterAll(() => { ollama.close(); });
+  afterEach(() => { installed = [{ name: 'qwen2.5vl:7b', model: 'qwen2.5vl:7b' }]; });
 
   it('only the owner or an admin chooses the model', async () => {
     expect((await call('editor', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' })).status).toBe(403);
@@ -487,6 +512,70 @@ describe('optional local vision model', () => {
     expect((await call('viewer', 'GET', '/api/receipts/reader')).body.data.visionModel).toBeNull();
     await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' });
     expect(asked.length).toBe(before);
+  });
+
+  it('leaves the model off unless the service itself lists it as one it runs, and never when it lists it as hosted', async () => {
+    const blank = await sharp({ create: { width: 640, height: 900, channels: 3, background: '#f4f4f4' } }).png().toBuffer();
+    const before = asked.length;
+    for (const listing of [[], [{ name: 'qwen2.5vl:7b', model: 'qwen2.5vl:7b', remote_host: 'https://ollama.com:443' }]]) {
+      installed = listing;
+      replies = [() => ({ status: 200, content: JSON.stringify({ total: 5 }) })];
+      const copy = await sharp(blank).extend({ bottom: 30 + listing.length, background: '#f4f4f4' }).png().toBuffer();
+      const up = await post('editor', [{ name: 'off.png', data: copy }]);
+      await waitForReads();
+      expect((await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data).toMatchObject({ readStatus: 'unreadable', total: null });
+    }
+    expect(asked.length).toBe(before);
+    installed = [{ name: 'qwen2.5vl:7b', model: 'qwen2.5vl:7b' }];
+    replies = [];
+  });
+
+  it('refuses a service whose name resolves to an address outside the household network', async () => {
+    const { verifiedVision } = await import('../src/services/receiptAi.js');
+    const original = sqlite.prepare("SELECT value FROM app_config WHERE key = 'llm.base_url'").get() as { value: string };
+    const port = (ollama.address() as AddressInfo).port;
+    setConfig(sqlite, 'llm.base_url', `http://ollama:${port}`);
+    const resolveTo = (address: string) => vi.spyOn(dns, 'lookup').mockImplementation(((_h: string, opts: { all?: boolean }, cb: (...a: unknown[]) => void) => {
+      if (opts.all) cb(null, [{ address, family: 4 }]); else cb(null, address, 4);
+    }) as unknown as typeof dns.lookup);
+    const before = tagRequests;
+    resolveTo('8.8.8.8');
+    expect(await verifiedVision(sqlite)).toBeNull();
+    expect(tagRequests).toBe(before); // nothing was sent to the public address
+    vi.restoreAllMocks();
+    resolveTo('127.0.0.1');
+    expect(await verifiedVision(sqlite)).toMatchObject({ model: 'qwen2.5vl:7b' });
+    vi.restoreAllMocks();
+    setConfig(sqlite, 'llm.base_url', original.value);
+  });
+
+  it('asks the model for the item lines when the built-in reader found a total but no items, and keeps the total', async () => {
+    const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TOTAL 9.00']);
+    replies = [
+      () => ({ status: 200, content: JSON.stringify({ total: 1, items: [{ description: 'Model soap', amount: 9 }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'noitems.png', data: picture }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ total: 9, purchaseDate: '2026-12-21' });
+    expect(r.fields.total.source).toBe('builtin');
+    expect(r.items.map((i: Detail['items'][number]) => [i.description, i.amount])).toEqual([['Model soap', 9]]);
+  });
+
+  it('looks through later pages for what is missing, stopping once nothing is', async () => {
+    const pages = await Promise.all([40, 41, 42, 43, 44].map((n) => sharp({ create: { width: 600, height: 800, channels: 3, background: { r: 240, g: 240, b: n } } }).png().toBuffer()));
+    const before = asked.length;
+    replies = [
+      ...[0, 1, 2, 3].map(() => () => ({ status: 200, content: '{}' })),
+      () => ({ status: 200, content: JSON.stringify({ total: 12.5, items: [{ description: 'Last page item', amount: 12.5 }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', pages.map((data, i) => ({ name: `long${i}.png`, data })), '/api/receipts', { combine: 'true' });
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', total: 12.5 });
+    expect(asked.length - before).toBe(6); // five pages read, then the categories
   });
 
   it('does not follow a redirect to another address', async () => {
@@ -623,8 +712,17 @@ describe('pages and what was read from them', () => {
     expect(other.status).toBe(403);
     expect(other.body.requiredPermission).toBe('transactions.delete');
     expect((await detailOf(id)).files).toHaveLength(2);
-    expect((await call('deleter', 'DELETE', `/api/receipts/${id}/files/${a.id}`)).status).toBe(200);
+    // Delete transactions alone is enough: no Edit permission is asked for on this route.
+    expect((await call('delOnly', 'DELETE', `/api/receipts/${id}/files/${a.id}`)).status).toBe(200);
     expect((await call('editor', 'DELETE', `/api/receipts/${id}/files/${b.id}`)).status).toBe(409); // the last picture stays
+
+    // An uploader whose Edit permission was taken away can still remove their own picture.
+    const own = await post('editor', [{ name: 'o1.jpg', data: await photoWithGps(323) }, { name: 'o2.jpg', data: await photoWithGps(324) }], '/api/receipts', { combine: 'true' });
+    const ownId = own.body.data.receipts[0].id;
+    sqlite.prepare('UPDATE receipts SET uploaded_by = ? WHERE id = ?').run(users.viewer, ownId);
+    const [first] = (await detailOf(ownId)).files;
+    expect((await call('viewer', 'DELETE', `/api/receipts/${ownId}/files/${first.id}`)).status).toBe(200);
+    await waitForReads();
   });
 
   it('does not keep the raw text it read', async () => {
@@ -677,21 +775,83 @@ describe('upload limits and file checks', () => {
     expect(status).toBe(413);
   });
 
-  it('refuses a HEIC that declares a picture too large to unpack, without unpacking it', async () => {
-    const box = Buffer.alloc(40);
-    box.writeUInt32BE(40, 0); box.write('ftypheic', 4, 'ascii');
-    box.write('ispe', 16, 'ascii'); box.writeUInt32BE(20_000, 24); box.writeUInt32BE(20_000, 28);
-    const res = await post('editor', [{ name: 'huge.heic', data: box }]);
+  it('refuses a HEIC whose decoder-reported size is over the limit, before unpacking its pixels', async () => {
+    // A real 10001 x 10001 HEIC (one pixel row over 100 million pixels in all), a few KB because it is blank.
+    const res = await post('editor', [{ name: 'huge.heic', data: fixture('huge-dimensions.heic') }]);
     expect(res.status).toBe(422);
     expect(res.body.error).toMatch(/too large/);
   });
 
-  it('refuses bytes that only start like a PDF, and still takes a real text PDF and a scanned one', async () => {
+  it('refuses bytes that only start like a PDF, and still takes a real text PDF and one with no text layer', async () => {
     const fake = await post('editor', [{ name: 'fake.pdf', data: Buffer.from('%PDF-1.4\nthis is not a document at all') }]);
     expect(fake.status).toBe(422);
     expect(fake.body.refused[0]).toMatchObject({ code: 'unreadable' });
     const real = await post('editor', [{ name: 'real.pdf', data: textPdf(['SHOP', 'TOTAL 3.21']) }]);
     expect(real.status).toBe(201);
+    // A scan has pages but no text: it is kept, and the built-in reader says it found nothing.
+    const scanned = await post('editor', [{ name: 'scan.pdf', data: textPdf([]) }]);
+    expect(scanned.status).toBe(201);
     await waitForReads();
+    expect((await call('viewer', 'GET', `/api/receipts/${scanned.body.data.receipts[0].id}`)).body.data).toMatchObject({ readStatus: 'unreadable', total: null });
+  });
+});
+
+describe('stored files that are not ordinary files, and removals that fail', () => {
+  const stored = (sha: string, ext: string) => path.join(receiptsRoot(), sha.slice(0, 2), `${sha}.${ext}`);
+
+  it('treats a link where a picture should be as a missing picture, for serving and for reading', async () => {
+    const up = await post('editor', [{ name: 'link.jpg', data: await photoWithGps(341) }]);
+    await waitForReads();
+    const r = up.body.data.receipts[0];
+    const sha = (sqlite.prepare('SELECT sha256 FROM receipt_files WHERE id = ?').get(r.files[0].id) as { sha256: string }).sha256;
+    const original = stored(sha, 'jpg');
+    const outside = path.join(scratch, 'outside.jpg');
+    fs.copyFileSync(original, outside);
+    fs.rmSync(original);
+    fs.symlinkSync(outside, original);
+    const pic = await call('viewer', 'GET', `/api/receipts/${r.id}/files/${r.files[0].id}`);
+    expect(pic.status).toBe(404);
+    expect(pic.body.error).toBe('Picture missing');
+    expect((await call('viewer', 'GET', `/api/receipts/${r.id}`)).body.data.files[0].missing).toBe(true);
+  });
+
+  it('keeps the receipt, and says so, when its picture file cannot be removed', async () => {
+    const up = await post('editor', [{ name: 'stuck.jpg', data: await photoWithGps(342) }]);
+    await waitForReads();
+    const r = up.body.data.receipts[0];
+    const sha = (sqlite.prepare('SELECT sha256 FROM receipt_files WHERE id = ?').get(r.files[0].id) as { sha256: string }).sha256;
+    const original = stored(sha, 'jpg');
+    fs.rmSync(original);
+    fs.mkdirSync(original); // unlink fails on a folder, with an error other than "already gone"
+    const res = await call('editor', 'DELETE', `/api/receipts/${r.id}`);
+    expect(res.status).toBe(500);
+    expect((await call('viewer', 'GET', `/api/receipts/${r.id}`)).status).toBe(200);
+    fs.rmSync(original, { recursive: true });
+    expect((await call('editor', 'DELETE', `/api/receipts/${r.id}`)).status).toBe(200); // and a retry then succeeds
+  });
+});
+
+describe('upload slots', () => {
+  it('turns away a fourth upload while three are in progress, and frees a slot when one is dropped', async () => {
+    const open = (): Promise<http.ClientRequest> => new Promise((resolve) => {
+      const req = http.request(base + '/api/receipts', {
+        method: 'POST', agent: false, headers: { Authorization: `Bearer ${tokens.editor}`, 'Content-Type': 'multipart/form-data; boundary=x', 'Content-Length': '100000' },
+      });
+      req.on('error', () => undefined);
+      req.write('--x\r\n'); // the body never completes
+      setTimeout(() => resolve(req), 50);
+    });
+    const held = [await open(), await open(), await open()];
+    const status = (): Promise<number> => new Promise((resolve) => {
+      const req = http.request(base + '/api/receipts', {
+        method: 'POST', agent: false, headers: { Authorization: `Bearer ${tokens.editor}`, 'Content-Type': 'multipart/form-data; boundary=x', 'Content-Length': '10' },
+      }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+      req.on('error', () => resolve(0));
+      req.end('0123456789');
+    });
+    await vi.waitFor(async () => expect(await status()).toBe(429)); // once all three have arrived
+    held[0].destroy();
+    await vi.waitFor(async () => expect(await status()).not.toBe(429));
+    for (const req of held) req.destroy();
   });
 });

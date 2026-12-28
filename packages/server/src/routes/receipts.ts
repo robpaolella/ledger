@@ -5,8 +5,8 @@ import { sqlite } from '../db/index.js';
 import { requirePermission, requireRole, userHasPermission, denyPermission } from '../middleware/permissions.js';
 import { getConfig, setConfig } from '../services/appConfig.js';
 import {
-  MAX_RECEIPT_FILE_BYTES, CONTENT_TYPE, ReceiptFileError, prepareFile, writeReceiptFile, removeReceiptFile,
-  openReceiptFile, receiptFilePath, type PreparedFile, type ReceiptKind,
+  CONTENT_TYPE, ReceiptFileError, prepareFile, writeReceiptFile, removeReceiptFile,
+  openReceiptFile, type PreparedFile, type ReceiptKind,
 } from '../services/receiptStorage.js';
 import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
 import { applyFields, replaceItems, resetReading, type FieldValues, type ItemInput } from '../services/receipts.js';
@@ -28,7 +28,8 @@ const MAX_ACTIVE_UPLOADS = 3;
 const MAX_PAGES_PER_RECEIPT = 10;
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_RECEIPT_FILE_BYTES, files: MAX_FILES_PER_REQUEST },
+  // The per-file limit is applied by prepareFile, so one oversized file is refused alone; the whole request is bounded by uploadGate.
+  limits: { files: MAX_FILES_PER_REQUEST },
 });
 
 interface ReceiptRow {
@@ -66,7 +67,7 @@ function detail(id: number) {
   const files = (sqlite.prepare('SELECT * FROM receipt_files WHERE receipt_id = ? ORDER BY page, id').all(id) as FileRow[]).map((f) => ({
     id: f.id, page: f.page, kind: f.kind, bytes: f.bytes, width: f.width, height: f.height, hasPreview: f.has_preview === 1,
     // A restore can bring the database back without its pictures; the screens show "Picture missing".
-    missing: !fs.existsSync(receiptFilePath(f.sha256, f.kind, 'original')),
+    missing: !openReceiptFile(f.sha256, f.kind, 'original', false),
   }));
   const items = (sqlite.prepare('SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(id) as {
     id: number; position: number; description: string; quantity: number | null; amount: number; taxed: number | null;
@@ -142,7 +143,9 @@ async function ingest(req: Request, files: Express.Multer.File[], opts: { into?:
       } catch (err) {
         console.error('Saving a receipt file failed:', err);
         // A concurrent upload of the same bytes owns the files if its row exists.
-        if (!sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ?').get(prepared.sha256)) removeReceiptFile(prepared.sha256, prepared.kind);
+        if (!sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ?').get(prepared.sha256)) {
+          try { removeReceiptFile(prepared.sha256, prepared.kind); } catch (cleanup) { console.error('Cleaning up a receipt file failed:', cleanup); }
+        }
         refused.push({ name, code: 'failed', reason: 'This file could not be saved.' });
         continue;
       }
@@ -168,7 +171,11 @@ function respondIngest(res: Response, result: Awaited<ReturnType<typeof ingest>>
 const uploadFiles = (req: Request, res: Response, next: (err?: unknown) => void) => upload.array('files', MAX_FILES_PER_REQUEST)(req, res, next);
 
 let activeUploads = 0;
-/** Refuses a request that could not fit in memory before any of it is read; uploads are held in memory while they are checked. */
+/**
+ * Refuses a request that could not fit in memory before any of it is read; uploads are held in
+ * memory while they are checked. A slot is held until the work on the files has stopped, not just
+ * until the phone disconnects, so a stream of dropped uploads cannot pile up decoding work.
+ */
 function uploadGate(req: Request, res: Response, next: () => void) {
   const length = Number(req.headers['content-length']);
   if (!Number.isFinite(length)) return void res.status(411).json({ error: 'The upload must state its size' });
@@ -177,8 +184,16 @@ function uploadGate(req: Request, res: Response, next: () => void) {
   activeUploads++;
   let released = false;
   const release = () => { if (!released) { released = true; activeUploads--; } };
-  res.once('close', release);
+  res.locals.releaseUpload = release;
+  // Before the handler has the files there is nothing to wait for; after, the handler releases.
+  res.once('close', () => { if (!res.locals.uploadWorking) release(); });
   next();
+}
+
+/** Run the file handling of an upload and keep its slot until it settles, whether or not the person is still connected. */
+async function withUploadSlot(res: Response, work: () => Promise<void>): Promise<void> {
+  res.locals.uploadWorking = true;
+  try { await work(); } finally { (res.locals.releaseUpload as (() => void) | undefined)?.(); }
 }
 
 // POST /api/receipts — multipart `files` (one or several); combine=true makes one multi-photo receipt
@@ -187,7 +202,7 @@ router.post('/', requirePermission('transactions.edit'), uploadGate, uploadFiles
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     if (!files.length) return res.status(400).json({ error: 'Choose at least one file' });
     const combine = ['1', 'true'].includes(String(req.body?.combine));
-    respondIngest(res, await ingest(req, files, { combine }));
+    await withUploadSlot(res, async () => respondIngest(res, await ingest(req, files, { combine })));
   } catch (err) {
     console.error('POST /receipts error:', err);
     res.status(500).json({ error: 'Failed to add receipt' });
@@ -226,6 +241,10 @@ router.put('/reader', requireRole('admin'), (req: Request, res: Response) => {
   res.json({ data: { builtIn: true, visionModel: getConfig(sqlite, 'receipts.vision_model') || null, pending: pendingReads() } });
 });
 
+/** Deleting a receipt, or one of its pictures: the uploader, or anyone who can delete transactions. No Edit permission is needed. */
+const mayDelete = (req: Request, uploadedBy: number | null): boolean =>
+  uploadedBy === req.user!.userId || userHasPermission(req.user!, 'transactions.delete');
+
 const parseId = (req: Request): number | null => toId(req.params.id);
 
 router.get('/:id', (req: Request, res: Response) => {
@@ -263,7 +282,7 @@ router.post('/:id/files', requirePermission('transactions.edit'), uploadGate, up
     if (!id || !sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(id)) return res.status(404).json({ error: 'Receipt not found' });
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     if (!files.length) return res.status(400).json({ error: 'Choose at least one file' });
-    respondIngest(res, await ingest(req, files, { into: id }));
+    await withUploadSlot(res, async () => respondIngest(res, await ingest(req, files, { into: id })));
   } catch (err) {
     console.error('POST /receipts/:id/files error:', err);
     res.status(500).json({ error: 'Failed to add picture' });
@@ -271,7 +290,7 @@ router.post('/:id/files', requirePermission('transactions.edit'), uploadGate, up
 });
 
 // DELETE /api/receipts/:id/files/:fileId — remove one picture: the uploader, or anyone who can delete transactions (the last picture stays; delete the receipt instead)
-router.delete('/:id/files/:fileId', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+router.delete('/:id/files/:fileId', (req: Request, res: Response) => {
   const id = parseId(req);
   const fileId = toId(req.params.fileId);
   const f = id && fileId
@@ -280,15 +299,19 @@ router.delete('/:id/files/:fileId', requirePermission('transactions.edit'), (req
   if (!f) return res.status(404).json({ error: 'Receipt not found' });
   // Removing a picture is deleting evidence, so it follows the rule for deleting the receipt.
   const owner = (sqlite.prepare('SELECT uploaded_by FROM receipts WHERE id = ?').get(id) as { uploaded_by: number | null }).uploaded_by;
-  if (owner !== req.user!.userId && !userHasPermission(req.user!, 'transactions.delete')) return denyPermission(res, 'transactions.delete');
+  if (!mayDelete(req, owner)) return denyPermission(res, 'transactions.delete');
   const count = (sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_files WHERE receipt_id = ?').get(id) as { n: number }).n;
   if (count <= 1) return res.status(409).json({ error: 'A receipt needs at least one picture; delete the receipt instead' });
+  // The file goes first: if it cannot be removed the picture stays on the receipt and the person is told.
+  try { removeReceiptFile(f.sha256, f.kind); } catch (err) {
+    console.error('DELETE /receipts/:id/files error:', err);
+    return res.status(500).json({ error: 'The picture could not be removed; try again' });
+  }
   sqlite.transaction(() => {
     sqlite.prepare('DELETE FROM receipt_files WHERE id = ?').run(fileId);
     // What was read from the removed page must not stay on the receipt.
     resetReading(sqlite, id!);
   })();
-  removeReceiptFile(f.sha256, f.kind);
   enqueueReceiptRead(sqlite, id!);
   res.json({ data: detail(id!) });
 });
@@ -388,15 +411,17 @@ router.delete('/:id', (req: Request, res: Response) => {
   const id = parseId(req);
   const r = id ? sqlite.prepare('SELECT id, uploaded_by FROM receipts WHERE id = ?').get(id) as { id: number; uploaded_by: number | null } | undefined : undefined;
   if (!r) return res.status(404).json({ error: 'Receipt not found' });
-  if (r.uploaded_by !== req.user!.userId && !userHasPermission(req.user!, 'transactions.delete')) {
-    return denyPermission(res, 'transactions.delete');
-  }
+  if (!mayDelete(req, r.uploaded_by)) return denyPermission(res, 'transactions.delete');
   if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(r.id)) {
     return res.status(409).json({ error: 'Unmatch this receipt before deleting it' });
   }
   const files = sqlite.prepare('SELECT sha256, kind FROM receipt_files WHERE receipt_id = ?').all(r.id) as { sha256: string; kind: ReceiptKind }[];
+  // Files first, so a file that cannot be removed leaves the receipt in place to try again, never half-deleted and reported done.
+  try { for (const f of files) removeReceiptFile(f.sha256, f.kind); } catch (err) {
+    console.error('DELETE /receipts/:id error:', err);
+    return res.status(500).json({ error: 'The receipt could not be fully removed; try again' });
+  }
   sqlite.prepare('DELETE FROM receipts WHERE id = ?').run(r.id);
-  for (const f of files) removeReceiptFile(f.sha256, f.kind);
   res.json({ data: { id: r.id } });
 });
 
