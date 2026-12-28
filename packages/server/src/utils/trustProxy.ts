@@ -11,7 +11,8 @@ function isCidr(token: string): boolean {
   const [addr, bits, extra] = token.split('/');
   if (extra !== undefined || bits === undefined || !/^\d{1,3}$/.test(bits)) return false;
   const family = net.isIP(addr);
-  return (family === 4 && Number(bits) <= 32) || (family === 6 && Number(bits) <= 128);
+  // proxy-addr (Express) throws at startup on a /0 prefix, so it must not pass here
+  return (family === 4 && Number(bits) >= 1 && Number(bits) <= 32) || (family === 6 && Number(bits) >= 1 && Number(bits) <= 128);
 }
 
 /**
@@ -38,9 +39,22 @@ export function parseTrustProxy(raw: string | undefined, log: Log = console.warn
   const tokens = value.split(',').map((t) => t.trim());
   const bad = tokens.find((t) => !(NAMED_RANGES.has(t.toLowerCase()) || net.isIP(t) !== 0 || isCidr(t)));
   if (bad !== undefined) {
-    return refuse(`"${bad}" is not an address, a CIDR subnet, or one of loopback, linklocal and uniquelocal.`);
+    return refuse(`"${bad}" is not an address, a CIDR subnet with a prefix of at least 1, or one of loopback, linklocal and uniquelocal.`);
   }
   return tokens.map((t) => (NAMED_RANGES.has(t.toLowerCase()) ? t.toLowerCase() : t)).join(', ');
+}
+
+/** Sets 'trust proxy' from TRUST_PROXY and installs the hint; index.ts and the tests share it. */
+export function configureTrustProxy(app: Express, setting: string | undefined, log: Log = console.warn): void {
+  const parsed = parseTrustProxy(setting, log);
+  try {
+    app.set('trust proxy', parsed);
+  } catch (err) {
+    // Express compiles the value here; a range it rejects must not stop Ledger from starting
+    log(`Ledger: ignoring TRUST_PROXY=${setting}: ${(err as Error).message}. Using "${DEFAULT_TRUST_PROXY}" instead.`);
+    app.set('trust proxy', DEFAULT_TRUST_PROXY);
+  }
+  app.use(untrustedProxyHint(app, log));
 }
 
 const MAX_REMEMBERED = 1000;

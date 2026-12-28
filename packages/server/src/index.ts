@@ -36,7 +36,7 @@ import twofaRoutes from './routes/twofa.js';
 import recurringRoutes from './routes/recurring.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { startDailyScheduler } from './services/scheduler.js';
-import { parseTrustProxy, untrustedProxyHint } from './utils/trustProxy.js';
+import { configureTrustProxy } from './utils/trustProxy.js';
 
 dotenv.config();
 
@@ -51,8 +51,7 @@ const isProd = process.env.NODE_ENV === 'production';
 runMigrations(sqlite);
 
 // Behind a reverse proxy, req.ip must be the real client or everyone shares one sign-in limit
-app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
-app.use(untrustedProxyHint(app));
+configureTrustProxy(app, process.env.TRUST_PROXY);
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(cors(isProd ? { origin: false } : { origin: 'http://localhost:5173', credentials: true }));
 app.use((req, res, next) => {
