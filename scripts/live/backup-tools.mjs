@@ -212,11 +212,6 @@ async function restore(file) {
     // Everything that can fail is done before the database is replaced: a staged, checked copy of the
     // backup (with any changes still in its write-ahead log), the pictures, and the current database saved.
     await snapshot(source, staged);
-    if (process.env.LEDGER_BACKUP_TOOLS_PAUSE) {
-      fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE, 'staged'); // tests only: lets a test try to open the database now
-      while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    assertRestoreFinished(source); // looked at once the source is staged: one already in an unfinished restore, or entering it meanwhile, is refused before anything is saved or replaced
     // Only pictures the current database owns can be set aside for it: one a committed deletion left is removed at start-up.
     if (incoming && !held.placeholder && fs.existsSync(path.join(data, 'receipts'))) {
       const owned = new Set(referencedPictures(held.db));
@@ -249,6 +244,10 @@ async function restore(file) {
     }
     const added = hasPictures ? copyReceiptFiles(saved, path.join(data, 'receipts'), { only: incoming }) : 0;
     const { absent } = shortfall(staged, null, path.join(data, 'receipts'));
+    if (process.env.LEDGER_BACKUP_TOOLS_PAUSE) {
+      fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE, 'staged'); // tests only: everything is staged and copied, the swap has not begun
+      while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
+    }
     assertRestoreFinished(source); // still settled after its last read, so what was staged and copied is what is published
     try { previous = publish(staged); } catch (error) { unresolved = Boolean(error.unresolved); throw error; }
     published = true;

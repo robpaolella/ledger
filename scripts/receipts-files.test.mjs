@@ -1059,7 +1059,7 @@ test('a staged name startup would not recognize is neither compared, copied nor 
   assert.throws(() => copySetAside(live, backup, [name]), /ordinary folder/);
 });
 
-test('a restore source that enters an unfinished restore while it is being staged is refused before anything is saved or replaced', async () => {
+test('a restore source that enters an unfinished restore while it is being staged and copied is refused before the swap, the database untouched', async () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
   const database = path.join(data, 'ledger.db');
@@ -1081,7 +1081,7 @@ test('a restore source that enters an unfinished restore while it is being stage
   assert.notEqual(await exited, 0, output);
   assert.match(output, /did not finish/);
   assert.deepEqual(values(database), ['current']);
-  assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')), []);
+  assert.equal(fs.existsSync(`${source}.restore-lock`), true, 'the source marker is not touched');
   assert.equal(fs.existsSync(`${database}.restore-lock`), false, 'this restore removed its own marker');
 });
 
