@@ -16,11 +16,36 @@ export interface VisionSettings {
   timeoutMs: number;
 }
 
-/** The AI categorizer's Ollama address plus a vision-capable model chosen for receipts; null = off. */
+/**
+ * Receipt pictures and item lists may only go to an Ollama service on this machine or this
+ * household's own network. The address is shared with the transaction categorizer, which may
+ * point anywhere, so it is checked again here.
+ */
+export function isLocalEndpoint(baseUrl: string): boolean {
+  let url: URL;
+  try { url = new URL(baseUrl); } catch { return false; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host === '::1' || host === 'host.docker.internal' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const v4 = host.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  if (/^(fe80|fc|fd)/.test(host) && host.includes(':')) return true;
+  // A single-word name such as "ollama" is a container or LAN machine, never a public site.
+  return /^[a-z0-9-]+$/.test(host) && !host.includes('.') && !/^\d+$/.test(host);
+}
+
+/** Ollama's hosted models run in the cloud even when asked through the local service. */
+const isCloudModel = (model: string): boolean => /(?:^|[:\-_/])cloud$/i.test(model);
+
+/** The AI categorizer's Ollama address plus a vision-capable model chosen for receipts; null = off (or not local). */
 export function visionConfig(sqlite: Database.Database): VisionSettings | null {
   const baseUrl = (getConfig(sqlite, 'llm.base_url') ?? '').trim().replace(/\/+$/, '');
   const model = (getConfig(sqlite, 'receipts.vision_model') ?? '').trim();
-  if (!baseUrl || !model) return null;
+  if (!baseUrl || !model || !isLocalEndpoint(baseUrl) || isCloudModel(model)) return null;
   // A vision model takes tens of seconds per receipt on a CPU-only host.
   const timeoutMs = Math.max(10_000, Number(getConfig(sqlite, 'receipts.vision_timeout_ms') ?? 180_000) || 180_000);
   return { baseUrl, model, timeoutMs };
@@ -36,6 +61,8 @@ async function chat(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
+      // An answer that points elsewhere would send the picture off the household network.
+      redirect: 'error',
       body: JSON.stringify({
         model: cfg.model, stream: false, think: false, format: schema, keep_alive: '30m',
         options: { temperature: 0, num_ctx: 8192 },

@@ -43,7 +43,8 @@ const SUBTOTAL_RE = /\bsub\s*-?\s*total\b/i;
 const TOTAL_RE = /\b(?:grand\s+)?total\b/i;
 const NOT_TOTAL_RE = /sub\s*-?\s*total|total\s+(?:savings|items?|number|discounts?|saved|tax|points|qty|quantity)|\bsavings\b|\byou\s+saved\b/i;
 const TENDER_RE = /\b(visa|master\s*card|mastercard|mc|amex|american\s+express|discover|debit|credit|apple\s*pay|google\s*pay|samsung\s*pay|chip\s*read)\b/i;
-const NON_ITEM_RE = /^(sub\s*-?\s*total|total|grand|tax|change|cash|visa|master|amex|american|discover|debit|credit|balance|amount|tender|payment|you\s+saved|apple|card|auth|aid|ref|rec\b|tip|gratuity|savings|items?\s+sold|number\s+of\s+items)/i;
+// Whole words only: a prefix test would drop products such as CASHEWS, APPLES or TENDERLOIN.
+const NON_ITEM_RE = /^(sub\s*-?\s*total|total|grand|tax(?:able)?|change|cash|visa|master\s*card|mastercard|master|amex|american|discover|debit|credit|balance|amount|tender|payment|you\s+saved|apple\s*pay|card|auth|aid|ref|rec|tip|gratuity|savings|items?\s+sold|number\s+of\s+items)\b/i;
 
 /** Lines ending in a price, with the tax mark either before or after it. */
 const PRICE_END_RE = new RegExp(String.raw`^(.*?\S)\s+(${MONEY})(?:\s*-)?(?:\s+([A-Za-z]{1,2}))?$`);

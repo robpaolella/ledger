@@ -8,7 +8,7 @@ import type Database from 'better-sqlite3';
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import sharp from 'sharp';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 // Intent (LEDG-41, receipt-storage): receipts are stored privately beside the database, served only
 // to signed-in people, accepted by contents, stored once per fingerprint, read in the background by
@@ -300,7 +300,7 @@ describe('who can do what', () => {
 describe('the built-in reader', () => {
   it('reads the synthetic Target receipt photo with no model configured', async () => {
     const up = await post('editor', [{ name: 'target.png', data: fixture('target-clean.png') }]);
-    expect(up.body.data.receipts[0].readStatus).toBe('queued');
+    expect(['queued', 'reading']).toContain(up.body.data.receipts[0].readStatus);
     await waitForReads();
     const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
     expect(r).toMatchObject({
@@ -366,13 +366,14 @@ describe('the built-in reader', () => {
     const second = await post('editor', [{ name: 'target3.png', data: copy }]);
     await waitForReads();
     const id = second.body.data.receipts[0].id;
+    sqlite.prepare("UPDATE receipts SET store_name = 'STALE NAME' WHERE id = ?").run(id);
     await call('editor', 'PATCH', `/api/receipts/${id}`, { total: 26, items: [{ description: 'Everything', amount: 26, taxed: null }] });
     await call('editor', 'POST', `/api/receipts/${id}/reread`);
     await waitForReads();
     const r = (await call('viewer', 'GET', `/api/receipts/${id}`)).body.data;
     expect(r.total).toBe(26);
     expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['Everything']);
-    expect(r.storeName).toBe('TARGET'); // an untouched field is still refreshed by the reader
+    expect(r.storeName).toBe('TARGET'); // an untouched field is refreshed by the reader: STALE NAME was put there above
   });
 });
 
@@ -393,6 +394,18 @@ describe('typed corrections', () => {
     expect((await call('editor', 'PATCH', `/api/receipts/${id}`, { state: 'aside' })).body.data.state).toBe('aside');
     expect(((await call('viewer', 'GET', '/api/receipts?state=aside')).body.data as unknown as Detail[]).map((r) => r.id)).toContain(id);
     expect((await call('editor', 'PATCH', `/api/receipts/${id}`, { state: 'open' })).body.data.state).toBe('open');
+  });
+});
+
+describe('local-only model', () => {
+  it.each([
+    ['http://localhost:11434', true], ['http://127.0.0.1:11434', true], ['http://192.168.1.20:11434', true], ['http://10.0.0.5:11434', true],
+    ['http://172.20.0.2:11434', true], ['http://ollama:11434', true], ['http://host.docker.internal:11434', true], ['http://gpu-box.local:11434', true],
+    ['https://api.openai.com', false], ['http://8.8.8.8:11434', false], ['http://172.32.0.1', false], ['https://ollama.com', false],
+    ['http://user:pass@localhost:11434', false], ['ftp://localhost', false], ['not a url', false],
+  ])('treats %s as local: %s', async (url, local) => {
+    const { isLocalEndpoint } = await import('../src/services/receiptAi.js');
+    expect(isLocalEndpoint(url)).toBe(local);
   });
 });
 
@@ -464,6 +477,55 @@ describe('optional local vision model', () => {
     expect(r.fields.total.source).toBe('ai');
   });
 
+  it('never contacts an address or model that is not local, and keeps the built-in reading', async () => {
+    const before = asked.length;
+    const original = sqlite.prepare("SELECT value FROM app_config WHERE key = 'llm.base_url'").get() as { value: string };
+    setConfig(sqlite, 'llm.base_url', 'https://api.example.com');
+    expect((await call('viewer', 'GET', '/api/receipts/reader')).body.data.visionModel).toBeNull();
+    setConfig(sqlite, 'llm.base_url', original.value);
+    await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'gpt-oss:120b-cloud' });
+    expect((await call('viewer', 'GET', '/api/receipts/reader')).body.data.visionModel).toBeNull();
+    await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' });
+    expect(asked.length).toBe(before);
+  });
+
+  it('does not follow a redirect to another address', async () => {
+    const elsewhere = http.createServer((_req, res) => { elsewhereHits++; res.end('{}'); }).listen(0);
+    await new Promise((r) => elsewhere.once('listening', r));
+    let elsewhereHits = 0;
+    const redirector = http.createServer((_req, res) => {
+      res.statusCode = 307;
+      res.setHeader('Location', `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}/api/chat`);
+      res.end();
+    }).listen(0);
+    await new Promise((r) => redirector.once('listening', r));
+    const original = sqlite.prepare("SELECT value FROM app_config WHERE key = 'llm.base_url'").get() as { value: string };
+    setConfig(sqlite, 'llm.base_url', `http://127.0.0.1:${(redirector.address() as AddressInfo).port}`);
+    const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 18, background: '#ffffff' }).png().toBuffer();
+    const up = await post('editor', [{ name: 'redir.png', data: copy }]);
+    await waitForReads();
+    expect((await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data).toMatchObject({ readStatus: 'read', total: 25.7 });
+    expect(elsewhereHits).toBe(0);
+    setConfig(sqlite, 'llm.base_url', original.value);
+    redirector.close(); elsewhere.close();
+  });
+
+  it('fills only what the built-in reader missed and leaves what it read alone', async () => {
+    const picture = await textPicture(['CORNER MARKET', 'DATE 12/20/2026', 'SOAP BAR 4.00']);
+    replies = [
+      () => ({ status: 200, content: JSON.stringify({ storeName: 'WRONG STORE', total: 4.3, tax: 0.3, items: [{ description: 'Model soap', amount: 4 }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'partial.png', data: picture }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', reader: 'ollama', purchaseDate: '2026-12-20', total: 4.3, tax: 0.3 });
+    expect(r.storeName).not.toBe('WRONG STORE');
+    expect(r.fields.total.source).toBe('ai');
+    expect(r.fields.purchaseDate.source).toBe('builtin');
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(expect.arrayContaining([expect.stringMatching(/SOAP/i)]));
+  });
+
   it('does nothing extra when the model is unset', async () => {
     await call('admin', 'PUT', '/api/receipts/reader', { visionModel: null });
     const before = asked.length;
@@ -471,5 +533,165 @@ describe('optional local vision model', () => {
     await post('editor', [{ name: 't3.png', data: copy }]);
     await waitForReads();
     expect(asked.length).toBe(before);
+  });
+});
+
+/** A picture of printed text, large enough for the built-in reader. */
+async function textPicture(lines: string[]): Promise<Buffer> {
+  const text = lines.map((l, i) => `<text x="40" y="${90 + i * 80}" font-family="Courier New, monospace" font-size="52" font-weight="bold">${l}</text>`).join('');
+  return sharp(Buffer.from(`<svg width="1100" height="${150 + lines.length * 80}" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="white"/>${text}</svg>`)).png().toBuffer();
+}
+
+describe('pages and what was read from them', () => {
+  const detailOf = async (id: number) => (await call('viewer', 'GET', `/api/receipts/${id}`)).body.data;
+
+  it('forgets what was read from a removed page, keeps what a person typed, and reads the remaining pages again', async () => {
+    const first = await sharp(fixture('target-clean.png')).extend({ top: 21, background: '#ffffff' }).png().toBuffer();
+    const second = await textPicture(['PAGE TWO', 'NOTHING HERE']);
+    const up = await post('editor', [{ name: 'p1.png', data: first }, { name: 'p2.png', data: second }], '/api/receipts', { combine: 'true' });
+    expect(up.body.data.receipts).toHaveLength(1);
+    const id = up.body.data.receipts[0].id;
+    await waitForReads();
+    expect(await detailOf(id)).toMatchObject({ readStatus: 'read', total: 25.7, cardLastFour: '7733' });
+    await call('editor', 'PATCH', `/api/receipts/${id}`, { storeName: 'Typed Name' });
+
+    const firstPage = (await detailOf(id)).files[0].id;
+    sqlite.prepare('UPDATE receipt_files SET page = page + 10 WHERE id = ?').run(firstPage); // the Target picture is now the second page
+    const removed = await call('editor', 'DELETE', `/api/receipts/${id}/files/${firstPage}`);
+    expect(removed.status).toBe(200);
+    // At once: the removed page's total, card and items are gone, the typed name stays, a fresh read is queued.
+    expect(removed.body.data).toMatchObject({ total: null, cardLastFour: null, storeName: 'Typed Name', items: [] });
+    expect(['queued', 'reading']).toContain(removed.body.data.readStatus);
+    await waitForReads();
+    expect(await detailOf(id)).toMatchObject({ readStatus: 'unreadable', total: null, cardLastFour: null, storeName: 'Typed Name' });
+  });
+
+  it('does not publish a read of pictures that changed while it ran', async () => {
+    const { readReceipt } = await import('../src/services/receiptReader.js');
+    const one = await sharp(fixture('target-clean.png')).extend({ top: 22, background: '#ffffff' }).png().toBuffer();
+    const two = await sharp(fixture('target-clean.png')).extend({ top: 23, background: '#ffffff' }).png().toBuffer();
+    const up = await post('editor', [{ name: 'a.png', data: one }, { name: 'b.png', data: two }], '/api/receipts', { combine: 'true' });
+    const id = up.body.data.receipts[0].id;
+    await waitForReads();
+    const pageB = (await detailOf(id)).files[1].id;
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const slow = async () => { await gate; return 'TARGET\nTOTAL 99.99'; };
+    const reading = readReceipt(sqlite, id, { ocr: slow });
+    await vi.waitFor(() => expect(sqlite.prepare('SELECT read_status FROM receipts WHERE id = ?').get(id)).toEqual({ read_status: 'reading' }));
+    await call('editor', 'DELETE', `/api/receipts/${id}/files/${pageB}`); // pages change mid-read
+    release();
+    await reading;
+    const mid = await detailOf(id);
+    expect(mid.total).not.toBe(99.99);
+    await waitForReads();
+    expect(await detailOf(id)).toMatchObject({ readStatus: 'read', total: 25.7 });
+  });
+
+  it('keeps a list a person emptied on purpose empty through a reread', async () => {
+    const copy = await sharp(fixture('target-clean.png')).extend({ top: 24, background: '#ffffff' }).png().toBuffer();
+    const up = await post('editor', [{ name: 'e.png', data: copy }]);
+    const id = up.body.data.receipts[0].id;
+    await waitForReads();
+    expect((await detailOf(id)).items).toHaveLength(4);
+    await call('editor', 'PATCH', `/api/receipts/${id}`, { items: [] });
+    await call('editor', 'POST', `/api/receipts/${id}/reread`);
+    await waitForReads();
+    expect(await detailOf(id)).toMatchObject({ items: [], total: 25.7 });
+  });
+
+  it('gives up on a page that never finishes and still reads the next receipt', async () => {
+    const { readReceipt } = await import('../src/services/receiptReader.js');
+    const stuck = await post('editor', [{ name: 's.png', data: await textPicture(['STUCK ONE']) }]);
+    await waitForReads();
+    const stuckId = stuck.body.data.receipts[0].id;
+    await readReceipt(sqlite, stuckId, { ocr: () => new Promise<string>(() => undefined), pageTimeoutMs: 50 });
+    expect(await detailOf(stuckId)).toMatchObject({ readStatus: 'unreadable', total: null });
+
+    const next = await post('editor', [{ name: 'n.png', data: await sharp(fixture('target-clean.png')).extend({ top: 25, background: '#ffffff' }).png().toBuffer() }]);
+    await waitForReads();
+    expect(await detailOf(next.body.data.receipts[0].id)).toMatchObject({ readStatus: 'read', total: 25.7 });
+  });
+
+  it('lets only the uploader, or someone who can delete transactions, remove a picture from a receipt', async () => {
+    const up = await post('editor', [{ name: 'q1.jpg', data: await photoWithGps(321) }, { name: 'q2.jpg', data: await photoWithGps(322) }], '/api/receipts', { combine: 'true' });
+    const id = up.body.data.receipts[0].id;
+    await waitForReads();
+    const [a, b] = (await detailOf(id)).files;
+    const other = await call('editor2', 'DELETE', `/api/receipts/${id}/files/${a.id}`);
+    expect(other.status).toBe(403);
+    expect(other.body.requiredPermission).toBe('transactions.delete');
+    expect((await detailOf(id)).files).toHaveLength(2);
+    expect((await call('deleter', 'DELETE', `/api/receipts/${id}/files/${a.id}`)).status).toBe(200);
+    expect((await call('editor', 'DELETE', `/api/receipts/${id}/files/${b.id}`)).status).toBe(409); // the last picture stays
+  });
+
+  it('does not keep the raw text it read', async () => {
+    const columns = (sqlite.prepare('PRAGMA table_info(receipts)').all() as { name: string }[]).map((c) => c.name);
+    expect(columns).not.toContain('ocr_text');
+  });
+});
+
+describe('uploads that go wrong part-way', () => {
+  it('keeps the good files of a batch, refuses the bad one, and says which was which', async () => {
+    const good = await photoWithGps(301);
+    const res = await post('editor', [
+      { name: 'good.jpg', data: good },
+      { name: 'notes.txt', data: Buffer.from('just some words, not a picture') },
+      { name: 'good2.jpg', data: await photoWithGps(302) },
+    ]);
+    expect(res.status).toBe(201);
+    expect(res.body.data.refused.map((r) => [r.name, r.code])).toEqual([['notes.txt', 'unsupported']]);
+    expect((res.body.data as unknown as { accepted: { name: string }[] }).accepted.map((a) => a.name)).toEqual(['good.jpg', 'good2.jpg']);
+    for (const r of res.body.data.receipts) expect(['queued', 'reading', 'unreadable']).toContain(r.readStatus);
+    await waitForReads();
+  });
+
+  it('removes a file whose reduced copy could not be written, and keeps going', async () => {
+    const { fingerprint } = await import('../src/services/receiptFiles.js');
+    const bad = await photoWithGps(311);
+    const sha = fingerprint(bad);
+    const blocked = path.join(receiptsRoot(), sha.slice(0, 2), `${sha}.preview.jpg`);
+    fs.mkdirSync(blocked, { recursive: true }); // a folder where the reduced copy belongs
+    const res = await post('editor', [{ name: 'bad.jpg', data: bad }, { name: 'ok.jpg', data: await photoWithGps(312) }]);
+    expect(res.status).toBe(201);
+    expect(res.body.data.refused.map((r) => [r.name, r.code])).toEqual([['bad.jpg', 'failed']]);
+    expect(res.body.data.receipts).toHaveLength(1);
+    expect(fs.existsSync(path.join(receiptsRoot(), sha.slice(0, 2), `${sha}.jpg`))).toBe(false);
+    expect(sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ?').get(sha)).toBeUndefined();
+    fs.rmSync(blocked, { recursive: true });
+    await waitForReads();
+  });
+});
+
+describe('upload limits and file checks', () => {
+  it('turns away a request that states more than the whole-request limit before reading any of it', async () => {
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(base + '/api/receipts', {
+        method: 'POST', headers: { Authorization: `Bearer ${tokens.editor}`, 'Content-Type': 'multipart/form-data; boundary=x', 'Content-Length': String(200 * 1024 * 1024) },
+      }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(status).toBe(413);
+  });
+
+  it('refuses a HEIC that declares a picture too large to unpack, without unpacking it', async () => {
+    const box = Buffer.alloc(40);
+    box.writeUInt32BE(40, 0); box.write('ftypheic', 4, 'ascii');
+    box.write('ispe', 16, 'ascii'); box.writeUInt32BE(20_000, 24); box.writeUInt32BE(20_000, 28);
+    const res = await post('editor', [{ name: 'huge.heic', data: box }]);
+    expect(res.status).toBe(422);
+    expect(res.body.error).toMatch(/too large/);
+  });
+
+  it('refuses bytes that only start like a PDF, and still takes a real text PDF and a scanned one', async () => {
+    const fake = await post('editor', [{ name: 'fake.pdf', data: Buffer.from('%PDF-1.4\nthis is not a document at all') }]);
+    expect(fake.status).toBe(422);
+    expect(fake.body.refused[0]).toMatchObject({ code: 'unreadable' });
+    const real = await post('editor', [{ name: 'real.pdf', data: textPdf(['SHOP', 'TOTAL 3.21']) }]);
+    expect(real.status).toBe(201);
+    await waitForReads();
   });
 });

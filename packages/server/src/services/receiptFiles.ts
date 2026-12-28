@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import sharp from 'sharp';
 import heicConvert from 'heic-convert';
+import { getDocumentProxy } from 'unpdf';
 
 /**
  * Receipt pictures live in `<data folder>/receipts`, beside the database and never under
@@ -20,6 +21,9 @@ export const MAX_RECEIPT_FILE_BYTES = 15 * 1024 * 1024;
 const PREVIEW_EDGE = 1600;
 /** Decoder guard against a small file that expands to a huge bitmap. */
 const MAX_PIXELS = 100_000_000;
+/** A receipt PDF is a few pages; more than this is not a receipt. */
+const MAX_PDF_PAGES = 30;
+const PDF_CHECK_MS = 10_000;
 
 export type ReceiptKind = 'jpeg' | 'png' | 'webp' | 'pdf';
 export type SniffedKind = ReceiptKind | 'heic';
@@ -62,6 +66,40 @@ export interface PreparedFile {
   height: number | null;
 }
 
+/**
+ * The largest picture size a HEIC file declares (its `ispe` boxes), read before the decoder
+ * expands it to pixels; Sharp's own pixel limit only applies after that conversion.
+ */
+function heicPixels(buf: Buffer): number {
+  let max = 0;
+  for (let at = buf.indexOf('ispe'); at !== -1 && at + 16 <= buf.length; at = buf.indexOf('ispe', at + 4)) {
+    max = Math.max(max, buf.readUInt32BE(at + 8) * buf.readUInt32BE(at + 12));
+  }
+  return max;
+}
+
+/** A PDF must open as a document with a sensible page count, within bounded time, before it is kept. */
+async function checkPdf(pdf: Buffer): Promise<void> {
+  const refuse = () => new ReceiptFileError('unreadable', 'That file looks damaged or is not a readable PDF.');
+  let timer: NodeJS.Timeout | undefined;
+  const opened = getDocumentProxy(new Uint8Array(pdf));
+  try {
+    const doc = await Promise.race([
+      opened,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), PDF_CHECK_MS); }),
+    ]);
+    const pages = doc.numPages;
+    await doc.loadingTask.destroy();
+    if (!(pages >= 1 && pages <= MAX_PDF_PAGES)) throw refuse();
+  } catch (err) {
+    // A document that opens after the deadline is destroyed so it does not linger.
+    void opened.then((doc) => doc.loadingTask.destroy()).catch(() => undefined);
+    throw err instanceof ReceiptFileError ? err : refuse();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export const fingerprint = (buf: Buffer): string => crypto.createHash('sha256').update(buf).digest('hex');
 
 /** Decode a photo, drop its metadata (GPS, device, time) and make the reduced copy. */
@@ -94,6 +132,7 @@ export async function prepareFile(upload: Buffer): Promise<PreparedFile> {
   if (!sniffed) throw new ReceiptFileError('unsupported', 'Use a JPEG, PNG, WebP, HEIC or PDF file.');
   const sha256 = fingerprint(upload);
   if (sniffed === 'pdf') {
+    await checkPdf(upload);
     return { sha256, kind: 'pdf', stored: upload, preview: null, width: null, height: null };
   }
   let photo = upload;
@@ -101,6 +140,7 @@ export async function prepareFile(upload: Buffer): Promise<PreparedFile> {
   if (sniffed === 'heic') {
     // Browsers cannot show HEIC and stripping its location data in place is not possible,
     // so it is kept as a JPEG.
+    if (heicPixels(upload) > MAX_PIXELS) throw new ReceiptFileError('unreadable', 'That picture is too large to read.');
     try {
       photo = Buffer.from(await heicConvert({ buffer: upload, format: 'JPEG', quality: 0.92 }));
     } catch {

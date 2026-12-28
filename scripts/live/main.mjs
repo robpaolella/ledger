@@ -6,6 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { lanUrls } from './network.mjs';
+import { copyReceiptFiles } from './receipts.mjs';
 
 process.umask(0o077);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -85,8 +86,12 @@ function initialize() {
   assertPlain(path.join(original, 'uploads'), true);
   const staging = fs.mkdtempSync(`${dir}.initializing-`);
   try {
-    for (const name of ['ledger.db', 'ledger.db-wal', 'ledger.db-shm', '.jwt-secret', 'uploads', 'receipts']) {
+    for (const name of ['ledger.db', 'ledger.db-wal', 'ledger.db-shm', '.jwt-secret', 'uploads']) {
       if (fs.existsSync(path.join(original, name))) copyPrivate(path.join(original, name), path.join(staging, name));
+    }
+    if (fs.existsSync(path.join(original, 'receipts'))) {
+      try { copyReceiptFiles(path.join(original, 'receipts'), path.join(staging, 'receipts')); }
+      catch (error) { fail(error.message); }
     }
     fs.renameSync(staging, dir);
   } finally { fs.rmSync(staging, { recursive: true, force: true }); }
@@ -126,24 +131,8 @@ function prepareBuild() {
 function mirrorReceipts() {
   const from = path.join(dir, 'receipts');
   if (!fs.existsSync(from)) return 0;
-  assertPlain(from, true);
-  const to = path.join(backups, 'receipts');
-  let added = 0;
-  const walk = (source, target) => {
-    fs.mkdirSync(target, { recursive: true, mode: 0o700 });
-    for (const name of fs.readdirSync(source)) {
-      const next = path.join(source, name);
-      if (fs.lstatSync(next).isDirectory()) { walk(next, path.join(target, name)); continue; }
-      if (name.endsWith('.partial')) continue; // a write in progress
-      assertPlain(next);
-      if (fs.existsSync(path.join(target, name))) continue;
-      fs.copyFileSync(next, path.join(target, name), fs.constants.COPYFILE_EXCL);
-      fs.chmodSync(path.join(target, name), 0o600);
-      added++;
-    }
-  };
-  walk(from, to);
-  return added;
+  try { return copyReceiptFiles(from, path.join(backups, 'receipts')); }
+  catch (error) { fail(error.message); }
 }
 async function backup() {
   assertPlain(database);

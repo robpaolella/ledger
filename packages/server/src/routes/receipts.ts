@@ -9,7 +9,7 @@ import {
   openReceiptFile, receiptFilePath, type PreparedFile, type ReceiptKind,
 } from '../services/receiptStorage.js';
 import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
-import { applyFields, replaceItems, type FieldValues, type ItemInput } from '../services/receipts.js';
+import { applyFields, replaceItems, resetReading, type FieldValues, type ItemInput } from '../services/receipts.js';
 import { visionConfig } from '../services/receiptAi.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
 
@@ -21,7 +21,10 @@ import { isValidYmd, toFinite, toId } from '../utils/validate.js';
  */
 const router = Router();
 
-const MAX_FILES_PER_REQUEST = 20;
+const MAX_FILES_PER_REQUEST = 10;
+/** Whole-request cap: uploads are buffered in memory, so this bounds a request and, with the active count, all of them. */
+const MAX_REQUEST_BYTES = 60 * 1024 * 1024;
+const MAX_ACTIVE_UPLOADS = 3;
 const MAX_PAGES_PER_RECEIPT = 10;
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -86,74 +89,100 @@ interface Refusal { name: string; code: string; reason: string; existingReceiptI
 
 const safeName = (n: string | undefined): string => (n ?? 'file').replace(/[^\w.\- ]+/g, '_').slice(0, 80);
 
-/** Store the uploaded files; `into` adds pages to one receipt, `combine` makes one receipt of them all. */
+/**
+ * Store the uploaded files; `into` adds pages to one receipt, `combine` makes one receipt of them all.
+ * Each accepted file is committed with its receipt already marked for reading, so a failure later in
+ * the batch costs only that file and never leaves earlier ones saved but unread.
+ */
 async function ingest(req: Request, files: Express.Multer.File[], opts: { into?: number; combine?: boolean }) {
   const refused: Refusal[] = [];
-  const addedPages = new Map<number, number>();
+  const accepted: { name: string; receiptId: number; fileId: number }[] = [];
+  const touched = new Set<number>();
   let target = opts.into ?? null;
-  for (const file of files) {
-    const name = safeName(file.originalname);
-    let prepared: PreparedFile;
-    try {
-      prepared = await prepareFile(file.buffer);
-    } catch (err) {
-      if (err instanceof ReceiptFileError) { refused.push({ name, code: err.code, reason: err.message }); continue; }
-      throw err;
-    }
-    const existing = sqlite.prepare('SELECT receipt_id FROM receipt_files WHERE sha256 = ?').get(prepared.sha256) as { receipt_id: number } | undefined;
-    if (existing) {
-      refused.push({ name, code: 'duplicate', reason: 'This file is already in Receipts.', existingReceiptId: existing.receipt_id });
-      continue;
-    }
-    if (target !== null) {
-      const pages = (sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_files WHERE receipt_id = ?').get(target) as { n: number }).n;
-      if (pages >= MAX_PAGES_PER_RECEIPT) {
-        refused.push({ name, code: 'too_many_pages', reason: `A receipt can have up to ${MAX_PAGES_PER_RECEIPT} pictures.` });
+  try {
+    for (const file of files) {
+      const name = safeName(file.originalname);
+      let prepared: PreparedFile;
+      try {
+        prepared = await prepareFile(file.buffer);
+      } catch (err) {
+        if (err instanceof ReceiptFileError) { refused.push({ name, code: err.code, reason: err.message }); continue; }
+        console.error('Receipt file preparation failed:', err);
+        refused.push({ name, code: 'failed', reason: 'This file could not be read.' });
         continue;
       }
-    }
-    writeReceiptFile(prepared);
-    try {
-      sqlite.transaction(() => {
-        if (target === null) {
-          target = Number(sqlite.prepare('INSERT INTO receipts (uploaded_by) VALUES (?)').run(req.user!.userId).lastInsertRowid);
+      const existing = sqlite.prepare('SELECT receipt_id FROM receipt_files WHERE sha256 = ?').get(prepared.sha256) as { receipt_id: number } | undefined;
+      if (existing) {
+        refused.push({ name, code: 'duplicate', reason: 'This file is already in Receipts.', existingReceiptId: existing.receipt_id });
+        continue;
+      }
+      if (target !== null) {
+        const pages = (sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_files WHERE receipt_id = ?').get(target) as { n: number }).n;
+        if (pages >= MAX_PAGES_PER_RECEIPT) {
+          refused.push({ name, code: 'too_many_pages', reason: `A receipt can have up to ${MAX_PAGES_PER_RECEIPT} pictures.` });
+          continue;
         }
-        const page = (sqlite.prepare('SELECT COALESCE(MAX(page) + 1, 0) AS p FROM receipt_files WHERE receipt_id = ?').get(target) as { p: number }).p;
-        sqlite.prepare(`
-          INSERT INTO receipt_files (receipt_id, page, sha256, kind, bytes, width, height, has_preview)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(target, page, prepared.sha256, prepared.kind, prepared.stored.length, prepared.width, prepared.height, prepared.preview ? 1 : 0);
-      })();
-      addedPages.set(target!, (addedPages.get(target!) ?? 0) + 1);
-    } catch (err) {
-      removeReceiptFile(prepared.sha256, prepared.kind);
-      throw err;
+      }
+      try {
+        writeReceiptFile(prepared);
+        const saved = sqlite.transaction(() => {
+          const receiptId = target ?? Number(sqlite.prepare('INSERT INTO receipts (uploaded_by) VALUES (?)').run(req.user!.userId).lastInsertRowid);
+          const page = (sqlite.prepare('SELECT COALESCE(MAX(page) + 1, 0) AS p FROM receipt_files WHERE receipt_id = ?').get(receiptId) as { p: number }).p;
+          const fileId = Number(sqlite.prepare(`
+            INSERT INTO receipt_files (receipt_id, page, sha256, kind, bytes, width, height, has_preview)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(receiptId, page, prepared.sha256, prepared.kind, prepared.stored.length, prepared.width, prepared.height, prepared.preview ? 1 : 0).lastInsertRowid);
+          // New pages make the earlier reading stale; the receipt is marked for a fresh one in the same commit.
+          resetReading(sqlite, receiptId);
+          return { receiptId, fileId };
+        })();
+        target = saved.receiptId;
+        touched.add(saved.receiptId);
+        accepted.push({ name, ...saved });
+      } catch (err) {
+        console.error('Saving a receipt file failed:', err);
+        // A concurrent upload of the same bytes owns the files if its row exists.
+        if (!sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ?').get(prepared.sha256)) removeReceiptFile(prepared.sha256, prepared.kind);
+        refused.push({ name, code: 'failed', reason: 'This file could not be saved.' });
+        continue;
+      }
+      // Each file is its own receipt unless the request combines them or adds to one receipt.
+      if (!opts.combine && opts.into === undefined) target = null;
     }
-    // Each file is its own receipt unless the request combines them or adds to one receipt.
-    if (!opts.combine && opts.into === undefined) target = null;
+  } finally {
+    for (const id of touched) enqueueReceiptRead(sqlite, id);
   }
-  return { refused, touched: [...addedPages.keys()] };
+  return { refused, accepted, touched: [...touched] };
 }
 
-function respondIngest(res: Response, result: Awaited<ReturnType<typeof ingest>>, existingReceipt?: number): void {
+function respondIngest(res: Response, result: Awaited<ReturnType<typeof ingest>>): void {
   const receipts = result.touched.map((id) => detail(id)!);
   if (!receipts.length) {
     const allDuplicates = result.refused.length > 0 && result.refused.every((r) => r.code === 'duplicate');
     res.status(allDuplicates ? 409 : 422).json({ error: result.refused[0]?.reason ?? 'No file was added', refused: result.refused });
     return;
   }
-  for (const id of result.touched) {
-    // Added pages make the earlier reading stale, so the receipt is read again as a whole.
-    if (existingReceipt !== undefined) sqlite.prepare("UPDATE receipts SET read_status = 'queued', read_error = NULL WHERE id = ?").run(id);
-    enqueueReceiptRead(sqlite, id);
-  }
-  res.status(201).json({ data: { receipts, refused: result.refused } });
+  res.status(201).json({ data: { receipts, accepted: result.accepted, refused: result.refused } });
 }
 
 const uploadFiles = (req: Request, res: Response, next: (err?: unknown) => void) => upload.array('files', MAX_FILES_PER_REQUEST)(req, res, next);
 
+let activeUploads = 0;
+/** Refuses a request that could not fit in memory before any of it is read; uploads are held in memory while they are checked. */
+function uploadGate(req: Request, res: Response, next: () => void) {
+  const length = Number(req.headers['content-length']);
+  if (!Number.isFinite(length)) return void res.status(411).json({ error: 'The upload must state its size' });
+  if (length > MAX_REQUEST_BYTES) return void res.status(413).json({ error: 'That upload is too large; add fewer pictures at a time' });
+  if (activeUploads >= MAX_ACTIVE_UPLOADS) return void res.status(429).json({ error: 'Other pictures are still being added; try again in a moment' });
+  activeUploads++;
+  let released = false;
+  const release = () => { if (!released) { released = true; activeUploads--; } };
+  res.once('close', release);
+  next();
+}
+
 // POST /api/receipts — multipart `files` (one or several); combine=true makes one multi-photo receipt
-router.post('/', requirePermission('transactions.edit'), uploadFiles, async (req: Request, res: Response) => {
+router.post('/', requirePermission('transactions.edit'), uploadGate, uploadFiles, async (req: Request, res: Response) => {
   try {
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     if (!files.length) return res.status(400).json({ error: 'Choose at least one file' });
@@ -228,20 +257,20 @@ router.get('/:id/files/:fileId', (req: Request, res: Response) => {
 });
 
 // POST /api/receipts/:id/files — add pictures to one receipt
-router.post('/:id/files', requirePermission('transactions.edit'), uploadFiles, async (req: Request, res: Response) => {
+router.post('/:id/files', requirePermission('transactions.edit'), uploadGate, uploadFiles, async (req: Request, res: Response) => {
   try {
     const id = parseId(req);
     if (!id || !sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(id)) return res.status(404).json({ error: 'Receipt not found' });
     const files = (req.files as Express.Multer.File[] | undefined) ?? [];
     if (!files.length) return res.status(400).json({ error: 'Choose at least one file' });
-    respondIngest(res, await ingest(req, files, { into: id }), id);
+    respondIngest(res, await ingest(req, files, { into: id }));
   } catch (err) {
     console.error('POST /receipts/:id/files error:', err);
     res.status(500).json({ error: 'Failed to add picture' });
   }
 });
 
-// DELETE /api/receipts/:id/files/:fileId — remove one picture (the last one goes with the receipt)
+// DELETE /api/receipts/:id/files/:fileId — remove one picture: the uploader, or anyone who can delete transactions (the last picture stays; delete the receipt instead)
 router.delete('/:id/files/:fileId', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   const id = parseId(req);
   const fileId = toId(req.params.fileId);
@@ -249,10 +278,18 @@ router.delete('/:id/files/:fileId', requirePermission('transactions.edit'), (req
     ? sqlite.prepare('SELECT * FROM receipt_files WHERE id = ? AND receipt_id = ?').get(fileId, id) as FileRow | undefined
     : undefined;
   if (!f) return res.status(404).json({ error: 'Receipt not found' });
+  // Removing a picture is deleting evidence, so it follows the rule for deleting the receipt.
+  const owner = (sqlite.prepare('SELECT uploaded_by FROM receipts WHERE id = ?').get(id) as { uploaded_by: number | null }).uploaded_by;
+  if (owner !== req.user!.userId && !userHasPermission(req.user!, 'transactions.delete')) return denyPermission(res, 'transactions.delete');
   const count = (sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_files WHERE receipt_id = ?').get(id) as { n: number }).n;
   if (count <= 1) return res.status(409).json({ error: 'A receipt needs at least one picture; delete the receipt instead' });
-  sqlite.prepare('DELETE FROM receipt_files WHERE id = ?').run(fileId);
+  sqlite.transaction(() => {
+    sqlite.prepare('DELETE FROM receipt_files WHERE id = ?').run(fileId);
+    // What was read from the removed page must not stay on the receipt.
+    resetReading(sqlite, id!);
+  })();
   removeReceiptFile(f.sha256, f.kind);
+  enqueueReceiptRead(sqlite, id!);
   res.json({ data: detail(id!) });
 });
 
@@ -341,7 +378,7 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
 router.post('/:id/reread', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   const id = parseId(req);
   if (!id || !sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(id)) return res.status(404).json({ error: 'Receipt not found' });
-  sqlite.prepare("UPDATE receipts SET read_status = 'queued', read_error = NULL WHERE id = ?").run(id);
+  resetReading(sqlite, id);
   enqueueReceiptRead(sqlite, id);
   res.status(202).json({ data: detail(id) });
 });

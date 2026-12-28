@@ -74,7 +74,7 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
     good(run('git', ['-C', remote, 'update-ref', 'refs/heads/feature/platform-retheme', 'HEAD']));
     good(run('git', ['clone', '--shared', '--branch', 'feature/platform-retheme', remote, sandbox]));
     fs.copyFileSync(path.join(repo, 'scripts/live.sh'), script);
-    for (const name of ['main.mjs', 'network.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(sandbox, 'scripts/live', name));
+    for (const name of ['main.mjs', 'network.mjs', 'receipts.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(sandbox, 'scripts/live', name));
     const testIdentity = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
       GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
     good(run('git', ['-C', sandbox, 'add', 'scripts/live.sh', 'scripts/live']));
@@ -151,7 +151,7 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       good(run('git', ['-C', checkout, 'checkout', '--detach', originalHead]));
       // Run the changed launcher from the target checkout, not the worker's folder.
       fs.copyFileSync(script, path.join(checkout, 'scripts/live.sh'));
-      for (const name of ['main.mjs', 'network.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(checkout, 'scripts/live', name));
+      for (const name of ['main.mjs', 'network.mjs', 'receipts.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(checkout, 'scripts/live', name));
     });
     await t.test('first copy, WAL-inclusive backup, health and LAN address', async () => {
       const output = good(run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env }));

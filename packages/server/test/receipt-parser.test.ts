@@ -56,6 +56,12 @@ describe('parseReceiptText rules', () => {
     ]);
   });
 
+  it('keeps products whose names start like a footer word (CASHEWS, APPLES, TENDERLOIN) and still drops the footer', () => {
+    const r = parseReceiptText(['CORNER GROCER', '3/4/26', 'CASHEWS 6.00', 'APPLES 3.50', 'TENDERLOIN 12.00', 'SUBTOTAL 21.50', 'TOTAL 21.50', 'CASH 25.00', 'CHANGE 3.50'].join('\n'));
+    expect(r.items.map((i) => [i.description, i.amount])).toEqual([['CASHEWS', 6], ['APPLES', 3.5], ['TENDERLOIN', 12]]);
+    expect(r.total).toBe(21.5);
+  });
+
   it('does not take the store number as card digits', () => {
     expect(parseReceiptText('WALGREENS\nSTORE #4821\nTOTAL 9.99').cardLastFour).toBeNull();
   });

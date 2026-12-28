@@ -92,7 +92,7 @@ npm run db:restore backups/ledger-XXXXXX.db    # restore
 npm run db:reset                               # reset and re-seed (dev only)
 ```
 
-Receipt pictures live in a `receipts/` folder beside the database (`./data/receipts/` in Docker), never in `uploads/`, and are served only to signed-in people. `npm run db:backup` copies new receipt files to `backups/receipts/` and `npm run db:restore` brings them back. A receipt whose picture file is gone (for example after restoring only the database) shows "Picture missing" and keeps its typed details.
+Receipt pictures live in a `receipts/` folder beside the database (`./data/receipts/` in Docker), never in `uploads/`, and are served only to signed-in people. `npm run db:backup` copies new receipt files to `backups/receipts/`. `npm run db:restore` first checks that folder (anything but plain receipt files stops it before the database is touched), restores the database, and then copies the pictures back; it says "Only the database was restored" when no `receipts/` folder sits beside the backup, and says plainly if the picture copy fails. A receipt whose picture file is gone (for example after restoring only the database) shows "Picture missing" and keeps its typed details.
 
 On start, if the database still holds the retired Savings section or a duplicate Transfers > Transfer category, Ledger saves a verified copy to `backups/` beside the database (`./data/backups/` in Docker) before the two migrations that delete rows run. If the copy fails, those migrations are skipped until the next start. To restore it, stop Ledger, remove `ledger.db`, `ledger.db-wal` and `ledger.db-shm`, and copy the backup in as `ledger.db`.
 

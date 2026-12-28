@@ -56,7 +56,10 @@ export interface ItemInput {
   categorySource?: 'remembered' | 'ai' | 'typed' | null;
 }
 
-/** Replace a receipt's item lines. */
+/**
+ * Replace a receipt's item lines. A person's list is recorded as a typed 'items' field, so it
+ * stays theirs even when they emptied it on purpose.
+ */
 export function replaceItems(sqlite: Database.Database, receiptId: number, items: ItemInput[], source: FieldSource): void {
   const insert = sqlite.prepare(`
     INSERT INTO receipt_items (receipt_id, position, description, quantity, amount, taxed, category_id, category_source, source)
@@ -69,10 +72,34 @@ export function replaceItems(sqlite: Database.Database, receiptId: number, items
       it.taxed === undefined || it.taxed === null ? null : it.taxed ? 1 : 0,
       it.categoryId ?? null, it.categoryId ? (it.categorySource ?? null) : null, source,
     ));
+    if (source === 'typed') {
+      sqlite.prepare(`
+        INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'items', 'typed')
+        ON CONFLICT(receipt_id, name) DO UPDATE SET source = 'typed', updated_at = CURRENT_TIMESTAMP
+      `).run(receiptId);
+    }
     sqlite.prepare('UPDATE receipts SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(receiptId);
   })();
 }
 
 export function hasTypedItems(sqlite: Database.Database, receiptId: number): boolean {
-  return sqlite.prepare("SELECT 1 FROM receipt_items WHERE receipt_id = ? AND source = 'typed' LIMIT 1").get(receiptId) !== undefined;
+  return sqlite.prepare("SELECT 1 FROM receipt_fields WHERE receipt_id = ? AND name = 'items' AND source = 'typed'").get(receiptId) !== undefined
+    || sqlite.prepare("SELECT 1 FROM receipt_items WHERE receipt_id = ? AND source = 'typed' LIMIT 1").get(receiptId) !== undefined;
+}
+
+/**
+ * Forget what a reader found, because the pictures it read have changed. Typed values and a
+ * typed item list stay; the receipt is marked for reading again.
+ */
+export function resetReading(sqlite: Database.Database, receiptId: number): void {
+  sqlite.transaction(() => {
+    const names = (sqlite.prepare("SELECT name FROM receipt_fields WHERE receipt_id = ? AND source != 'typed'").all(receiptId) as { name: FieldName }[]);
+    for (const { name } of names) {
+      const column = FIELD_COLUMNS[name];
+      if (column) sqlite.prepare(`UPDATE receipts SET ${column} = ${column === 'is_refund' ? '0' : 'NULL'} WHERE id = ?`).run(receiptId);
+    }
+    sqlite.prepare("DELETE FROM receipt_fields WHERE receipt_id = ? AND source != 'typed'").run(receiptId);
+    if (!hasTypedItems(sqlite, receiptId)) sqlite.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(receiptId);
+    sqlite.prepare("UPDATE receipts SET read_status = 'queued', read_error = NULL, reader = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(receiptId);
+  })();
 }

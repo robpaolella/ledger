@@ -34,7 +34,6 @@ export function migrateReceipts(sqlite: Database.Database): void {
       card_charge REAL,
       card_last_four TEXT,
       is_refund INTEGER NOT NULL DEFAULT 0,
-      ocr_text TEXT,
       note TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
