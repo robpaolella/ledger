@@ -1451,10 +1451,12 @@ test('a temporary count file this run did not create is left alone, the marker i
   fs.mkdirSync(path.join(dir, 'backups'));
   const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); older.close();
   // `exec` keeps the shell's process number, so the folder can take the temporary file's name before the restore starts.
-  const out = spawnSync('bash', ['-c', `mkdir -p "${database}.restore-count.$$.partial/inner" && exec node scripts/live/backup-tools.mjs restore backups/older.db`], { cwd: dir, encoding: 'utf8', env });
+  const out = spawnSync('bash', ['-c', `echo kept > "${database}.restore-count.$$.partial" && exec node scripts/live/backup-tools.mjs restore backups/older.db`], { cwd: dir, encoding: 'utf8', env });
   assert.notEqual(out.status, 0, out.stdout);
   assert.match(out.stderr, /EEXIST/, 'the error that stopped the restore is the one reported');
-  assert.equal(fs.readdirSync(data).some(n => n.endsWith('.partial')), true, 'what was already at the temporary name is still there');
+  const stale = fs.readdirSync(data).filter(n => n.startsWith('ledger.db.restore-count.') && n.endsWith('.partial'));
+  assert.equal(stale.length, 1, 'what was already at the temporary name is still there');
+  assert.equal(fs.readFileSync(path.join(data, stale[0]), 'utf8'), 'kept\n');
   assert.equal(fs.existsSync(`${database}.restore-lock`), false, 'the marker this run wrote is gone');
   assert.deepEqual(values(database), ['one']);
 });
