@@ -45,7 +45,6 @@ function makeDir(dir, created) {
     try { fs.mkdirSync(level, { mode: 0o700 }); } catch (error) { if (error.code === 'EEXIST') continue; throw error; }
     created?.dirs.push(level);
   }
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
 /**
@@ -83,22 +82,26 @@ function copyOne(source, target, relative, seen, created = null) {
   const dir = path.dirname(target);
   makeDir(dir, created);
   plain(dir, true);
-  if (fs.existsSync(target) || isLink(target)) {
+  // A name hashes the uploaded bytes, not the stored re-encoded files, so only comparing the bytes shows a copy is whole.
+  const sameAs = (bytes) => {
     plain(target, false);
-    // A name hashes the uploaded bytes, not the stored re-encoded files, so only comparing the bytes shows a copy is whole.
     const existing = fs.readFileSync(target);
-    if (!existing.equals(fs.readFileSync(source))) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
+    if (!existing.equals(bytes)) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
     if (existing.length > 0) seen?.add(relative);
-    return false;
-  }
+  };
+  if (fs.existsSync(target) || isLink(target)) { sameAs(fs.readFileSync(source)); return false; }
   // Read first: a source that disappeared fails here, before this call has created anything to take back.
   const bytes = fs.readFileSync(source);
   const partial = `${target}.${process.pid}.partial`;
   // Exclusive creation: a refusal means the file was already there and is not ours; success makes the file ours to remove.
   const fd = fs.openSync(partial, 'wx', 0o600);
+  let raced = false;
   try {
     try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
-    fs.renameSync(partial, target);
+    // A link fails if the name appeared meanwhile, so a verified file is never replaced; the winner is compared instead.
+    try { fs.linkSync(partial, target); } catch (error) { if (error.code !== 'EEXIST') throw error; raced = true; }
+    fs.rmSync(partial, { force: true });
+    if (raced) { sameAs(bytes); return false; }
   } catch (error) {
     try { fs.rmSync(partial, { force: true }); } catch { error.message += `; the partial copy ${partial} could not be removed`; }
     throw error;

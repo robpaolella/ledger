@@ -166,12 +166,20 @@ function claimName() {
     const previous = restoreGeneration(database);
     const next = previous === '' ? 1 : Number.isInteger(Number(previous)) ? Number(previous) + 1 : Date.now();
     const temp = `${count}.${process.pid}.partial`;
-    // Only what this run created is taken back: an earlier restore's marker, or a file already at the temporary name, is not ours.
+    // Only what this run created is taken back, so ownership starts when a file is opened for exclusive creation, before anything is written to it.
     let madeMarker = false; let madeTemp = false;
+    const create = (file, text, made, hook) => {
+      const fd = fs.openSync(file, 'wx', 0o600);
+      made();
+      try {
+        if (process.env.LEDGER_BACKUP_TOOLS_FAIL === hook) throw new Error('Injected failure (tests only)');
+        fs.writeFileSync(fd, text);
+      } finally { fs.closeSync(fd); }
+    };
     try {
-      if (!existed) { fs.writeFileSync(marker, String(process.pid), { mode: 0o600, flag: 'wx' }); madeMarker = true; }
+      if (!existed) create(marker, String(process.pid), () => { madeMarker = true; }, 'write-marker');
       // The count is published whole or not at all, so a failed write leaves the previous value (never an empty file a retry would count from zero).
-      fs.writeFileSync(temp, String(next), { mode: 0o600, flag: 'wx' }); madeTemp = true;
+      create(temp, String(next), () => { madeTemp = true; }, 'write-temp');
       if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'count') throw new Error('Injected failure (tests only)');
       if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'count-stuck') { // tests only: the marker this run wrote cannot be removed again
         fs.rmSync(marker); fs.mkdirSync(path.join(marker, 'inner'), { recursive: true });
@@ -322,7 +330,6 @@ async function restore(file) {
     if (held.placeholder && !published) for (const side of ['', '-journal']) fs.rmSync(`${database}${side}`, { force: true });
     for (const to of previous) fs.rmSync(to, { force: true });
     fs.rmSync(staged, { force: true });
-    fs.rmSync(`${database}.partial`, { force: true });
     // The marker stays while a swap is unresolved, and an earlier restore's marker stays until a swap has completed here.
     release(unresolved || (existed && !published));
   }

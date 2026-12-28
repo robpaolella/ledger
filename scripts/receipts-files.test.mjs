@@ -1476,6 +1476,66 @@ test('a marker this run wrote that cannot be removed again is named beside the o
   assert.deepEqual(values(database), ['one']);
 });
 
+for (const [hook, what] of [['write-marker', 'marker'], ['write-temp', 'temporary count file']]) {
+  test(`a ${what} created by this restore is removed when writing to it fails right after it was created`, () => {
+    const dir = scratch(); scripts(dir);
+    const data = path.join(dir, 'packages/server/data');
+    const database = path.join(data, 'ledger.db');
+    const live = liveDb(database, ['one']); live.close();
+    fs.mkdirSync(path.join(dir, 'backups'));
+    const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); older.close();
+    const out = spawnSync('bash', ['scripts/db-restore.sh', 'backups/older.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: hook } });
+    assert.notEqual(out.status, 0);
+    assert.match(out.stderr, /Injected failure/, 'the error that stopped the restore is the one reported');
+    assert.equal(fs.existsSync(`${database}.restore-lock`), false, 'no marker is left to stop Ledger starting');
+    assert.deepEqual(fs.readdirSync(data).filter(n => n.endsWith('.partial')), [], 'no temporary count file is left');
+    assert.deepEqual(values(database), ['one']);
+  });
+}
+
+test('a refused restore leaves a file already named like the database with .partial alone', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const live = liveDb(database, ['one']); live.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); older.close();
+  fs.writeFileSync(`${database}.partial`, 'not ours');
+  const out = spawnSync('bash', ['scripts/db-restore.sh', 'backups/older.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'count' } });
+  assert.notEqual(out.status, 0);
+  assert.equal(fs.readFileSync(`${database}.partial`, 'utf8'), 'not ours');
+});
+
+test('a file that appears at a picture name after the check and before publication is never replaced', () => {
+  const dir = scratch(); const from = path.join(dir, 'from'); const to = path.join(dir, 'to');
+  put(from, hash('a'), 'jpg', 'source');
+  const name = path.join(to, 'aa', `${hash('a')}.jpg`);
+  const real = fs.linkSync;
+  fs.linkSync = (a, b) => { fs.writeFileSync(b, 'someone else'); return real(a, b); };
+  const created = { files: [], dirs: [] };
+  try {
+    assert.throws(() => copyReceiptFiles(from, to, { created }), /differs from the original/);
+  } finally { fs.linkSync = real; }
+  assert.equal(fs.readFileSync(name, 'utf8'), 'someone else', 'the file that won the name keeps its bytes');
+  assert.deepEqual(created.files, [], 'a file this run did not publish is not recorded as its own');
+  assert.deepEqual(fs.readdirSync(path.dirname(name)).filter(n => n.endsWith('.partial')), [], 'the partial copy is removed');
+});
+
+test('a file with the same bytes that appears at a picture name before publication counts as already copied', () => {
+  const dir = scratch(); const from = path.join(dir, 'from'); const to = path.join(dir, 'to');
+  put(from, hash('a'), 'jpg', 'source');
+  const name = path.join(to, 'aa', `${hash('a')}.jpg`);
+  const real = fs.linkSync;
+  fs.linkSync = (a, b) => { fs.writeFileSync(b, fs.readFileSync(path.join(from, 'aa', `${hash('a')}.jpg`))); return real(a, b); };
+  const created = { files: [], dirs: [] }; const seen = new Set();
+  let added;
+  try { added = copyReceiptFiles(from, to, { created, seen }); } finally { fs.linkSync = real; }
+  assert.equal(added, 0);
+  assert.deepEqual(created.files, []);
+  assert.deepEqual([...seen], [path.join('aa', `${hash('a')}.jpg`)]);
+  assert.equal(fs.readFileSync(name, 'utf8'), 'source');
+});
+
 test('a folder is recorded as made only once it exists, with its new parents, and an existing one is not', () => {
   const dir = scratch(); const from = path.join(dir, 'from');
   put(from, hash('a'), 'jpg', 'one');
