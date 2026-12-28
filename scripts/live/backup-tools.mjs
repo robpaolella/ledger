@@ -5,7 +5,8 @@
 // and check the restored copy, save the current database with its pictures (the pair is verified before the
 // copy is kept), then check and copy in the backup's pictures (none may take the name of a picture a stopped
 // deletion set aside), swap, and undo the swap if it fails. A database whose last restore did not finish
-// (its marker file exists) is never backed up, imported or restored over.
+// (its marker file exists) is never backed up, imported or restored over, nor one a restore began on while it was
+// being read (its restore count changed); a restore refused or failed before its swap takes back the pictures it installed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
