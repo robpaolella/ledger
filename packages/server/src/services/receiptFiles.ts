@@ -281,7 +281,9 @@ export function openReceiptFile(root: string, sha256: string, kind: ReceiptKind,
  * Run once at startup, before any request: finish what an interrupted write or deletion left in
  * the receipts folder. A file set aside for deletion goes back when a receipt still refers to
  * it (the database change never committed) and is removed otherwise (it did, but the removal
- * did not finish); a half-written file is removed.
+ * did not finish); a half-written file is removed; so is a finished file no receipt refers to,
+ * which an upload that stopped between writing its files and saving its row leaves (backups keep
+ * their own copies of anything a receipt ever referred to).
  */
 export function recoverStagedFiles(root: string, isReferenced: (sha256: string) => boolean): { restored: number; removed: number } {
   const out = { restored: 0, removed: 0 };
@@ -300,6 +302,7 @@ export function recoverStagedFiles(root: string, isReferenced: (sha256: string) 
           if (isReferenced(removing[1].slice(0, 64)) && !fs.existsSync(original)) { fs.renameSync(file, original); out.restored++; continue; }
           fs.rmSync(file); out.removed++;
         } else if (name.endsWith('.partial')) { fs.rmSync(file); out.removed++; }
+        else if (/^[0-9a-f]{64}\.(?:jpg|png|webp|pdf|preview\.jpg)$/.test(name) && !isReferenced(name.slice(0, 64))) { fs.rmSync(file); out.removed++; }
       } catch (err) { console.error('Receipt file recovery failed for', file, err); }
     }
   }

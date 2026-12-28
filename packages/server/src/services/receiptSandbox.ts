@@ -19,7 +19,9 @@ const MODULE_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 export const WATCHDOG = String.raw`
 {
   const { Worker } = require('node:worker_threads');
-  new Worker('const { workerData: parent } = require("node:worker_threads"); setInterval(() => { if (process.ppid !== parent) process.kill(process.pid, "SIGKILL"); }, 1000);', { eval: true, workerData: process.ppid }).unref();
+  // The server that started this child, named at launch: a child started just as the server died
+  // would otherwise take its new, adoptive parent for the original one.
+  new Worker('const { workerData: parent } = require("node:worker_threads"); const alone = () => { if (process.ppid !== parent) process.kill(process.pid, "SIGKILL"); }; alone(); setInterval(alone, 1000);', { eval: true, workerData: Number(process.env.RECEIPT_PARENT_PID) }).unref();
 }
 `;
 
@@ -74,6 +76,11 @@ const running = new Set<ChildProcess>();
 export function stopAllSandboxes(): void { for (const child of running) child.kill('SIGKILL'); }
 process.once('exit', stopAllSandboxes);
 
+/** A stop signal ends the process without running its exit listeners; exiting from a handler does run them, which stops the children. The server calls this once at start. */
+export function stopSandboxesOnSignals(): void {
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => process.exit(0));
+}
+
 export class Sandbox {
   private live: Live | null = null;
   private next = 1;
@@ -86,6 +93,7 @@ export class Sandbox {
     if (this.live) return this.live;
     const child = spawn(process.execPath, ['--max-old-space-size=1536', '-e', this.source], {
       cwd: MODULE_ROOT, stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced',
+      env: { ...process.env, RECEIPT_PARENT_PID: String(process.pid) },
     });
     const live: Live = { process: child, pending: new Map() };
     running.add(child);

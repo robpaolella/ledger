@@ -29,7 +29,7 @@ describe('reading processes end with the server', () => {
   it('stops a child that cannot yield when the server dies without a chance to clean up', async () => {
     // A parent that starts a child with the real reading-process program, then stuck in a busy loop, and is killed outright.
     const parent = spawn(process.execPath, ['-e', `
-      const child = require('node:child_process').spawn(process.execPath, ['-e', process.argv[1] + '\\nfor (;;) {}'], { stdio: 'ignore' });
+      const child = require('node:child_process').spawn(process.execPath, ['-e', process.argv[1] + '\\nfor (;;) {}'], { stdio: 'ignore', env: { ...process.env, RECEIPT_PARENT_PID: String(process.pid) } });
       console.log(child.pid);
       setTimeout(() => process.kill(process.pid, 'SIGKILL'), 400);
     `, CHILD_SOURCE], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -47,11 +47,45 @@ describe('reading processes end with the server', () => {
   }, 20_000);
 });
 
+describe('a child that starts after its server has already gone', () => {
+  it('stops itself at once: the server it was started by is named at launch, not looked up later', async () => {
+    const gone = spawn(process.execPath, ['-e', '0']);
+    await new Promise((r) => gone.on('exit', r));
+    const child = spawn(process.execPath, ['-e', CHILD_SOURCE + '\nfor (;;) {}'], { stdio: 'ignore', env: { ...process.env, RECEIPT_PARENT_PID: String(gone.pid) } });
+    try {
+      await until(() => !alive(child.pid!), 4000);
+      expect(alive(child.pid!)).toBe(false);
+    } finally { if (alive(child.pid!)) process.kill(child.pid!, 'SIGKILL'); }
+  }, 20_000);
+
+  it('stops its reading children when the process is told to stop, through the handler the server installs', async () => {
+    const script = `
+      import { Sandbox, stopSandboxesOnSignals } from './src/services/receiptSandbox.ts';
+      stopSandboxesOnSignals();
+      const box = new Sandbox(0, "process.on('message', () => { for (;;) {} });");
+      box.call('busy', {}).catch(() => undefined);
+      setTimeout(() => { console.log(box.pid); }, 300);
+      setInterval(() => undefined, 1000);
+    `;
+    const server = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    server.stdout.on('data', (c) => { out += c; });
+    await until(() => /\d+\s*$/.test(out), 15_000);
+    const pid = Number(out.trim());
+    expect(alive(pid)).toBe(true);
+    const exited = new Promise<number | null>((r) => server.on('exit', (code) => r(code)));
+    server.kill('SIGTERM');
+    expect(await exited).toBe(0);
+    await until(() => !alive(pid), 3000);
+    expect(alive(pid)).toBe(false);
+  }, 30_000);
+});
+
 describe('files left half-done by a stop', () => {
   const sha = (c: string) => c.repeat(64);
   const prepared = (c: string) => ({ sha256: sha(c), kind: 'jpeg' as const, stored: Buffer.from(`original ${c}`), preview: Buffer.from(`preview ${c}`), width: 1, height: 1 });
 
-  it('puts back a set-aside picture a receipt still refers to, removes one whose deletion committed, and removes half-written files', () => {
+  it('puts back a set-aside picture a receipt still refers to, removes one whose deletion committed, half-written files, and finished files no receipt refers to', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipts-recover-'));
     writeReceiptFile(root, prepared('a')); // its receipt still exists
     writeReceiptFile(root, prepared('b')); // its receipt was deleted
@@ -59,9 +93,13 @@ describe('files left half-done by a stop', () => {
     fs.mkdirSync(path.join(root, 'cc'));
     fs.writeFileSync(path.join(root, 'cc', `${sha('c')}.jpg.4242.partial`), 'half');
     expect(fs.existsSync(path.join(root, 'aa', `${sha('a')}.jpg`))).toBe(false);
+    writeReceiptFile(root, prepared('d')); // an upload stopped after writing its files, before saving its receipt
+    writeReceiptFile(root, prepared('e')); // a saved receipt's files stay
 
-    const result = recoverStagedFiles(root, (s) => s === sha('a'));
-    expect(result).toEqual({ restored: 2, removed: 3 });
+    const result = recoverStagedFiles(root, (s) => s === sha('a') || s === sha('e'));
+    expect(result).toEqual({ restored: 2, removed: 5 });
+    expect(fs.readdirSync(path.join(root, 'dd'))).toEqual([]);
+    expect(fs.readdirSync(path.join(root, 'ee')).sort()).toEqual([`${sha('e')}.jpg`, `${sha('e')}.preview.jpg`]);
     expect(fs.readFileSync(path.join(root, 'aa', `${sha('a')}.jpg`), 'utf8')).toBe('original a');
     expect(fs.readFileSync(path.join(root, 'aa', `${sha('a')}.preview.jpg`), 'utf8')).toBe('preview a');
     expect(fs.readdirSync(path.join(root, 'bb'))).toEqual([]);
@@ -70,7 +108,7 @@ describe('files left half-done by a stop', () => {
 });
 
 describe('decoding', () => {
-  const jpeg = (seed: number) => sharp({ create: { width: 5000, height: 4000, channels: 3, noise: { type: 'gaussian', mean: 128 + seed, sigma: 30 } } }).jpeg({ quality: 70 }).toBuffer();
+  const jpeg = (seed: number) => sharp({ create: { width: 5000, height: 4000, channels: 3, background: { r: 128, g: 128, b: 128 }, noise: { type: 'gaussian', mean: 128 + seed, sigma: 30 } } }).jpeg({ quality: 70 }).toBuffer();
 
   it('runs one large decode at a time however many uploads arrive together', async () => {
     const pictures = await Promise.all([1, 2, 3].map(jpeg));

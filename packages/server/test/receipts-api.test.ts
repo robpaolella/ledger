@@ -731,6 +731,29 @@ describe('optional local vision model', () => {
     expect(r.readError).toMatch(/could not be checked/);
   });
 
+  it('attaches a model line to the built-in line it names, not to another at the same price, and leaves an unclear one alone', async () => {
+    const first = await textPicture(['CORNER DELI', 'BREAD 5.00', 'MILK 5.00', 'EGGS 3.00', 'TOTAL 20.00']);
+    replies = [
+      // Same prices, reverse order, and one purchase the built-in reader missed.
+      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'Milk 2%', amount: 5, taxed: false }, { description: 'Bread loaf', amount: 5, taxed: true }, { description: 'EGGS', amount: 3, taxed: false }, { description: 'JUICE', amount: 7, taxed: false }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'same-price.png', data: first }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r.items.map((i: Detail['items'][number]) => [i.description, i.taxed, i.source])).toEqual([['BREAD', true, 'builtin'], ['MILK', false, 'builtin'], ['EGGS', false, 'builtin'], ['JUICE', false, 'ai']]);
+
+    const second = await textPicture(['CORNER MART', 'BREAD 5.00', 'MILK 5.00', 'EGGS 3.00', 'TOTAL 20.00']);
+    replies = [
+      () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'ITEM ONE', amount: 5, taxed: true }, { description: 'ITEM TWO', amount: 5, taxed: false }, { description: 'JUICE', amount: 7, taxed: false }] }) }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const again = await post('editor', [{ name: 'unclear.png', data: second }]);
+    await waitForReads();
+    const u = (await call('viewer', 'GET', `/api/receipts/${again.body.data.receipts[0].id}`)).body.data;
+    expect(u.items.map((i: Detail['items'][number]) => [i.description, i.taxed])).toEqual([['BREAD', null], ['MILK', null], ['EGGS', null], ['JUICE', false]]);
+  });
+
   it('says so, and keeps what it has, when the item lines still do not add up', async () => {
     const one = await textPicture(['CORNER SHOP', 'PEARS 10.00', 'SUBTOTAL 99.00', 'TOTAL 99.00']);
     replies = [

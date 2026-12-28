@@ -6,7 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { lanUrls } from './network.mjs';
-import { copyReceiptFiles, missingPictures, pictureShortfall } from './receipts.mjs';
+import { copyReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
 
 process.umask(0o077);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -128,10 +128,10 @@ function prepareBuild() {
 }
 // Receipt files are named by their content and never change, so the backup is a mirror that only
 // adds what is missing; a receipt the person later deletes stays in the backup.
-function mirrorReceipts() {
+function mirrorReceipts(only, seen) {
   const from = path.join(dir, 'receipts');
   if (!fs.existsSync(from)) return 0;
-  try { return copyReceiptFiles(from, path.join(backups, 'receipts')); }
+  try { return copyReceiptFiles(from, path.join(backups, 'receipts'), { only, seen }); }
   catch (error) { fail(error.message); }
 }
 async function backup() {
@@ -142,17 +142,18 @@ async function backup() {
   const Database = createRequire(path.join(checkout, 'packages/server/package.json'))('better-sqlite3');
   const db = new Database(database, { readonly: true, fileMustExist: true });
   // Pictures once before the snapshot (one deleted meanwhile is still kept) and once after (new ones).
-  // A picture the snapshot refers to that was not already missing beforehand and is in neither
-  // folder was added and deleted in between: no backup is saved then.
-  const knownMissing = new Set(missingPictures(db, path.join(dir, 'receipts')));
-  let receipts = mirrorReceipts();
+  // Only pictures a receipt refers to are copied. A picture the snapshot refers to that this backup
+  // could not copy and that was not already missing was removed while it ran: no backup is saved then.
+  const seen = new Set();
+  const missing = new Set(missingPictures(db, path.join(dir, 'receipts')));
+  let receipts = mirrorReceipts(new Set(referencedPictures(db)), seen);
   try {
     await db.backup(`${target}.partial`);
     // The snapshot only appears, and older ones are only dropped, once the pictures are safe too.
-    receipts += mirrorReceipts();
     const copied = new Database(`${target}.partial`, { readonly: true });
     try {
-      const { incomplete, absent } = pictureShortfall(copied, path.join(dir, 'receipts'), path.join(backups, 'receipts'), knownMissing);
+      receipts += mirrorReceipts(new Set([...referencedPictures(copied), ...referencedPictures(db)]), seen);
+      const { incomplete, absent } = pictureShortfall(copied, path.join(dir, 'receipts'), path.join(backups, 'receipts'), { missing, seen });
       if (incomplete.length) fail(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
       if (absent.length) console.log(`Note: ${absent.length} receipt picture file(s) were already missing, so they are not in this backup.`);
     } finally { copied.close(); }

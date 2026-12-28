@@ -10,7 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { copyReceiptFiles, listReceiptFiles } from './live/receipts.mjs';
+import { copyReceiptFiles, listReceiptFiles, missingPictures, pictureShortfall } from './live/receipts.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const Database = createRequire(path.join(repo, 'packages/server/package.json'))('better-sqlite3');
@@ -72,6 +72,7 @@ test('backup captures rows still in the WAL, then restore brings database and pi
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
   const db = liveDb(path.join(data, 'ledger.db'), ['one', 'two']);
+  withPictureRow(db, hash('d'));
   put(path.join(data, 'receipts'), hash('d'), 'jpg', 'picture');
   assert.equal(fs.existsSync(path.join(data, 'ledger.db-wal')), true);
   const backup = run(dir, 'db-backup.sh');
@@ -341,10 +342,9 @@ test('a restore holds the database name from the start, also when there is no da
     const second = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
     assert.notEqual(second.status, 0);
     assert.match(second.stderr + second.stdout, /Another restore is running/);
-    // The server's start-up guard refuses too while the lock is held by a running restore.
-    const guard = spawnSync(process.execPath, ['--experimental-strip-types', '-e', `import(${JSON.stringify(path.join(repo, 'packages/server/src/services/restoreGuard.ts'))})`], { env: { ...process.env, DATABASE_PATH: path.join(data, 'ledger.db') }, encoding: 'utf8' });
-    assert.equal(guard.status, 1, guard.stderr);
-    assert.match(guard.stderr, /restore is replacing the database/);
+    const start = startServer(path.join(data, 'ledger.db'));
+    assert.equal(start.status, 1, start.stderr);
+    assert.match(start.stderr, /restore is replacing the database/);
   } finally {
     fs.writeFileSync(`${marker}2.go`, '');
   }
@@ -365,4 +365,111 @@ test('a lock left by a restore that died is taken over, and files kept by an ear
   assert.equal(out.status, 0, out.stderr + out.stdout);
   assert.equal(fs.readFileSync(path.join(data, 'ledger.db.previous'), 'utf8'), 'kept from an earlier failed restore');
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
+});
+
+/** The server's real start-up (its own source, through tsx) against a scratch database name; a refused start exits 1 at once. */
+function startServer(database) {
+  return spawnSync(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
+    cwd: path.join(repo, 'packages/server'), encoding: 'utf8', timeout: 60_000,
+    env: { ...process.env, DATABASE_PATH: database, PORT: '0', JWT_SECRET: 'x'.repeat(48), NODE_ENV: 'test' },
+  });
+}
+
+test('the server does not start after a restore died, and says to run the restore again', () => {
+  const dir = scratch(); fs.mkdirSync(path.join(dir, 'data'));
+  const database = path.join(dir, 'data', 'ledger.db');
+  fs.writeFileSync(`${database}.restore-lock`, '999999');
+  const start = startServer(database);
+  assert.equal(start.status, 1, start.stderr);
+  assert.match(start.stderr, /earlier restore did not finish/);
+});
+
+test('a restore that died with the database set aside is not taken over: it names the kept files', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), '999999');
+  fs.writeFileSync(path.join(data, 'ledger.db.20260101-1.previous'), 'the old database');
+  const out = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr + out.stdout, /ledger\.db\.20260101-1\.previous/);
+  assert.equal(fs.existsSync(path.join(data, 'ledger.db')), false);
+});
+
+test('three restores started together on a dead lock leave one finished restore, no half swap and no lock', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), '999999');
+  const results = await Promise.all([0, 1, 2].map(() => new Promise(resolve => {
+    const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let output = '';
+    child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+    child.stdin.end('y\n');
+    child.on('exit', code => resolve({ code, output }));
+  })));
+  for (const r of results) if (r.code !== 0) assert.match(r.output, /Another restore/, r.output);
+  assert.ok(results.some(r => r.code === 0), results.map(r => r.output).join('\n'));
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
+  assert.equal(fs.existsSync(path.join(data, 'ledger.db.restore-lock')), false);
+});
+
+test('while a restore runs with no database yet, a connection that gets past the guard meets a locked file', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
+  const marker = path.join(dir, 'staged.marker');
+  const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env: { ...env, LEDGER_BACKUP_TOOLS_PAUSE: marker }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  child.stdin.end('y\n');
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  for (let i = 0; i < 500 && !fs.existsSync(marker); i++) await new Promise(r => setTimeout(r, 20));
+  try {
+    assert.equal(fs.existsSync(marker), true, output);
+    assert.throws(() => { const other = new Database(path.join(data, 'ledger.db'), { timeout: 0 }); try { other.pragma('journal_mode = WAL'); other.exec('CREATE TABLE t (v TEXT)'); } finally { other.close(); } }, /SQLITE_BUSY|locked|busy/i);
+  } finally { fs.writeFileSync(`${marker}.go`, ''); }
+  assert.equal(await exited, 0, output);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
+});
+
+test('a copy file nobody verified this time is not accepted, even when it has contents and the live file is gone', () => {
+  const dir = scratch();
+  const original = path.join(dir, 'original'); const copy = path.join(dir, 'copy');
+  put(copy, hash('a'), 'jpg', 'older copy of other bytes');
+  const db = new Database(':memory:');
+  withPictureRow(db, hash('a'));
+  const name = path.join('aa', `${hash('a')}.jpg`);
+  assert.deepEqual(pictureShortfall(db, original, copy, { missing: new Set(), seen: new Set() }), { incomplete: [name], absent: [] });
+  assert.deepEqual(pictureShortfall(db, original, copy, { missing: new Set(), seen: new Set([name]) }), { incomplete: [], absent: [] });
+  db.close();
+});
+
+test('a picture set aside by a deletion that has not finished is not counted as already missing', () => {
+  const dir = scratch(); const original = path.join(dir, 'original');
+  put(original, hash('a'), 'jpg', 'x');
+  const name = path.join('aa', `${hash('a')}.jpg`);
+  fs.renameSync(path.join(original, name), path.join(original, 'aa', `${hash('a')}.jpg.99.removing.partial`));
+  const db = new Database(':memory:');
+  withPictureRow(db, hash('a'));
+  assert.deepEqual(missingPictures(db, original), []);
+  fs.rmSync(path.join(original, 'aa', `${hash('a')}.jpg.99.removing.partial`));
+  assert.deepEqual(missingPictures(db, original), [name]);
+  db.close();
+});
+
+test('a backup copies the pictures its database refers to, never a file an interrupted upload left behind', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const live = liveDb(path.join(data, 'ledger.db'), ['one']);
+  withPictureRow(live, hash('a')); live.close();
+  put(path.join(data, 'receipts'), hash('a'), 'jpg', 'kept');
+  put(path.join(data, 'receipts'), hash('b'), 'jpg', 'orphan');
+  const out = run(dir, 'db-backup.sh');
+  assert.equal(out.status, 0, out.stderr + out.stdout);
+  assert.deepEqual(listReceiptFiles(path.join(dir, 'backups/receipts')), [path.join('aa', `${hash('a')}.jpg`)]);
 });

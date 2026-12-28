@@ -187,15 +187,24 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // quantity and tax mark, and takes the model's tax mark only where it had none.
     const modelMade = new Set<ParsedItem>();
     const fromModel = (list: ParsedItem[]): ParsedItem[] => { for (const it of list) modelMade.add(it); return list; };
+    // A price alone does not say which purchase a model line is. It is matched to a built-in line only
+    // when that is the one line at that price on both sides, or when exactly one of the lines at that
+    // price shares a word with it; otherwise it is left out (neither attached to a line nor added),
+    // and the receipt can only be accepted if it adds up without it.
+    const wordsOf = (text: string): Set<string> => new Set((text.toLowerCase().match(/[a-z]{3,}/g) ?? []));
     const mergePage = (builtin: ParsedItem[], model: ParsedItem[]): ParsedItem[] => {
       const out = builtin.map((it) => ({ ...it }));
       const taken = new Set<number>();
       for (const line of model) {
-        const at = out.findIndex((it, k) => !taken.has(k) && !modelMade.has(it) && Math.abs(it.amount - line.amount) <= 0.005);
-        if (at >= 0) {
-          taken.add(at);
-          if (out[at].taxed === null) out[at].taxed = line.taxed;
-        } else out.push(...fromModel([{ ...line }]));
+        const samePrice = (it: { amount: number }) => Math.abs(it.amount - line.amount) <= 0.005;
+        const free = out.map((it, k) => k).filter((k) => !taken.has(k) && !modelMade.has(out[k]) && samePrice(out[k]));
+        if (!free.length) { out.push(...fromModel([{ ...line }])); continue; }
+        const lineWords = wordsOf(line.description);
+        const alike = free.filter((k) => [...wordsOf(out[k].description)].some((w) => lineWords.has(w)));
+        const only = free.length === 1 && model.filter(samePrice).length === 1 ? free[0] : alike.length === 1 ? alike[0] : -1;
+        if (only < 0) continue;
+        taken.add(only);
+        if (out[only].taxed === null) out[only].taxed = line.taxed;
       }
       return out;
     };

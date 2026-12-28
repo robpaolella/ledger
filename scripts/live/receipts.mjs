@@ -1,6 +1,6 @@
 // The one policy for copying receipt pictures between the data folder and a backup: only
 // ordinary files with the names Ledger gives them, in ordinary folders, written whole or not at
-// all, and never over a file that is already there (a name is the SHA-256 of its content).
+// all, and never over a file that is already there (a different file under the same name is refused).
 // Used by db-backup.sh, db-restore.sh and the live launcher.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,9 +34,14 @@ export function listReceiptFiles(root) {
   return found;
 }
 
-/** Copy what the destination lacks; returns how many files were added. Nothing is removed or replaced. */
-export function copyReceiptFiles(from, to) {
-  const files = listReceiptFiles(from);
+/**
+ * Copy what the destination lacks; returns how many files were added. Nothing is removed or replaced.
+ * `only` limits the copy to those names (a backup copies pictures a receipt refers to, never a file
+ * an interrupted upload left behind); `seen` collects every name that was copied or found identical
+ * to the source during this call, which is the only proof a backup accepts that a copy is whole.
+ */
+export function copyReceiptFiles(from, to, { only = null, seen = null } = {}) {
+  const files = listReceiptFiles(from).filter(relative => !only || only.has(relative));
   fs.mkdirSync(to, { recursive: true, mode: 0o700 });
   plain(to, true);
   let added = 0;
@@ -47,8 +52,9 @@ export function copyReceiptFiles(from, to) {
     const target = path.join(to, relative);
     if (fs.existsSync(target) || isLink(target)) {
       plain(target, false);
-      // A name is a content fingerprint, so a file with other bytes under it is an unfinished or damaged copy.
+      // A name hashes the uploaded bytes, not the stored re-encoded files, so only comparing the bytes shows a copy is whole.
       if (!fs.readFileSync(target).equals(fs.readFileSync(path.join(from, relative)))) throw new Error(`A receipt file in the destination differs from the original: ${target}`);
+      seen?.add(relative);
       continue;
     }
     const partial = `${target}.${process.pid}.partial`;
@@ -60,6 +66,7 @@ export function copyReceiptFiles(from, to) {
       fs.rmSync(partial, { force: true });
       throw error;
     }
+    seen?.add(relative);
     added++;
   }
   return added;
@@ -88,31 +95,37 @@ function ordinaryIn(root, name) {
   } catch { return false; }
 }
 
-/** What a database refers to that the original folder does not have as an ordinary file (pictures that already showed "Picture missing"). */
+/**
+ * What a database refers to that the original folder does not have as an ordinary file (pictures that
+ * already showed "Picture missing"). A file set aside by a deletion that has not finished (its
+ * receipt may still exist) is not counted as missing.
+ */
 export function missingPictures(db, original) {
-  return referencedPictures(db).filter(name => !ordinaryIn(original, name));
+  return referencedPictures(db).filter(name => !ordinaryIn(original, name) && !setAside(original, name));
 }
 
-/** The copy holds this file: an ordinary, non-empty file, and identical to the original while the original still exists. */
-function copyHolds(copy, original, name) {
-  if (!ordinaryIn(copy, name) || fs.statSync(path.join(copy, name)).size === 0) return false;
-  if (original && ordinaryIn(original, name)) return fs.readFileSync(path.join(copy, name)).equals(fs.readFileSync(path.join(original, name)));
-  return true;
+function setAside(root, name) {
+  try {
+    const dir = path.join(root, path.dirname(name));
+    return fs.readdirSync(dir).some(entry => entry.startsWith(`${path.basename(name)}.`) && entry.endsWith('.removing.partial'));
+  } catch { return false; }
 }
 
 /**
- * Compare what a database snapshot refers to with a copy of the pictures. `incomplete` are files
- * the copy lacks or holds differently although they should be there: a copy that must not be
- * published as complete. `absent` are files that were already missing before the snapshot was
- * taken (`knownMissing`, from missingPictures run beforehand), so no copy could have them; with
- * no `knownMissing` (a restore) a file the original folder lacks counts as absent.
+ * Compare what a database snapshot refers to with a copy of the pictures. `incomplete` are files the
+ * copy cannot be shown to hold whole: a copy that must not be published as complete. `absent` are
+ * files that were already missing before the snapshot was taken, so no copy could have them.
+ * With `known` ({ missing, seen }) a file counts as held only if this backup copied it, or found
+ * the copy identical to the live file, itself (`seen`); a name in a copy that nothing verified this
+ * time proves nothing, as its name is not a fingerprint of the stored bytes. Without `known` (a
+ * restore, which has nothing live to compare with) an ordinary, non-empty file in the copy counts.
  */
-export function pictureShortfall(db, original, copy, knownMissing = null) {
+export function pictureShortfall(db, original, copy, known = null) {
   const incomplete = [];
   const absent = [];
   for (const name of referencedPictures(db)) {
-    if (copyHolds(copy, original, name)) continue;
-    const gone = knownMissing ? knownMissing.has(name) : !(original && ordinaryIn(original, name));
+    if (known ? known.seen.has(name) && ordinaryIn(copy, name) : ordinaryIn(copy, name) && fs.statSync(path.join(copy, name)).size > 0) continue;
+    const gone = known ? known.missing.has(name) : !(original && ordinaryIn(original, name));
     (gone ? absent : incomplete).push(name);
   }
   return { incomplete, absent };
