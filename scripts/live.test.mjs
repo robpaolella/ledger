@@ -170,9 +170,13 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
     });
     await t.test('first copy, WAL-inclusive backup, health and LAN address', async () => {
       // A source whose last restore did not finish may lack changes set aside with it: it is not copied.
+      // The rows exist only in the write-ahead log, which an unfinished restore set aside beside the main file.
+      const aside = path.join(source, 'ledger.db-wal.20260101-1.previous');
+      fs.renameSync(path.join(source, 'ledger.db-wal'), aside);
       fs.writeFileSync(path.join(source, 'ledger.db.restore-lock'), '999999');
       const refused = run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env });
       fs.rmSync(path.join(source, 'ledger.db.restore-lock'));
+      fs.renameSync(aside, path.join(source, 'ledger.db-wal'));
       assert.equal(refused.status, 1);
       assert.match(refused.stderr, /did not finish/);
       assert.equal(fs.existsSync(live), false);
@@ -232,6 +236,27 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', `${picture}.jpg`), 'utf8'), 'synthetic receipt picture');
       assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', `${picture}.preview.jpg`), 'utf8'), 'synthetic reduced copy');
       assert.match(good(cli('stop')), /Ledger stopped/);
+    });
+    await t.test('a database whose restore did not finish is not backed up at start, nor when its restore begins during the backup', () => {
+      const marker = path.join(live, 'ledger.db.restore-lock');
+      const kept = path.join(live, 'ledger.db-wal.20260101-1.previous');
+      fs.writeFileSync(kept, 'synthetic kept log');
+      const count = () => fs.readdirSync(path.join(temp, 'backups')).filter(n => /^ledger-.*\.db$/.test(n)).length;
+      const before = count();
+      fs.writeFileSync(marker, '999999');
+      let result = cli('start');
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /did not finish/);
+      assert.equal(count(), before, 'no backup was published');
+      fs.rmSync(marker);
+      result = run('bash', [script, 'start'], { env: { ...env, LEDGER_LIVE_TEST_RESTORE_DURING_BACKUP: '1' } });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /did not finish/);
+      assert.equal(count(), before, 'a restore that began during the backup stops its publication');
+      assert.equal(fs.readdirSync(path.join(temp, 'backups')).some(n => n.endsWith('.partial')), false);
+      assert.equal(fs.existsSync(marker), true, 'the marker is left as the restore wrote it');
+      assert.equal(fs.readFileSync(kept, 'utf8'), 'synthetic kept log');
+      fs.rmSync(marker); fs.rmSync(kept);
     });
     await t.test('unrelated PID is never signalled; failed backup starts nothing', () => {
       unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });

@@ -44,7 +44,7 @@ async function snapshot(from, to) {
     fs.renameSync(partial, to);
   } finally {
     db.close();
-    fs.rmSync(partial, { force: true });
+    for (const side of ['', '-wal', '-shm', '-journal']) fs.rmSync(`${partial}${side}`, { force: true });
   }
 }
 
@@ -99,11 +99,13 @@ async function backup() {
     const added = first === null ? null : first + second;
     const { incomplete, absent } = shortfall(staged, receipts, copy, { missing, seen });
     if (incomplete.length) throw new Error(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
+    // A restore that began while this backup ran writes its marker before it swaps: seen now, the snapshot may be of a half-swapped database.
+    assertRestoreFinished(database);
     fs.renameSync(staged, target);
     console.log(`✓ Backed up to ${path.relative(process.cwd(), target)}`);
     if (added !== null) console.log(`✓ Receipt files backed up to backups/receipts (${added} new)`);
     if (absent.length) console.log(`Note: ${absent.length} receipt picture file(s) were already missing from the data folder, so they are not in this backup.`);
-  } finally { fs.rmSync(staged, { force: true }); }
+  } finally { for (const side of ['', '-wal', '-shm', '-journal']) fs.rmSync(`${staged}${side}`, { force: true }); }
 }
 
 /**
@@ -149,7 +151,7 @@ function claimName() {
     existed = fs.existsSync(marker);
     const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
     if (fs.existsSync(marker) && kept.length) {
-      throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. Put it back by name (remove the ".<time>-<process>.previous" ending), delete ${marker}, and run the restore again.`);
+      throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. Do not put one file back on its own, and never a -wal or -shm file beside another database: they only belong with the main file that has the same ".<time>-<process>.previous" ending. Recover that whole matching set by removing the ending, or the newest saved copy in backups/ledger-pre-restore-*.db with its pictures; keep the kept files until then. Then delete ${marker} and run the restore again.`);
     }
     fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
   } catch (error) { owner.close(); throw error; }
@@ -214,7 +216,12 @@ async function restore(file) {
       fs.writeFileSync(process.env.LEDGER_BACKUP_TOOLS_PAUSE, 'staged'); // tests only: lets a test try to open the database now
       while (!fs.existsSync(`${process.env.LEDGER_BACKUP_TOOLS_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
     }
-    if (incoming && fs.existsSync(path.join(data, 'receipts'))) assertNoStagedConflict(saved, path.join(data, 'receipts'), incoming);
+    assertRestoreFinished(source); // the source may have entered an unfinished restore while it was copied
+    // Only pictures the current database owns can be set aside for it: one a committed deletion left is removed at start-up.
+    if (incoming && !held.placeholder && fs.existsSync(path.join(data, 'receipts'))) {
+      const owned = new Set(referencedPictures(held.db));
+      assertNoStagedConflict(saved, path.join(data, 'receipts'), [...incoming].filter(name => owned.has(name)));
+    }
     fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
     // The current database and its pictures are saved before any picture from the backup is installed: an
     // incoming picture under the same name as one the current database still owns (also one set aside by a

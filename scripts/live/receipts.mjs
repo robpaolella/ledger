@@ -122,7 +122,12 @@ export function assertNoStagedConflict(from, live, names) {
   for (const name of names) {
     if (ordinaryIn(live, name)) continue;
     const staged = setAside(live, name);
-    if (staged && !fs.readFileSync(staged).equals(fs.readFileSync(path.join(from, name)))) {
+    if (!staged) continue;
+    // The staged name is read like any copied file: a link or special file is refused before it is opened.
+    plain(live, true);
+    plain(path.dirname(staged), true);
+    plain(staged, false);
+    if (!fs.readFileSync(staged).equals(fs.readFileSync(path.join(from, name)))) {
       throw new Error(`A receipt file in the backup differs from a picture this database still owns that a deletion set aside: ${name}; the database was not replaced.`);
     }
   }
@@ -188,7 +193,7 @@ export function pictureShortfall(db, original, copy, known = null) {
 /** Refuse a database whose last restore did not finish: its main file may lack changes set aside with it. */
 export function assertRestoreFinished(database) {
   if (fs.existsSync(`${database}.restore-lock`)) {
-    throw new Error(`An earlier restore of ${database} did not finish, so it cannot be used as it is; put its kept files back (see ${database}.restore-lock) or run the restore again.`);
+    throw new Error(`An earlier restore of ${database} did not finish, so it cannot be used as it is (see ${database}.restore-lock): its main file may lack changes kept in a file set aside with it. Recover a matching database set or a saved pre-restore copy first.`);
   }
 }
 

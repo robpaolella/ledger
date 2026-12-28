@@ -159,6 +159,7 @@ async function backup() {
   let receipts = mirrorReceipts(new Set(referencedPictures(db)), seen);
   try {
     await db.backup(`${target}.partial`);
+    if (process.env.LEDGER_LIVE_TEST_RESTORE_DURING_BACKUP) fs.writeFileSync(`${database}.restore-lock`, '999999'); // tests only: a restore begins now
     // The snapshot only appears, and older ones are only dropped, once the pictures are safe too.
     const copied = new Database(`${target}.partial`, { readonly: true });
     try {
@@ -167,6 +168,7 @@ async function backup() {
       if (incomplete.length) fail(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
       if (absent.length) console.log(`Note: ${absent.length} receipt picture file(s) were already missing, so they are not in this backup.`);
     } finally { copied.close(); }
+    try { assertRestoreFinished(database); } catch (error) { fail(error.message); } // a restore that began during the backup
     fs.renameSync(`${target}.partial`, target);
   } finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
   const files = fs.readdirSync(backups).filter(name => /^ledger-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-\d+\.db$/.test(name)).sort().reverse();

@@ -24,7 +24,7 @@ if (dbPath !== ':memory:') {
   try { owner.exec('BEGIN EXCLUSIVE'); } catch {
     refuse(`Another Ledger is running or starting on this database, or a restore is replacing it (${dbPath}.owner-lock). Start Ledger again when it has finished.`);
   }
-  if (fs.existsSync(marker)) refuse(`An earlier restore did not finish (${marker}); the database may be half swapped. Run the restore again before starting Ledger.`);
+  if (fs.existsSync(marker)) refuse(`An earlier restore did not finish (${marker}); the database may be half swapped, and files of the previous database may be kept beside it. Do not start Ledger on a mix of old and new files: recover a matching database set or the newest pre-restore copy in backups/, then run the restore again.`);
 }
 
 /** Kept referenced for the life of the process: closing or collecting the connection would drop the lock. */
