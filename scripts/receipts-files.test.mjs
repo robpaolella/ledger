@@ -1158,6 +1158,39 @@ for (const variant of ['a marker appears', 'a restore of the source began and en
   });
 }
 
+test('a settled restore source that is replaced while it is staged, its matched old log set aside, and then recovered before the last check, is refused with the destination and its pictures intact', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const current = liveDb(database, ['current']); current.close();
+  put(path.join(data, 'receipts'), hash('a'), 'jpg', 'already here');
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const source = path.join(dir, 'backups/ledger-1.db');
+  const old = liveDb(source, ['staged from this']);
+  old.prepare('INSERT INTO t VALUES (?)').run('only in the old log');
+  put(path.join(dir, 'backups/receipts'), hash('b'), 'jpg', 'incoming');
+  const replacement = scratch();
+  const swapped = liveDb(path.join(replacement, 'ledger.db'), ['replacement']); swapped.close();
+  const logBytes = fs.readFileSync(`${source}-wal`);
+  const result = await restorePausedBeforeSwap(dir, 'backups/ledger-1.db', () => {
+    // The restore has staged what it read; now a restore of the source runs: old pair set aside, replacement in, marker and count written.
+    for (const side of ['', '-wal', '-shm']) if (fs.existsSync(`${source}${side}`)) fs.renameSync(`${source}${side}`, `${source}${side}.20260101-1.previous`);
+    fs.copyFileSync(path.join(replacement, 'ledger.db'), source);
+    fs.writeFileSync(`${source}.restore-lock`, '999999');
+    fs.writeFileSync(`${source}.restore-count`, '1');
+    assert.equal(fs.readFileSync(`${source}-wal.20260101-1.previous`).equals(logBytes), true, 'the old log is kept whole beside the replacement');
+    // Recovery finishes: everything it kept and the marker go before the restore's last check.
+    for (const side of ['', '-wal', '-shm']) fs.rmSync(`${source}${side}.20260101-1.previous`, { force: true });
+    fs.rmSync(`${source}.restore-lock`);
+  });
+  old.close();
+  assert.notEqual(result.code, 0, result.output);
+  assert.match(result.output, /ran while it was being read/);
+  assert.deepEqual(values(database), ['current']);
+  assert.deepEqual(listReceiptFiles(path.join(data, 'receipts')), [path.join('aa', `${hash('a')}.jpg`)], 'only the picture that was there before');
+  assert.equal(fs.existsSync(`${database}.restore-lock`), false);
+});
+
 test('a retry after a first restore that stopped before its swap does not save the empty stand-in as the current database', () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
