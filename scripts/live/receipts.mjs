@@ -162,12 +162,20 @@ export function copySetAside(from, to, names, { seen = null } = {}) {
   return added;
 }
 
+/**
+ * The file a deletion set aside for `name`, named as start-up recognizes it (`<name>.<process number>.removing.partial`);
+ * null when there is none, and an error when the receipts folder or its shard is not an ordinary folder.
+ */
 function setAside(root, name) {
-  try {
-    const dir = path.join(root, path.dirname(name));
-    const entry = fs.readdirSync(dir).find(e => e.startsWith(`${path.basename(name)}.`) && e.endsWith('.removing.partial'));
-    return entry ? path.join(dir, entry) : null;
-  } catch { return null; }
+  const dir = path.join(root, path.dirname(name));
+  for (const folder of [root, dir]) {
+    let stat;
+    try { stat = fs.lstatSync(folder); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    if (!stat.isDirectory()) throw new Error(`Expected an ordinary folder, not a link or special file: ${folder}`);
+  }
+  const base = `${path.basename(name)}.`;
+  const entry = fs.readdirSync(dir).find(e => e.startsWith(base) && /^\d+\.removing\.partial$/.test(e.slice(base.length)));
+  return entry ? path.join(dir, entry) : null;
 }
 
 /**
@@ -190,10 +198,12 @@ export function pictureShortfall(db, original, copy, known = null) {
   return { incomplete, absent };
 }
 
+export const RECOVERY = "Keep the marker and every kept file as they are. A kept ledger.db file together with the -wal and -shm files that share its ending is the previous database; a kept -wal or -shm file alone is not usable, and a kept database holding only a table named restore_placeholder is just the empty stand-in a first restore held, not data. Recover the previous database only from a complete matching set, or from the saved copy backups/ledger-pre-restore-*.db made by that same restore if it got that far. If neither exists, move the kept files and the marker into a folder of your own (do not delete them) and run the restore again from the backup file you chose.";
+
 /** Refuse a database whose last restore did not finish: its main file may lack changes set aside with it. */
 export function assertRestoreFinished(database) {
   if (fs.existsSync(`${database}.restore-lock`)) {
-    throw new Error(`An earlier restore of ${database} did not finish, so it cannot be used as it is (see ${database}.restore-lock): its main file may lack changes kept in a file set aside with it. Recover a matching database set or a saved pre-restore copy first.`);
+    throw new Error(`An earlier restore of ${database} did not finish, so it cannot be used as it is (see ${database}.restore-lock): its main file may lack changes kept in a file set aside with it. ${RECOVERY}`);
   }
 }
 

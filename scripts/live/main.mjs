@@ -159,7 +159,10 @@ async function backup() {
   let receipts = mirrorReceipts(new Set(referencedPictures(db)), seen);
   try {
     await db.backup(`${target}.partial`);
-    if (process.env.LEDGER_LIVE_TEST_RESTORE_DURING_BACKUP) fs.writeFileSync(`${database}.restore-lock`, '999999'); // tests only: a restore begins now
+    if (process.env.LEDGER_LIVE_TEST_PAUSE) { // tests only: wait here, with the snapshot taken, until `<file>.go` exists
+      fs.writeFileSync(process.env.LEDGER_LIVE_TEST_PAUSE, 'snapshotted');
+      while (!fs.existsSync(`${process.env.LEDGER_LIVE_TEST_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
+    }
     // The snapshot only appears, and older ones are only dropped, once the pictures are safe too.
     const copied = new Database(`${target}.partial`, { readonly: true });
     try {

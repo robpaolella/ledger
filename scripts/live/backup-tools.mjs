@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { assertNoStagedConflict, assertRestoreFinished, copyReceiptFiles, listReceiptFiles, mirrorReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
+import { RECOVERY, assertNoStagedConflict, assertRestoreFinished, copyReceiptFiles, listReceiptFiles, mirrorReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './receipts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const Database = createRequire(process.env.LEDGER_SQLITE_FROM ?? path.join(here, '../../packages/server/package.json'))('better-sqlite3');
@@ -151,7 +151,7 @@ function claimName() {
     existed = fs.existsSync(marker);
     const kept = fs.readdirSync(data).filter(name => /^ledger\.db(-wal|-shm)?\..*\.previous$/.test(name));
     if (fs.existsSync(marker) && kept.length) {
-      throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. Do not put one file back on its own, and never a -wal or -shm file beside another database: they only belong with the main file that has the same ".<time>-<process>.previous" ending. Recover that whole matching set by removing the ending, or the newest saved copy in backups/ledger-pre-restore-*.db with its pictures; keep the kept files until then. Then delete ${marker} and run the restore again.`);
+      throw new Error(`An earlier restore stopped part-way and files of the previous database are kept as ${kept.map(name => path.join(data, name)).join(', ')}. ${RECOVERY}`);
     }
     fs.writeFileSync(marker, String(process.pid), { mode: 0o600 });
   } catch (error) { owner.close(); throw error; }
@@ -193,6 +193,7 @@ function publish(staged) {
 async function restore(file) {
   const source = path.resolve(file);
   plainFile(source);
+  assertRestoreFinished(source); // refused before SQLite opens it: its main file may lack changes set aside with it
   verified(source);
   const saved = path.join(path.dirname(source), 'receipts');
   const hasPictures = fs.existsSync(saved);
@@ -248,6 +249,7 @@ async function restore(file) {
     }
     const added = hasPictures ? copyReceiptFiles(saved, path.join(data, 'receipts'), { only: incoming }) : 0;
     const { absent } = shortfall(staged, null, path.join(data, 'receipts'));
+    assertRestoreFinished(source); // still settled after its last read, so what was staged and copied is what is published
     try { previous = publish(staged); } catch (error) { unresolved = Boolean(error.unresolved); throw error; }
     published = true;
     if (process.env.LEDGER_BACKUP_TOOLS_PAUSE_SWAPPED) { // tests only: stop after the swap, before the old files are cleaned up

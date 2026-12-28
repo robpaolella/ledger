@@ -11,7 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { copyReceiptFiles, listReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './live/receipts.mjs';
+import { assertNoStagedConflict, copyReceiptFiles, copySetAside, listReceiptFiles, missingPictures, pictureShortfall, referencedPictures } from './live/receipts.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const Database = createRequire(path.join(repo, 'packages/server/package.json'))('better-sqlite3');
@@ -918,11 +918,12 @@ for (const variant of ['jpg', 'preview.jpg']) {
 }
 
 /** A database whose last restore died after setting its write-ahead log aside: the rows exist only in that log, which is copied from a live database. */
-function unfinishedRestore(dir) {
+function unfinishedRestore(dir, { picture = false } = {}) {
   const data = path.join(dir, 'packages/server/data');
   const database = path.join(data, 'ledger.db');
   const origin = path.join(dir, 'origin'); fs.mkdirSync(origin);
   const live = liveDb(path.join(origin, 'ledger.db'), ['before the log']);
+  if (picture) withPictureRow(live, hash('c'));
   live.pragma('wal_checkpoint(TRUNCATE)');
   live.prepare('INSERT INTO t VALUES (?)').run('only in the log');
   fs.copyFileSync(path.join(origin, 'ledger.db'), database);
@@ -940,10 +941,9 @@ const bytesOf = (...files) => files.map(f => fs.readFileSync(f).toString('hex'))
 
 test('a database that is unfinished-restore marked, with rows only in its kept log, is not backed up, restored over or used as a restore source, and its recovery files keep their bytes', () => {
   const dir = scratch(); scripts(dir);
-  const { database, data, kept } = unfinishedRestore(dir);
+  const { database, data, kept } = unfinishedRestore(dir, { picture: true });
   fs.mkdirSync(path.join(dir, 'backups'));
   const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
-  const owner = new Database(database); withPictureRow(owner, hash("c")); owner.close();
   put(path.join(data, 'receipts'), hash('c'), 'jpg', 'a picture a receipt owns');
   const before = bytesOf(database, kept, `${database}.restore-lock`);
   const names = fs.readdirSync(data).filter(n => !n.endsWith('.owner-lock')).sort();
@@ -954,10 +954,11 @@ test('a database that is unfinished-restore marked, with rows only in its kept l
   const restore = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
   assert.notEqual(restore.status, 0);
   assert.match(restore.stderr, /stopped part-way/);
-  assert.match(restore.stderr, /matching set|matching/);
-  // The same files as a restore source: the marker beside a source database whose log is set aside.
+  assert.match(restore.stderr, /complete matching set/);
+  assert.doesNotMatch(restore.stderr, /put it back by name|Put one/i);
+  // As a restore source it is refused before SQLite opens it: a main file that is no database still gives the marker's refusal.
   const source = path.join(dir, 'source'); fs.mkdirSync(source);
-  fs.copyFileSync(database, path.join(source, 'ledger.db'));
+  fs.writeFileSync(path.join(source, 'ledger.db'), 'not a database');
   fs.copyFileSync(kept, path.join(source, 'ledger.db-wal.20260101-1.previous'));
   fs.writeFileSync(path.join(source, 'ledger.db.restore-lock'), '999999');
   const fresh = scratch(); scripts(fresh);
@@ -971,20 +972,91 @@ test('a database that is unfinished-restore marked, with rows only in its kept l
   assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.endsWith('.db') && n !== 'ledger-1.db'), [], 'nothing usable-looking was published');
 });
 
-test('a restore that begins while a backup runs is seen before the backup is published', async () => {
+test('a restore that replaces the database while a backup runs is seen before the backup is published', async () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
-  const live = liveDb(path.join(data, 'ledger.db'), ['one']);
+  const database = path.join(data, 'ledger.db');
+  const live = liveDb(database, ['one']);
+  const elsewhere = scratch(); scripts(elsewhere);
+  const pair = unfinishedRestore(elsewhere); // a matched replacement database and log, built in another folder
   const marker = path.join(dir, 'pause');
+  let after = null;
   const result = await pausedRun(dir, 'db-backup.sh', [], marker, 'LEDGER_BACKUP_TOOLS_BACKUP_PAUSE', ['mirrored', 'snapshotted'], stage => {
-    if (stage === 'snapshotted') fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), '999999'); // its marker appears once the snapshot is taken
+    if (stage !== 'snapshotted') return;
+    // The restore replaces the name once the snapshot is taken, and stops before its cleanup finished.
+    for (const side of ['', '-wal', '-shm']) if (fs.existsSync(`${database}${side}`)) fs.renameSync(`${database}${side}`, `${database}${side}.20260101-1.previous`);
+    fs.copyFileSync(pair.database, database);
+    fs.writeFileSync(`${database}.restore-lock`, '999999');
+    fs.rmSync(`${database}.20260101-1.previous`); // the interrupted cleanup removed the old main file first
+    fs.copyFileSync(pair.kept, `${database}-wal.20260101-2.previous`);
+    after = bytesOf(database, `${database}-wal.20260101-2.previous`, `${database}.restore-lock`);
   });
   assert.notEqual(result.code, 0, result.output());
   assert.match(result.output(), /did not finish/);
   assert.equal(backupFileOrNone(dir), undefined);
   assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.includes('.staged')), []);
-  assert.equal(fs.existsSync(path.join(data, 'ledger.db.restore-lock')), true, 'the marker is not touched');
+  assert.deepEqual(bytesOf(database, `${database}-wal.20260101-2.previous`, `${database}.restore-lock`), after, 'the marker and recovery files are as the restore left them');
   live.close();
+});
+
+test('an interrupted first restore whose only kept file is the empty stand-in is refused with guidance that does not name it as the old database, and nothing is touched', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const restored = liveDb(database, ['restored']); restored.close();
+  const stand = new Database(`${database}.20260101-1.previous`); stand.exec('CREATE TABLE restore_placeholder (x)'); stand.close();
+  fs.writeFileSync(`${database}.restore-lock`, '999999');
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const other = liveDb(path.join(dir, 'backups/ledger-1.db'), ['again']); other.close();
+  const files = [database, `${database}.20260101-1.previous`, `${database}.restore-lock`];
+  const before = bytesOf(...files);
+  const out = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr, /restore_placeholder is just|table named restore_placeholder/);
+  assert.match(out.stderr, /move the kept files and the marker into a folder of your own/);
+  assert.deepEqual(bytesOf(...files), before);
+  assert.deepEqual(values(database), ['restored']);
+});
+
+test('a restore source whose marker is removed is accepted again, and one that still carries it is refused before it is opened', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const current = liveDb(database, ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const source = path.join(dir, 'backups/ledger-1.db');
+  const good = liveDb(source, ['restored']); good.close();
+  fs.writeFileSync(`${source}.restore-lock`, '999999');
+  const refused = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /did not finish/);
+  assert.deepEqual(values(database), ['current']);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).filter(n => n.startsWith('ledger-pre-restore')), []);
+  fs.rmSync(`${source}.restore-lock`);
+  const accepted = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(values(database), ['restored']);
+});
+
+test('a staged name startup would not recognize is neither compared, copied nor counted as set aside, and a linked shard is refused before it is listed', () => {
+  const dir = scratch();
+  const live = path.join(dir, 'live'); const incoming = path.join(dir, 'incoming'); const backup = path.join(dir, 'copy');
+  for (const root of [live, incoming]) fs.mkdirSync(path.join(root, 'aa'), { recursive: true });
+  const name = path.join('aa', `${hash('a')}.jpg`);
+  fs.writeFileSync(path.join(live, 'aa', `${hash('a')}.jpg.notanumber.removing.partial`), 'not a deletion start-up recognizes');
+  fs.writeFileSync(path.join(incoming, name), 'incoming');
+  assertNoStagedConflict(incoming, live, [name]); // nothing is set aside under this name, so nothing conflicts
+  assert.equal(copySetAside(live, backup, [name]), 0);
+  const db = new Database(':memory:'); withPictureRow(db, hash('a'));
+  assert.deepEqual(missingPictures(db, live), [name]);
+  db.close();
+  fs.writeFileSync(path.join(live, 'aa', `${hash('a')}.jpg.4242.removing.partial`), 'set aside');
+  assert.throws(() => assertNoStagedConflict(incoming, live, [name]), /still owns/);
+  fs.rmSync(path.join(live, 'aa'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'elsewhere')); fs.writeFileSync(path.join(dir, 'elsewhere', `${hash('a')}.jpg.4242.removing.partial`), 'outside the store');
+  fs.symlinkSync(path.join(dir, 'elsewhere'), path.join(live, 'aa'));
+  assert.throws(() => assertNoStagedConflict(incoming, live, [name]), /ordinary folder/);
+  assert.throws(() => copySetAside(live, backup, [name]), /ordinary folder/);
 });
 
 test('a restore source that enters an unfinished restore while it is being staged is refused before anything is saved or replaced', async () => {

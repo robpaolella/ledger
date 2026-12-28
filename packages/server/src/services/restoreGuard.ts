@@ -24,7 +24,7 @@ if (dbPath !== ':memory:') {
   try { owner.exec('BEGIN EXCLUSIVE'); } catch {
     refuse(`Another Ledger is running or starting on this database, or a restore is replacing it (${dbPath}.owner-lock). Start Ledger again when it has finished.`);
   }
-  if (fs.existsSync(marker)) refuse(`An earlier restore did not finish (${marker}); the database may be half swapped, and files of the previous database may be kept beside it. Do not start Ledger on a mix of old and new files: recover a matching database set or the newest pre-restore copy in backups/, then run the restore again.`);
+  if (fs.existsSync(marker)) refuse(`An earlier restore did not finish (${marker}); the database may be half swapped. Do not start Ledger on a mix of old and new files. Keep the marker and every kept file as they are. A kept ledger.db file together with the -wal and -shm files that share its ending is the previous database; a kept -wal or -shm file alone is not usable, and a kept database holding only a table named restore_placeholder is just the empty stand-in a first restore held, not data. Recover the previous database only from a complete matching set, or from the saved copy backups/ledger-pre-restore-*.db made by that same restore if it got that far. If neither exists, move the kept files and the marker into a folder of your own (do not delete them) and run the restore again from the backup file you chose.`);
 }
 
 /** Kept referenced for the life of the process: closing or collecting the connection would drop the lock. */

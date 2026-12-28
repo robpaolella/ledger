@@ -237,29 +237,76 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', `${picture}.preview.jpg`), 'utf8'), 'synthetic reduced copy');
       assert.match(good(cli('stop')), /Ledger stopped/);
     });
-    await t.test('a database whose restore did not finish is not backed up at start, nor when its restore begins during the backup', () => {
+    await t.test('a database whose restore did not finish is not backed up at start, nor when its restore replaces the database during the backup', async () => {
+      // A matched pair: the main file lacks a row that only its write-ahead log holds.
+      const pair = path.join(temp, 'pair');
+      fs.mkdirSync(pair);
+      const origin = new Database(path.join(pair, 'ledger.db'));
+      origin.pragma('journal_mode = WAL');
+      origin.pragma('wal_autocheckpoint = 0');
+      origin.exec('CREATE TABLE pair_t (v TEXT)');
+      origin.pragma('wal_checkpoint(TRUNCATE)');
+      fs.copyFileSync(path.join(pair, 'ledger.db'), path.join(pair, 'main.bin'));
+      origin.prepare('INSERT INTO pair_t VALUES (?)').run('only in the log');
+      fs.copyFileSync(path.join(pair, 'ledger.db-wal'), path.join(pair, 'log.bin'));
+      origin.close();
+      const rows = folder => { const db = new Database(path.join(folder, 'ledger.db'), { readonly: true }); try { return db.prepare('SELECT v FROM pair_t').all().length; } finally { db.close(); } };
+      const together = path.join(temp, 'pair-together');
+      fs.mkdirSync(together);
+      fs.copyFileSync(path.join(pair, 'main.bin'), path.join(together, 'ledger.db'));
+      assert.equal(rows(together), 0, 'the main file alone lacks the row');
+      fs.copyFileSync(path.join(pair, 'log.bin'), path.join(together, 'ledger.db-wal'));
+      assert.equal(rows(together), 1, 'the log holds the row');
+
       const marker = path.join(live, 'ledger.db.restore-lock');
       const kept = path.join(live, 'ledger.db-wal.20260101-1.previous');
-      fs.writeFileSync(kept, 'synthetic kept log');
+      const main = path.join(live, 'ledger.db');
+      const originalMain = fs.readFileSync(main);
       const count = () => fs.readdirSync(path.join(temp, 'backups')).filter(n => /^ledger-.*\.db$/.test(n)).length;
+      const bytes = file => fs.readFileSync(file).toString('hex');
       const before = count();
       const mirrored = path.join(temp, 'backups/receipts/ab', `ab${'0'.repeat(62)}.preview.jpg`);
-      fs.rmSync(mirrored);
-      fs.writeFileSync(marker, '999999');
-      let result = cli('start');
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /did not finish/);
-      assert.equal(count(), before, 'no backup was published');
-      assert.equal(fs.existsSync(mirrored), false, 'no picture was copied before the refusal');
-      fs.rmSync(marker);
-      result = run('bash', [script, 'start'], { env: { ...env, LEDGER_LIVE_TEST_RESTORE_DURING_BACKUP: '1' } });
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /did not finish/);
-      assert.equal(count(), before, 'a restore that began during the backup stops its publication');
-      assert.equal(fs.readdirSync(path.join(temp, 'backups')).some(n => n.endsWith('.partial')), false);
-      assert.equal(fs.existsSync(marker), true, 'the marker is left as the restore wrote it');
-      assert.equal(fs.readFileSync(kept, 'utf8'), 'synthetic kept log');
-      fs.rmSync(marker); fs.rmSync(kept);
+      try {
+        // Already marked when the backup starts.
+        fs.rmSync(mirrored);
+        fs.copyFileSync(path.join(pair, 'main.bin'), main);
+        fs.copyFileSync(path.join(pair, 'log.bin'), kept);
+        fs.writeFileSync(marker, '999999');
+        const sets = [main, kept, marker].map(bytes);
+        let result = cli('start');
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /did not finish/);
+        assert.equal(count(), before, 'no backup was published');
+        assert.equal(fs.existsSync(mirrored), false, 'no picture was copied before the refusal');
+        assert.deepEqual([main, kept, marker].map(bytes), sets, 'the recovery files keep their bytes');
+        fs.rmSync(marker); fs.rmSync(kept);
+        fs.writeFileSync(main, originalMain);
+
+        // A restore replaces the database after the backup's snapshot, and its cleanup is interrupted.
+        const flag = path.join(temp, 'launcher-pause');
+        const child = spawn('bash', [script, 'start'], { env: { ...env, LEDGER_LIVE_TEST_PAUSE: flag }, stdio: ['ignore', 'pipe', 'pipe'] });
+        let errors = '';
+        child.stderr.on('data', c => { errors += c; });
+        const exited = new Promise(resolve => child.on('exit', resolve));
+        try {
+          for (let i = 0; i < 1500 && !fs.existsSync(flag); i++) await new Promise(resolve => setTimeout(resolve, 20));
+          assert.equal(fs.existsSync(flag), true, errors);
+          fs.renameSync(main, `${main}.20260101-1.previous`); // the old database set aside
+          fs.copyFileSync(path.join(pair, 'main.bin'), main); // the replacement
+          fs.copyFileSync(path.join(pair, 'log.bin'), kept); // its old log is kept
+          fs.rmSync(`${main}.20260101-1.previous`); // the interrupted cleanup removed the old main file first
+          fs.writeFileSync(marker, '999999');
+        } finally { fs.writeFileSync(`${flag}.go`, ''); }
+        const marked = [main, kept, marker].map(bytes);
+        assert.equal(await exited, 1, errors);
+        assert.match(errors, /did not finish/);
+        assert.equal(count(), before, 'a restore that replaced the database during the backup stops its publication');
+        assert.equal(fs.readdirSync(path.join(temp, 'backups')).some(n => n.endsWith('.partial')), false);
+        assert.deepEqual([main, kept, marker].map(bytes), marked, 'the marker and recovery files are as the restore left them');
+      } finally {
+        fs.rmSync(marker, { force: true }); fs.rmSync(kept, { force: true });
+        fs.writeFileSync(main, originalMain);
+      }
     });
     await t.test('unrelated PID is never signalled; failed backup starts nothing', () => {
       unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
