@@ -12,12 +12,13 @@ import {
 } from '../src/services/receiptMatch.js';
 import { cardClue, loadCardBook, recordEvidence } from '../src/services/receiptCards.js';
 import { setConfig } from '../src/services/appConfig.js';
+import { parseReceiptText } from '../src/services/receiptParser.js';
 import { resetReading } from '../src/services/receipts.js';
 
 // Intent (LEDG-41 receipt-matching, amended by LEDG-49 "Wallet receipts can match with no setup by
 // learning each phone's number"): a receipt attaches to a posted charge by itself only when amount
-// and date agree plus the card or the store, nothing contradicts and nothing is as good; phone-wallet
-// numbers are learned from matches and forgotten when the match is undone. All names, stores and
+// and date agree plus the store (or, for a purchase but never a refund, the card), nothing
+// contradicts and nothing is as good; phone-wallet numbers are learned from matches and forgotten when the match is undone. All names, stores and
 // numbers below are made up.
 
 const TODAY = '2026-12-20';
@@ -420,6 +421,22 @@ describe('what has to agree', () => {
     const genuine = charge(a, '2026-12-19', -25.7, 'SAMPLE TACOS');
     expect(run().matched).toBe(1);
     expect(matchOf(r)?.t).toBe(genuine);
+  });
+
+  it('takes a parsed wrapped cash slip nowhere and teaches only the bank tender\'s digits when gift digits come first', () => {
+    const a = account('Sample Checking');
+    charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const slip = (...tender: string[]) => parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 25.70 N', 'TOTAL 25.70', ...tender].join('\n'));
+    const cash = slip('CASH', 'AMOUNT 25.70');
+    const rc = receipt({ date: '2026-12-19', tender: cash.tender, cardCharge: cash.cardCharge, digits: cash.cardLastFour });
+    expect(run().matched).toBe(0);
+    expect(matchOf(rc)).toBeUndefined();
+
+    const mixed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 25.70 N', 'TOTAL 55.70', 'GIFT CARD 30.00', 'CARD ****1234', 'DEBIT ****1111', 'AMOUNT 25.70'].join('\n'));
+    const rm = receipt({ tender: mixed.tender, cardCharge: mixed.cardCharge, digits: mixed.cardLastFour, total: 55.7, date: '2026-12-19' });
+    expect(run().matched).toBe(1);
+    expect(matchOf(rm)).toBeDefined();
+    expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(rm) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
   });
 
   it('stops looking 60 days after the purchase and leaves the receipt in Needs you after 14', () => {

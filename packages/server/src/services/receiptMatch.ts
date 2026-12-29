@@ -99,7 +99,7 @@ export interface Candidate {
   walletHint: boolean;
   /** The receipt's card brand is one already learned for this account; breaks ties only. */
   brandHint: boolean;
-  /** Amount and date agree plus the card or the store, and the card does not conflict. */
+  /** Amount and date agree plus the store, or for a purchase a card match in its place, and the card does not conflict; a refund always needs the store. */
   eligible: boolean;
 }
 

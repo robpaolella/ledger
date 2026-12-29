@@ -192,5 +192,12 @@ describe('parseReceiptText tender', () => {
     expect(slip('VISA ****1111', 'GIFT CARD', 'AMOUNT 30.00')).toMatchObject({ tender: 'split', cardLastFour: null, cardCharge: null });
     expect(slip('GIFT CARD 30.00', 'DEBIT ****1111', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
   });
+
+  it('classifies cash and gift payments before reading a generic amount or a continuation line', () => {
+    const slip = (...tender: string[]) => parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', ...tender].join('\n'));
+    expect(slip('CASH', 'AMOUNT 80.00')).toMatchObject({ tender: 'cash', cardLastFour: null, cardCharge: null });
+    expect(slip('GIFT CARD 30.00', 'CARD ****1234', 'DEBIT ****1111', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('VISA ****1111', 'PAID BY GIFT CARD 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+  });
 });
 
