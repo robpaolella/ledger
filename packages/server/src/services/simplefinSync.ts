@@ -14,6 +14,7 @@ import { normalizeMerchantName } from './merchantNormalize.js';
 import { flagReview, defaultAssigneeForTxn } from './reviews.js';
 import { clearSyncFailureNotification } from './notifications.js';
 import { checkBudgetExceededForMonths } from './budgetAlerts.js';
+import { matchReceiptsQuietly } from './receiptMatch.js';
 import { resolveMerchantId } from '../db/merchants.js';
 import type {
   AccountClassification,
@@ -565,6 +566,8 @@ export function commitSync(payload: CommitPayload): CommitResult {
     } catch (err) {
       console.error('[transfers] linking failed:', err instanceof Error ? err.message : err);
     }
+    // Every bank save goes through here (daily sync, its retries, Import's Bank Sync tab), so a charge a waiting receipt is for is matched whichever way it arrived.
+    if (txnCount > 0) matchReceiptsQuietly(sqlite);
   }
 
   return { transactionsImported: txnCount, balancesUpdated: balanceCount, holdingsUpdated: holdingsCount };

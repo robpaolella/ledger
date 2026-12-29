@@ -19,7 +19,6 @@ import {
   type RetrySnapshot,
 } from './dailySync.js';
 import { runAmazonPipeline } from './amazonPipeline.js';
-import { matchReceiptsQuietly } from './receiptMatch.js';
 import { syncBenchmarkPrices } from './benchmarks.js';
 import { checkBudgetExceeded } from './budgetAlerts.js';
 
@@ -190,7 +189,6 @@ async function runOnce(): Promise<void> {
     } catch (err) {
       console.error('[daily-sync] amazon pipeline failed:', err);
     }
-    matchReceiptsQuietly(sqlite); // receipts read before their charge posted
   }
 
   const stillFailing = result.failures.map((f) => f.connectionId);

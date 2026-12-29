@@ -295,17 +295,33 @@ describe('last run as each person sees it', () => {
   });
 });
 
-describe('receipt matching after the daily sync', () => {
-  // Intent (LEDG-41 receipt-matching): a receipt read before its charge posted is looked at again
-  // after each daily sync. The charge is put in by hand here, so only the sync can have matched it.
-  it('attaches a waiting receipt to a charge already in Ledger once the sync has run', async () => {
-    db.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (1, '2026-03-10', 'SAMPLE HARDWARE 0042', 33.1)").run();
-    const receipt = Number(db.prepare(`
-      INSERT INTO receipts (state, read_status, store_name, purchase_date, total) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1)
-    `).run().lastInsertRowid);
+describe('receipt matching when a bank save brings a charge', () => {
+  // Intent (LEDG-41 receipt-matching; review of LEDG-45): a receipt read before its charge posted attaches
+  // when the charge first arrives through any bank save, including a retry or the Import tab. Each
+  // test starts with the charge absent, so only the save can have matched it.
+  const waitingReceipt = () => Number(db.prepare(`
+    INSERT INTO receipts (state, read_status, store_name, purchase_date, total) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1)
+  `).run().lastInsertRowid);
+  const payload = { transactions: [{ simplefinId: 'sf-hw-1', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', amount: 33.1 }] };
+
+  it('attaches the waiting receipt when the charge is first saved, even though the charge opens its own Review item', async () => {
+    const receipt = waitingReceipt();
+    const { commitSync } = await import('../src/services/simplefinSync.js');
     expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
-    await sched.runDailySyncNow();
-    expect(db.prepare('SELECT receipt_id, matched_by FROM receipt_matches').all()).toEqual([{ receipt_id: receipt, matched_by: 'auto' }]);
+    expect(commitSync(payload)).toMatchObject({ transactionsImported: 1 });
+    expect(db.prepare('SELECT receipt_id, matched_by, review_opened FROM receipt_matches').all()).toEqual([{ receipt_id: receipt, matched_by: 'auto', review_opened: 0 }]);
+  });
+
+  it('commits the charge even when matching itself fails', async () => {
+    waitingReceipt();
+    const { commitSync } = await import('../src/services/simplefinSync.js');
+    db.exec('ALTER TABLE receipts RENAME TO receipts_away');
+    try {
+      expect(commitSync(payload)).toMatchObject({ transactionsImported: 1 });
+    } finally {
+      db.exec('ALTER TABLE receipts_away RENAME TO receipts');
+    }
+    expect(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE simplefin_transaction_id = 'sf-hw-1'").get()).toEqual({ n: 1 });
   });
 });
 
@@ -341,6 +357,17 @@ describe('API', () => {
         (10, 'simplefin.manage', 1), (10, 'import.bank_sync', 0), (11, 'simplefin.manage', 0), (11, 'import.bank_sync', 1),
         (12, 'simplefin.manage', 0), (12, 'import.bank_sync', 0);
     `);
+  });
+
+  it('matches a waiting receipt when the Import tab commits its charge', async () => {
+    const receipt = Number(db.prepare(`
+      INSERT INTO receipts (state, read_status, store_name, purchase_date, total) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1)
+    `).run().lastInsertRowid);
+    await withServer(async (call) => {
+      const res = await call('syncer', 'POST', '/commit', { transactions: [{ simplefinId: 'sf-hw-2', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', amount: 33.1 }] });
+      expect(res.status).toBe(200);
+    });
+    expect(db.prepare('SELECT receipt_id FROM receipt_matches').all()).toEqual([{ receipt_id: receipt }]);
   });
 
   it('lets Bank sync viewers read and connection managers write', async () => {

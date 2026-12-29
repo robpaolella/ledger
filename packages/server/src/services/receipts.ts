@@ -16,6 +16,7 @@ export const FIELD_COLUMNS = {
   cardLastFour: 'card_last_four',
   cardBrand: 'card_brand',
   wallet: 'wallet',
+  tender: 'tender',
   isRefund: 'is_refund',
 } as const;
 export type FieldName = keyof typeof FIELD_COLUMNS;
@@ -103,6 +104,8 @@ export function resetReading(sqlite: Database.Database, receiptId: number): void
       if (column) sqlite.prepare(`UPDATE receipts SET ${column} = ${column === 'is_refund' ? '0' : 'NULL'} WHERE id = ?`).run(receiptId);
     }
     sqlite.prepare("DELETE FROM receipt_fields WHERE receipt_id = ? AND source != 'typed'").run(receiptId);
+    // What a match learned from digits that were just discarded is withdrawn with them; digits a person typed stay.
+    sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ? AND last_four IS NOT (SELECT card_last_four FROM receipts WHERE id = ?)').run(receiptId, receiptId);
     if (!hasTypedItems(sqlite, receiptId)) sqlite.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(receiptId);
     sqlite.prepare("UPDATE receipts SET read_status = 'queued', read_error = NULL, reader = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(receiptId);
   })();

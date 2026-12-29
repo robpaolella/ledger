@@ -13,6 +13,7 @@ export interface ParsedItem {
   taxed: boolean | null;
 }
 
+export type Tender = 'card' | 'cash';
 export type CardBrand = 'VISA' | 'MASTERCARD' | 'AMEX' | 'DISCOVER';
 export type Wallet = 'APPLE PAY' | 'GOOGLE PAY' | 'SAMSUNG PAY';
 
@@ -31,6 +32,8 @@ export interface ParsedReceipt {
   cardBrand: CardBrand | null;
   /** APPLE PAY, GOOGLE PAY or SAMSUNG PAY when a tender line says the phone paid. */
   wallet: Wallet | null;
+  /** 'card' when a card tender line is printed, 'cash' when only cash was tendered, null when the payment is unreadable. */
+  tender: Tender | null;
   isRefund: boolean;
   items: ParsedItem[];
   /** 0..1 per field name, for the fields that were found. */
@@ -99,12 +102,28 @@ function findStore(lines: string[]): string | null {
 /** A price followed by a tax mark, or a leading product code: an item line, never a tender line. */
 const ITEM_LINE_RE = /\d\.\d{2}\s*-?\s+[A-Za-z]$|\s[A-Za-z]\s+-?\$?\d+\.\d{2}$|^\s*\d{6,}\s/;
 
+/** A gift card or store credit is a payment, not the card that paid the rest. */
+const NOT_CARD_TENDER_RE = /\bgift\b|store\s*credit|\bcredit\s+memo\b/i;
+const CASH_TENDER_RE = /^\s*cash\b(?!\s*back)/i;
+
+/**
+ * The lines from the first tender after the total on: brand, digits, wallet and the charged amount
+ * all come from there, so a product line such as "VISA GIFT CARD" above the total cannot stand in
+ * for what the card paid. Without a total line the whole text is searched.
+ */
+function tenderLines(lines: string[], totalAt: number): string[] {
+  return totalAt >= 0 ? lines.slice(totalAt + 1) : lines;
+}
+
+const isCardTenderLine = (line: string): boolean =>
+  TENDER_RE.test(line) && !ITEM_LINE_RE.test(line) && !NOT_CARD_TENDER_RE.test(line);
+
 /** Brand and wallet are read only from lines that look like tender lines, so a product named "Discover" is not a card. */
 function findBrandAndWallet(lines: string[]): { brand: CardBrand | null; wallet: Wallet | null } {
   let brand: CardBrand | null = null;
   let wallet: Wallet | null = null;
   for (const line of lines) {
-    if (!TENDER_RE.test(line) || ITEM_LINE_RE.test(line)) continue;
+    if (!isCardTenderLine(line)) continue;
     if (!wallet) {
       if (/\bapple\s*pay\b/i.test(line)) wallet = 'APPLE PAY';
       else if (/\b(google|g)\s*pay\b/i.test(line)) wallet = 'GOOGLE PAY';
@@ -124,6 +143,7 @@ function findBrandAndWallet(lines: string[]): { brand: CardBrand | null; wallet:
 function findLastFour(lines: string[]): { value: string; strong: boolean } | null {
   for (const line of lines) {
     if (!TENDER_RE.test(line) && !/\bcard\b|\baccount\b|\bacct\b/i.test(line)) continue;
+    if (NOT_CARD_TENDER_RE.test(line)) continue;
     const m = line.match(/(?:\*+|x+|\.{2,}|#|ending(?:\s+in)?|acct|account|card)\s*:?\s*(\d{4})\b/i);
     if (m) return { value: m[1], strong: true };
   }
@@ -171,7 +191,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const confidence: Record<string, number> = {};
   const out: ParsedReceipt = {
     storeName: null, purchaseDate: null, total: null, subtotal: null, tax: null, tip: null,
-    cardCharge: null, cardLastFour: null, cardBrand: null, wallet: null, isRefund: false, items: [], confidence,
+    cardCharge: null, cardLastFour: null, cardBrand: null, wallet: null, tender: null, isRefund: false, items: [], confidence,
   };
 
   out.storeName = findStore(lines);
@@ -186,6 +206,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   let subtotalAt = -1;
   let totalAt = -1;
   const taxLines: { line: string; amount: number }[] = [];
+  const tenderAmounts: { at: number; amount: number }[] = [];
   for (const [i, line] of lines.entries()) {
     const amounts = moneyIn(line);
     if (!amounts.length) continue;
@@ -198,10 +219,13 @@ export function parseReceiptText(text: string): ParsedReceipt {
       taxLines.push({ line, amount: last });
     } else if (TOTAL_RE.test(line) && !NOT_TOTAL_RE.test(line) && totalAt < 0) {
       out.total = last; totalAt = i;
-    } else if (out.cardCharge === null && TENDER_RE.test(line) && !/^\s*(sub)?total\b/i.test(line)) {
-      out.cardCharge = last;
+    } else if (isCardTenderLine(line) && !/^\s*(sub)?total\b/i.test(line)) {
+      tenderAmounts.push({ at: i, amount: last });
     }
   }
+  // The card's own line comes after the total; a tender word above it is a product.
+  const charge = tenderAmounts.find((t) => totalAt < 0 || t.at > totalAt);
+  if (charge) out.cardCharge = charge.amount;
   if (out.total === null) {
     const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(l) && moneyIn(l).length);
     if (due) { const amounts = moneyIn(due); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; }
@@ -220,12 +244,14 @@ export function parseReceiptText(text: string): ParsedReceipt {
     confidence.tax = 0.8;
   }
 
-  const four = findLastFour(lines);
+  const paid = tenderLines(lines, totalAt);
+  const four = findLastFour(paid);
   if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
 
-  const { brand, wallet } = findBrandAndWallet(lines);
+  const { brand, wallet } = findBrandAndWallet(paid);
   out.cardBrand = brand;
   out.wallet = wallet;
+  out.tender = paid.some(isCardTenderLine) || out.cardLastFour !== null ? 'card' : paid.some((l) => CASH_TENDER_RE.test(l) && moneyIn(l).length) ? 'cash' : null;
   if (brand) confidence.cardBrand = 0.7;
   if (wallet) confidence.wallet = 0.8;
 

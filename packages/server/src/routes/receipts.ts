@@ -12,8 +12,8 @@ import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
 import { applyFields, replaceItems, resetReading, type FieldValues, type ItemInput } from '../services/receipts.js';
 import { verifiedVision, visionConfig } from '../services/receiptAi.js';
 import {
-  MATCH_AUTO_KEY, attachReceipt, matchReceiptsQuietly, autoMatchOn, confirmReceiptMatch, linkedCardClue, receiptChangedQuietly, rejectCardLink,
-  stageOf, suggestionsFor, unmatchReceipt,
+  MATCH_AUTO_KEY, attachReceipt, matchReceiptsQuietly, autoMatchOn, confirmReceiptMatch, linkedCardClue, matchContext, possibleDuplicateOf,
+  receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
 } from '../services/receiptMatch.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
 
@@ -40,7 +40,7 @@ const upload = multer({
 interface ReceiptRow {
   id: number; uploaded_by: number | null; state: string; read_status: string; read_error: string | null; reader: string | null;
   store_name: string | null; purchase_date: string | null; total: number | null; subtotal: number | null; tax: number | null;
-  tip: number | null; card_charge: number | null; card_last_four: string | null; card_brand: string | null; wallet: string | null; is_refund: number; note: string | null;
+  tip: number | null; card_charge: number | null; card_last_four: string | null; card_brand: string | null; wallet: string | null; tender: string | null; is_refund: number; note: string | null;
   created_at: string; updated_at: string;
 }
 interface FileRow { id: number; receipt_id: number; page: number; sha256: string; kind: ReceiptKind; bytes: number; width: number | null; height: number | null; has_preview: number }
@@ -62,6 +62,7 @@ const summary = (r: ReceiptRow) => ({
   cardLastFour: r.card_last_four,
   cardBrand: r.card_brand,
   wallet: r.wallet,
+  tender: r.tender,
   isRefund: r.is_refund === 1,
   note: r.note,
   createdAt: r.created_at,
@@ -85,14 +86,17 @@ function detail(id: number) {
   }));
   const fields = Object.fromEntries((sqlite.prepare('SELECT name, source, confidence FROM receipt_fields WHERE receipt_id = ?').all(id) as
     { name: string; source: string; confidence: number | null }[]).map((f) => [f.name, { source: f.source, confidence: f.confidence }]));
-  const match = sqlite.prepare('SELECT transaction_id, matched_by, confidence, clues_json, created_at FROM receipt_matches WHERE receipt_id = ?').get(id) as
-    { transaction_id: number; matched_by: string; confidence: number | null; clues_json: string | null; created_at: string } | undefined;
+  const match = sqlite.prepare('SELECT transaction_id, matched_by, confidence, clues_json, review_opened, created_at FROM receipt_matches WHERE receipt_id = ?').get(id) as
+    { transaction_id: number; matched_by: string; confidence: number | null; clues_json: string | null; review_opened: number; created_at: string } | undefined;
   const link = match ? linkedCardClue(sqlite, id) : null;
   return {
     ...summary(r), files, items, fields,
-    ...stageOf(sqlite, id),
+    ...stageOf(sqlite, id, { row: r }),
+    possibleDuplicateOf: match ? null : possibleDuplicateOf(sqlite, id),
     match: match ? {
       transactionId: match.transaction_id, matchedBy: match.matched_by, confidence: match.confidence, createdAt: match.created_at,
+      // An automatic match waits for "Looks right" or Undo whether or not it opened a Review item of its own.
+      needsLook: match.matched_by === 'auto', reviewOpened: match.review_opened === 1,
       clues: match.clues_json ? JSON.parse(match.clues_json) : null,
       // The card line: the printed digits against the account, judged as they stood before this receipt taught anything.
       card: link ? { clue: link.clue, accountId: link.accountId, accountName: link.accountName, how: link.how } : null,
@@ -240,7 +244,8 @@ router.get('/', (req: Request, res: Response) => {
     ORDER BY r.created_at DESC, r.id DESC
   `).all(...args) as (ReceiptRow & { pages: number; item_count: number; transaction_id: number | null })[];
   const wanted = typeof req.query.stage === 'string' ? req.query.stage : null;
-  const data = rows.map((r) => ({ ...summary(r), pages: r.pages, itemCount: r.item_count, transactionId: r.transaction_id, ...stageOf(sqlite, r.id) }));
+  const ctx = matchContext(sqlite);
+  const data = rows.map((r) => ({ ...summary(r), pages: r.pages, itemCount: r.item_count, transactionId: r.transaction_id, ...stageOf(sqlite, r.id, { row: r, ctx }) }));
   res.json({ data: wanted ? data.filter((r) => r.stage === wanted) : data });
 });
 
@@ -502,15 +507,18 @@ router.delete('/:id', (req: Request, res: Response) => {
   const r = id ? sqlite.prepare('SELECT id, uploaded_by FROM receipts WHERE id = ?').get(id) as { id: number; uploaded_by: number | null } | undefined : undefined;
   if (!r) return res.status(404).json({ error: 'Receipt not found' });
   if (!mayDelete(req, r.uploaded_by)) return denyPermission(res, 'transactions.delete');
-  if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(r.id)) {
-    return res.status(409).json({ error: 'Unmatch this receipt before deleting it' });
-  }
   const files = sqlite.prepare('SELECT sha256, kind FROM receipt_files WHERE receipt_id = ?').all(r.id) as { sha256: string; kind: ReceiptKind }[];
   // Files are set aside first and removed for good after the database change commits; on any failure they come back.
   let removal;
   try {
     removal = stageRemoval(files);
-    try { sqlite.prepare('DELETE FROM receipts WHERE id = ?').run(r.id); } catch (err) { removal.rollback(); throw err; }
+    try {
+      // Deleting takes the link, the Review item its match opened and what it taught with it; the transaction keeps its category and split.
+      sqlite.transaction(() => {
+        releaseReceiptLink(sqlite, r.id, req.user!.userId);
+        sqlite.prepare('DELETE FROM receipts WHERE id = ?').run(r.id);
+      })();
+    } catch (err) { removal.rollback(); throw err; }
   } catch (err) {
     console.error('DELETE /receipts/:id error:', err);
     return res.status(500).json({ error: 'The receipt could not be fully removed; try again' });

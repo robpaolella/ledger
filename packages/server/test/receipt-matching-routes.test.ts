@@ -6,7 +6,7 @@ import type { Server } from 'node:http';
 import type Database from 'better-sqlite3';
 import express from 'express';
 import jwt from 'jsonwebtoken';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Intent (LEDG-41 receipt-matching, LEDG-49): people with Edit transactions can pick, confirm, unmatch
 // and correct a receipt's match; everyone signed in can read it with its clues; receipts attach by
@@ -40,6 +40,9 @@ const charge = (accountId: number, date: string, amount: number, text: string): 
   Number(sqlite.prepare('INSERT INTO transactions (account_id, date, description, bank_description, amount) VALUES (?, ?, ?, ?, ?)').run(accountId, date, text, text, amount).lastInsertRowid);
 
 beforeAll(async () => {
+  // The look-back is 60 days from today, so the fixed December 2026 dates below need a fixed today.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 20, 12));
   ({ sqlite } = await import('../src/db/index.js'));
   const { runMigrations } = await import('../src/db/migrate.js');
   runMigrations(sqlite);
@@ -60,18 +63,20 @@ beforeAll(async () => {
   app.use(express.json());
   app.use('/api', authenticate);
   app.use('/api/receipts', (await import('../src/routes/receipts.js')).default);
+  app.use('/api/transactions', (await import('../src/routes/transactions.js')).default);
   app.use((await import('../src/middleware/errorHandler.js')).errorHandler);
   server = app.listen(0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 
 afterAll(() => {
+  vi.useRealTimers();
   server?.close();
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
 beforeEach(() => {
-  sqlite.exec('DELETE FROM receipt_matches; DELETE FROM receipt_card_refusals; DELETE FROM receipts; DELETE FROM transaction_reviews; DELETE FROM transactions;');
+  sqlite.exec('DELETE FROM receipt_matches; DELETE FROM receipt_match_rejections; DELETE FROM receipt_card_refusals; DELETE FROM receipts; DELETE FROM transaction_reviews; DELETE FROM transactions;');
   sqlite.prepare("DELETE FROM app_config WHERE key = 'receipts.match_auto'").run();
 });
 
@@ -187,5 +192,51 @@ describe('when a charge or a setting changes', () => {
       [matched]: ['matched', null], [reading]: ['waiting', 'reading'], [unreadable]: ['needs', 'unreadable'],
     });
     expect(((await call('viewer', 'GET', '/api/receipts?stage=needs')).body.data as { id: number }[]).map((s) => s.id)).toEqual([unreadable]);
+  });
+});
+
+describe('what the review of the first version found', () => {
+  it('keeps a person\'s card correction through an unrelated save', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const r = receipt({ digits: '6650' });
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    await call('editor', 'POST', `/api/receipts/${r}/not-this-card`, { accountId: janeVisa });
+    const saved = await call('editor', 'PATCH', `/api/receipts/${r}`, { note: 'for the party' });
+    expect(saved.body.data).toMatchObject({ match: { card: { accountId: janeVisa, accountName: "Jane's Visa", how: 'picked' } } });
+    expect(sqlite.prepare('SELECT account_id AS a FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ a: janeVisa });
+  });
+
+  it('forgets what the old account learned when a linked charge is moved to another account', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const r = receipt({ digits: '6650' });
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect(sqlite.prepare('SELECT account_id AS a FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ a: johnVisa });
+    expect((await call('editor', 'PUT', `/api/transactions/${t}`, { accountId: janeVisa })).status).toBe(200);
+    expect(sqlite.prepare('SELECT account_id AS a, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ a: janeVisa, how: 'auto' });
+  });
+
+  it('lets the uploader delete a matched receipt without Edit transactions, taking the link and the number it taught', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const r = receipt({ digits: '6650' });
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    const viewerId = (sqlite.prepare("SELECT id FROM users WHERE username = 'viewer'").get() as { id: number }).id;
+    const other = (await call('viewer', 'DELETE', `/api/receipts/${r}`)).status;
+    expect(other).toBe(403); // not the uploader, no Delete transactions
+    sqlite.prepare('UPDATE receipts SET uploaded_by = ? WHERE id = ?').run(viewerId, r);
+    expect((await call('viewer', 'DELETE', `/api/receipts/${r}`)).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipts WHERE id = ?').get(r)).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transactions WHERE id = ?').get(t)).toEqual({ n: 1 });
+  });
+
+  it('shows an automatic match that sits on a charge with an open Review item as waiting for a look, so it can be undone', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note) VALUES (?, 'open', 'manual', 'Check this one')").run(t);
+    const r = receipt({ digits: null });
+    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
+    matchReceiptsQuietly(sqlite);
+    const detail = await call('viewer', 'GET', `/api/receipts/${r}`);
+    expect(detail.body.data).toMatchObject({ match: { matchedBy: 'auto', needsLook: true, reviewOpened: false } });
   });
 });

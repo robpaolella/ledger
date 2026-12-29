@@ -118,3 +118,17 @@ describe('parseReceiptText card brand and wallet (LEDG-49 rule 10)', () => {
     expect(r).toMatchObject({ cardBrand: null, wallet: null });
   });
 });
+
+describe('parseReceiptText tender', () => {
+  // Intent (review of LEDG-45): the amount, digits and brand all come from the card's own tender line, and
+  // a receipt paid only in cash is told apart from one whose card details are unreadable.
+  it('ignores a gift card product above the total and reads the real tender line', () => {
+    const r = parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'VISA GIFT CARD 50.00', 'BREAD 4.00 N', 'TOTAL 54.00', 'DISCOVER ****2200 54.00'].join('\n'));
+    expect(r).toMatchObject({ cardCharge: 54, cardBrand: 'DISCOVER', cardLastFour: '2200', tender: 'card' });
+  });
+
+  it('marks a cash-only receipt, and leaves a receipt with no tender lines unknown', () => {
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 4.00', 'CASH 5.00', 'CHANGE 1.00'].join('\n'))).toMatchObject({ tender: 'cash', cardCharge: null, cardLastFour: null });
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 4.00'].join('\n')).tender).toBeNull();
+  });
+});

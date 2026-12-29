@@ -94,8 +94,8 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   migrateTransferLinks(sqlite);         // transfer_links — the two legs of one money movement
   migrateDailySync(sqlite);             // simplefin_connections.sync_* (per-connection sync state)
   migrateNotificationPrefs(sqlite);     // users.over_budget_alerts (per-person alert choice)
-  migrateReceipts(sqlite);              // receipts + files/fields/items/links + learned card numbers (additive)
-  migrateReceiptMatching(sqlite); // after receipts
+  migrateReceipts(sqlite);              // receipts + files/fields/items/links + hand-added card numbers (additive)
+  migrateReceiptMatching(sqlite);       // learned card numbers (receipt_card_evidence), brand/wallet, undone pairs; after receipts
   migrateContributions(sqlite);         // contribution_setups (+ accounts): tracked Transfers categories; before the category folds below
 
   // Backfill/refresh transfer links on boot: cheap (bucketed by amount) and

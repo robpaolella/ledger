@@ -252,6 +252,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // Brand and wallet are read by the built-in rules only; the model is never asked for them.
     if (parsed.cardBrand) values.cardBrand = parsed.cardBrand;
     if (parsed.wallet) values.wallet = parsed.wallet;
+    if (parsed.tender) values.tender = parsed.tender;
     sqlite.transaction(() => {
       applyFields(sqlite, receiptId, values, source, parsed.confidence);
       applyFields(sqlite, receiptId, aiFields, 'ai', Object.fromEntries(Object.keys(aiFields).map((k) => [k, 0.6])));

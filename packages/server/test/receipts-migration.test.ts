@@ -147,7 +147,9 @@ describe('receipt tables', { timeout: 60_000 }, () => {
       const a = link(); db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(a.receipt); expect(evidence()).toBe(0);
       const b = link(); db.prepare('DELETE FROM transactions WHERE id = ?').run(b.txn); expect(evidence()).toBe(0);
       const c = link(); db.prepare('DELETE FROM receipts WHERE id = ?').run(c.receipt); expect(evidence()).toBe(0);
-      expect(() => db.prepare("INSERT INTO receipt_card_evidence (receipt_id, account_id, last_four, how) VALUES (1, 1, '6650', 'guess')").run()).toThrow();
+      const d = link(); // a valid linked receipt: only the method can make this row refuse
+      db.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(d.receipt);
+      expect(() => db.prepare("INSERT INTO receipt_card_evidence (receipt_id, account_id, last_four, how) VALUES (?, 1, '6650', 'guess')").run(d.receipt)).toThrow(/CHECK/);
     } finally { db.close(); }
   });
 });
