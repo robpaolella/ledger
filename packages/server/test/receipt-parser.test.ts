@@ -300,6 +300,18 @@ describe('parseReceiptText tender', () => {
     expect(slip('VISA X1111 CARD 1250.00')).toMatchObject({ tender: 'card', cardCharge: 1250, cardLastFour: '1111' });
     expect(slip('CARD X1111 1250.00')).toMatchObject({ tender: 'card', cardCharge: 1250, cardLastFour: '1111' });
     expect(slip('VISA 80.00', 'AMOUNT 80.00 CARD 1250.00')).toMatchObject({ cardLastFour: null });
+    expect(slip('PAID BY CARD', 'VISA X1111 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('PAID BY CARD', 'CARD 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    expect(slip('PAID BY CARD', 'CARD X1111 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('PAID BY CARD', 'VISA X1111 50.00', 'MASTERCARD X2222 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(slip('PAID BY CARD 50.00', 'X1111')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('PAID BY CARD 50.00', 'X 1111')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('PAID BY CARD', 'X1111', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('PAID BY CARD 50.00', 'MEMBER 123 X2222')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    expect(slip('GIFT CARD 30.00', 'X1111')).toMatchObject({ tender: 'other', cardLastFour: null });
+    expect(slip('CARD X1111,50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('VISA X1111,50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('VISA CARD 1250.00')).toMatchObject({ cardCharge: 1250, cardLastFour: null });
     expect(slip('VISA 80.00', 'AMOUNT 80.00 MEMBER 123 X2222')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: null });
     expect(slip('VISA X1111 80.00 MEMBER 123 X2222')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
     expect(slip('VISA 40.00', 'PAID BY CARD ****2222', 'AMOUNT 40.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });

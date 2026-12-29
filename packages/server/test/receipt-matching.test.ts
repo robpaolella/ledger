@@ -522,7 +522,7 @@ describe('what has to agree', () => {
     const slip = (...tender: string[]) => parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'TOTAL 80.00', ...tender].join('\n'));
     const evidence = (id: number) => (db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(id) as { last_four: string }[]).map((e) => e.last_four);
 
-    for (const [tender, learned] of [[['PAID BY CARD X1111', 'PAYMENT 50.00'], ['1111']], [['PAID BY CARD', 'AMOUNT 50.00'], []], [['PAID BY CARD 50.00'], []]] as [string[], string[]][]) {
+    for (const [tender, learned] of [[['PAID BY CARD X1111', 'PAYMENT 50.00'], ['1111']], [['PAID BY CARD', 'AMOUNT 50.00'], []], [['PAID BY CARD 50.00'], []], [['PAID BY CARD', 'VISA X1111 50.00'], ['1111']], [['PAID BY CARD', 'CARD 50.00'], []], [['PAID BY CARD 50.00', 'X1111'], ['1111']], [['CARD X1111,50.00'], ['1111']]] as [string[], string[]][]) {
       const parsed = slip(...tender);
       expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50 });
       const r = receipt({ date: '2026-12-19', total: 80, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
@@ -543,6 +543,20 @@ describe('what has to agree', () => {
       expect(matchOf(r)?.t).toBe(big);
       expect(evidence(r)).toEqual(learned);
       unmatchReceipt(db, r);
+    }
+  });
+
+  it('uses a standalone single-X mask or a comma-separated mask to rule out the wrong account', () => {
+    // LEDG-49: a readable number trusted on another account stops the link, so the clue must reach the matcher.
+    const a = account('Sample Checking', '4416');
+    account('Sample Visa', '1111');
+    charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
+    for (const tender of [['PAID BY CARD 50.00', 'X1111'], ['PAID BY CARD 50.00', 'X 1111'], ['CARD X1111,50.00'], ['VISA X1111,50.00']]) {
+      const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'TOTAL 80.00', ...tender].join('\n'));
+      expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+      const r = receipt({ date: '2026-12-19', total: 80, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
+      expect(run().matched).toBe(0);
+      expect(matchOf(r)).toBeUndefined();
     }
   });
 
