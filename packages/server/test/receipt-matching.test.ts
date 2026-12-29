@@ -437,7 +437,7 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
     expect(matchOf(rp)).toBeUndefined();
 
-    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234'], ['GIFT CARD 25.70', 'AMOUNT 25.70 CARD ****1234'], ['GIFT CARD ****1234 25.70', 'AMOUNT 25.70 VISA ****1234'], ['VISA 25.70', 'PAID BY DEBIT ****2222', 'AMOUNT 25.70'], ['VISA 25.70', 'DEBIT ****2222', 'AMOUNT 25.70'], ['CREDIT ****1111 25.70', 'PAID BY DEBIT ****1111', 'AMOUNT 25.70'], ['VISA 25.70', 'PAID BY CARD ****2222', 'AMOUNT 25.70'], ['CREDIT ****1111 25.70', 'PAID BY DEBIT ****1111'], ['PAID BY CREDIT ****1111', 'PAID BY DEBIT ****1111', 'AMOUNT 25.70']]) {
+    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234'], ['GIFT CARD 25.70', 'AMOUNT 25.70 CARD ****1234'], ['GIFT CARD ****1234 25.70', 'AMOUNT 25.70 VISA ****1234'], ['VISA 25.70', 'PAID BY DEBIT ****2222', 'AMOUNT 25.70'], ['VISA 25.70', 'DEBIT ****2222', 'AMOUNT 25.70'], ['CREDIT ****1111 25.70', 'PAID BY DEBIT ****1111', 'AMOUNT 25.70'], ['VISA 25.70', 'PAID BY CARD ****2222', 'AMOUNT 25.70'], ['CREDIT ****1111 25.70', 'PAID BY DEBIT ****1111'], ['PAID BY CREDIT ****1111', 'PAID BY DEBIT ****1111', 'AMOUNT 25.70'], ['PAID BY CARD X1111', 'PAYMENT BY CARD X2222', 'AMOUNT 12.00']]) {
       const two = slip(...tender);
       const rt = receipt({ date: '2026-12-19', tender: two.tender, cardCharge: two.cardCharge, digits: two.cardLastFour });
       expect(run().matched).toBe(0);
@@ -474,6 +474,12 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(1);
     expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(rwg) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
     unmatchReceipt(db, rwg);
+
+    const firstWrapped = slip('PAID BY CARD X1111', 'AMOUNT 25.70');
+    const rfw = receipt({ date: '2026-12-19', tender: firstWrapped.tender, cardCharge: firstWrapped.cardCharge, digits: firstWrapped.cardLastFour });
+    expect(run().matched).toBe(1);
+    expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(rfw) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
+    unmatchReceipt(db, rfw);
 
     const seg = slip('VISA ****1111 25.70 MEMBER ID: 123-****2222');
     const rs = receipt({ date: '2026-12-19', tender: seg.tender, cardCharge: seg.cardCharge, digits: seg.cardLastFour });
