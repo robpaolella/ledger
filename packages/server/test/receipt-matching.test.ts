@@ -519,10 +519,11 @@ describe('what has to agree', () => {
     const a = account('Sample Checking');
     const grand = charge(a, '2026-12-19', 80, 'SAMPLE TACOS');
     const paid = charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
+    const feeSized = charge(a, '2026-12-19', 2, 'SAMPLE TACOS');
     const slip = (...tender: string[]) => parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'TOTAL 80.00', ...tender].join('\n'));
     const evidence = (id: number) => (db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(id) as { last_four: string }[]).map((e) => e.last_four);
 
-    for (const [tender, learned] of [[['PAID BY CARD X1111', 'PAYMENT 50.00'], ['1111']], [['PAID BY CARD', 'AMOUNT 50.00'], []], [['PAID BY CARD 50.00'], []], [['PAID BY CARD', 'VISA X1111 50.00'], ['1111']], [['PAID BY CARD', 'CARD 50.00'], []], [['PAID BY CARD', 'CARD PROCESSING FEE 2.00', 'AMOUNT 50.00'], []], [['PAID BY CARD', 'CREDIT CARD SURCHARGE 2.00', 'AMOUNT 50.00'], []], [['PAID BY CARD', 'PAYMENT PROCESSING FEE 2.00', 'AMOUNT 50.00'], []], [['PAID BY CARD 50.00', 'CARD PROCESSING FEE ****2222 2.00'], []], [['PAID BY CARD 50.00', 'CARD PROCESSING FEE 2.00', 'X1111'], ['1111']], [['PAID BY CARD 50.00', 'X1111'], ['1111']], [['CARD X1111,50.00'], ['1111']]] as [string[], string[]][]) {
+    for (const [tender, learned] of [[['PAID BY CARD X1111', 'PAYMENT 50.00'], ['1111']], [['PAID BY CARD', 'AMOUNT 50.00'], []], [['PAID BY CARD 50.00'], []], [['PAID BY CARD', 'VISA X1111 50.00'], ['1111']], [['PAID BY CARD', 'CARD 50.00'], []], [['PAID BY CARD', 'CARD PROCESSING FEE 2.00', 'AMOUNT 50.00'], []], [['PAID BY CARD', 'CREDIT CARD SURCHARGE 2.00', 'AMOUNT 50.00'], []], [['VISA ****1111 50.00 INCLUDES SERVICE CHARGE 2.00'], ['1111']], [['PAID BY CARD', 'AMOUNT 50.00 INCLUDES SERVICE CHARGE 2.00'], []], [['PAID BY CARD', 'PAYMENT PROCESSING FEE 2.00', 'AMOUNT 50.00'], []], [['PAID BY CARD 50.00', 'CARD PROCESSING FEE ****2222 2.00'], []], [['PAID BY CARD 50.00', 'CARD PROCESSING FEE 2.00', 'X1111'], ['1111']], [['PAID BY CARD 50.00', 'X1111'], ['1111']], [['CARD X1111,50.00'], ['1111']]] as [string[], string[]][]) {
       const parsed = slip(...tender);
       expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50 });
       const r = receipt({ date: '2026-12-19', total: 80, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
@@ -532,6 +533,7 @@ describe('what has to agree', () => {
       unmatchReceipt(db, r);
     }
     expect(grand).not.toBe(paid);
+    expect(feeSized).not.toBe(paid);
 
     // A four-digit price beside CARD is an amount; each slip has its own charge so an earlier one cannot rival it.
     for (const [price, line, learned] of [['1250.00', 'VISA CARD 1250.00', []], ['1260.00', 'VISA X1111 CARD 1260.00', ['1111']]] as [string, string, string[]][]) {
@@ -550,7 +552,7 @@ describe('what has to agree', () => {
     // LEDG-41: only a bank card's own payment matches a bank charge; the gift payment's detail row does not.
     const a = account('Sample Checking');
     charge(a, '2026-12-19', 30, 'SAMPLE TACOS');
-    for (const tender of [['GIFT CARD 30.00', 'CARD 30.00'], ['CARD 30.00 GIFT CARD'], ['GIFT CARD ****1234 30.00', 'CARD ****1234 30.00'], ['CASH 30.00 INCLUDES SERVICE CHARGE']]) {
+    for (const tender of [['GIFT CARD 30.00', 'CARD 30.00'], ['CARD 30.00 GIFT CARD'], ['GIFT CARD ****1234 30.00', 'CARD ****1234 30.00'], ['CASH 30.00 INCLUDES SERVICE CHARGE'], ['GIFT CARD', 'CARD ****1234', 'AMOUNT 30.00', 'CARD ****1234 30.00']]) {
       const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 30.00 N', 'TOTAL 30.00', ...tender].join('\n'));
       expect(parsed).toMatchObject({ cardCharge: null, cardLastFour: null });
       expect(['other', 'cash']).toContain(parsed.tender);

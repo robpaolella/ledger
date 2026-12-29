@@ -114,7 +114,7 @@ const CASH_TENDER_RE = new RegExp(`^\\s*${PAID_BY}cash\\b(?!\\s*back)`, 'i');
  * for what the card paid. Without a total line the whole text is searched.
  */
 function tenderLines(lines: string[], totalAt: number): string[] {
-  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map(withoutLabelledIds).filter((l) => l && !isFeeRow(l));
+  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map((l) => withoutTrailingFee(withoutLabelledIds(l))).filter((l) => l && !isFeeRow(l));
 }
 
 const isCardTenderLine = (line: string): boolean =>
@@ -171,6 +171,14 @@ const FEE_ROW_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
 function isFeeRow(line: string): boolean {
   const at = line.search(new RegExp(MONEY));
   return FEE_ROW_RE.test(at < 0 ? line : line.slice(0, at)) && !CASH_TENDER_RE.test(line) && !NOT_CARD_TENDER_RE.test(line);
+}
+/** "VISA ****1111 50.00 INCLUDES SERVICE CHARGE 2.00": the fee clause after a payment's price is cut, so its amount is never read as the payment. */
+function withoutTrailingFee(line: string): string {
+  const fee = line.search(FEE_ROW_RE);
+  const prices = [...line.matchAll(MONEY_G)].filter((m) => (m.index ?? 0) + m[0].length <= fee);
+  if (fee < 0 || !prices.length) return line;
+  const last = prices[prices.length - 1];
+  return line.slice(0, (last.index ?? 0) + last[0].length).trim();
 }
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
 
@@ -307,7 +315,10 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other';
     } else if (namesOwnPayment(line) || ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line)))) {
       // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with that payment.
-      if (nonBank && !TENDER_RE.test(line) && !namesOwnPayment(line)) continue;
+      if (nonBank && !TENDER_RE.test(line) && !namesOwnPayment(line)) {
+        for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
+        continue;
+      }
       nonBank = false;
       waiting.push(line);
     }
