@@ -437,13 +437,19 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
     expect(matchOf(rp)).toBeUndefined();
 
-    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234'], ['GIFT CARD 25.70', 'AMOUNT 25.70 CARD ****1234'], ['GIFT CARD ****1234 25.70', 'AMOUNT 25.70 VISA ****1234']]) {
+    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234'], ['GIFT CARD 25.70', 'AMOUNT 25.70 CARD ****1234'], ['GIFT CARD ****1234 25.70', 'AMOUNT 25.70 VISA ****1234'], ['VISA 25.70', 'PAID BY DEBIT ****2222', 'AMOUNT 25.70'], ['VISA 25.70', 'DEBIT ****2222', 'AMOUNT 25.70']]) {
       const two = slip(...tender);
       const rt = receipt({ date: '2026-12-19', tender: two.tender, cardCharge: two.cardCharge, digits: two.cardLastFour });
       expect(run().matched).toBe(0);
       expect(matchOf(rt)).toBeUndefined();
       expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence WHERE receipt_id = ?').get(rt)).toEqual({ n: 0 });
     }
+
+    const repeat = slip('VISA ****1111 25.70', 'CARD ****1111', 'AMOUNT 25.70');
+    const rr = receipt({ date: '2026-12-19', tender: repeat.tender, cardCharge: repeat.cardCharge, digits: repeat.cardLastFour });
+    expect(run().matched).toBe(1);
+    expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(rr) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
+    unmatchReceipt(db, rr);
 
     const seg = slip('VISA ****1111 25.70 MEMBER ID: 123-****2222');
     const rs = receipt({ date: '2026-12-19', tender: seg.tender, cardCharge: seg.cardCharge, digits: seg.cardLastFour });

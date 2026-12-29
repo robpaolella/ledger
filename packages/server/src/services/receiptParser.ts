@@ -178,6 +178,14 @@ function conflictingCards(lines: string[]): boolean {
   return brands.size > 1 || digits.size > 1;
 }
 
+/** Whether a line only restates the card a payment already names: every brand and number it carries is one the payment has, and a bare debit or credit label restates nothing. */
+function repeatsCard(line: string, payment: CardPayment): boolean {
+  const had = identitiesIn(payment.lines.join('\n'));
+  const ids = identitiesIn(line);
+  if (!ids.brands.length && !ids.digits.length) return !/\b(?:debit|credit)\b/i.test(line);
+  return ids.brands.every((b) => had.brands.includes(b)) && ids.digits.every((d) => had.digits.includes(d));
+}
+
 /**
  * Card payments in the tender block, each with the lines that belong to it. A card line carrying an
  * amount starts one. Amountless lines after it (digits, a wallet word, another card's name) wait:
@@ -215,9 +223,8 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       // "PAID BY DEBIT ****1111 50.00" names its card, so it is that card's payment; "AMOUNT 30.00 VISA ****1111" repeats a brand but prices the tender above it.
       const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !namesOwnPayment(line);
       if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
-      // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a different card still conflicts.
-      if (generic && !nonBank && current && current.amount === amount) {
-        if (conflictingCards([...current.lines, ...waiting, line])) current.ambiguous = true;
+      // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a line naming anything the priced card does not is another payment.
+      if (generic && !nonBank && current && current.amount === amount && [...waiting, line].every((l) => repeatsCard(l, current as CardPayment))) {
         current.lines.push(...waiting, line);
         waiting = [];
         continue;
