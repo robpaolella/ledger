@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { normalizeMerchantName } from './merchantNormalize.js';
+import { storesAgree } from './storeNames.js';
 import { detectTransferSignal, type AccountTokens } from './transferSignal.js';
 import { getConfig, setConfig } from './appConfig.js';
 import { flagReview, resolveReview, defaultAssigneeForTxn, isUncategorized } from './reviews.js';
@@ -73,36 +73,12 @@ export interface Verdict {
 
 const day = (s: string): number => Math.floor(Date.parse(`${s}T00:00:00Z`) / 86400000);
 
-/** Wallet and processor prefixes ("SQ *", "TST*", "PAYPAL *") that sit before the seller on a statement. */
-const WALLET_PREFIX = /^(sq|tst|sp|pp|py|paypal|google|gpay|apple pay)\s*\*\s*/i;
-/** Words that name no seller on their own: a match resting only on them proves nothing. */
-const GENERIC = new Set(['the', 'store', 'stores', 'shop', 'online', 'market', 'group', 'company', 'co', 'llc', 'services', 'service', 'payment', 'pos', 'debit', 'card', 'purchase']);
+/** Refund wording a credit adds to the seller's name; dropped before the shared store comparison. */
+const withoutRefundWords = (text: string): string => text.replace(REFUND_WORDS, ' ').replace(/\s+/g, ' ').trim();
 
-/** The name with refund wording and wallet prefixes removed, cleaned the way an import cleans a merchant. */
-function sellerKey(text: string): string {
-  const stripped = text.replace(WALLET_PREFIX, '').replace(REFUND_WORDS, ' ').replace(/[,.]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return normalizeMerchantName(stripped).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-}
-
-const meaningful = (tokens: string[]): string[] => tokens.filter((t) => t.length >= 3 && !GENERIC.has(t));
-
-/**
- * Whether two statement texts name one seller: equal once refund words and wallet
- * prefixes are removed and merchant cleanup is applied, or every meaningful word of
- * the shorter name appears in the longer ("Home Depot" / "The Home Depot #1234").
- * `strict` (two different merchant records) accepts only equal names.
- */
-export function sellerNamesAgree(a: string, b: string, strict = false): boolean {
-  const x = sellerKey(a);
-  const y = sellerKey(b);
-  if (!x || !y) return false;
-  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
-  const core = meaningful(short.split(' '));
-  if (core.length === 0 || core.join('').length < 4) return false;
-  if (x === y) return true;
-  if (strict) return false;
-  const longTokens = new Set(long.split(' '));
-  return core.every((t) => longTokens.has(t));
+/** Whether two statement texts name one seller, by the store comparison the receipt matcher uses. */
+export function sellerNamesAgree(a: string, b: string): boolean {
+  return storesAgree(withoutRefundWords(a), [withoutRefundWords(b)]);
 }
 
 const isRail = (r: PairRow): boolean =>
@@ -121,6 +97,8 @@ export function scoreRefund(
     /** Purchases this credit was already pulled apart from (declined). */
     declined: Set<number>;
     transferLinked: Set<number>;
+    /** Ledger rows matched to the credit's Amazon order, in or out of the window; more than one means shipments. */
+    orderRows?: number;
   },
 ): Verdict {
   const none = (tier: Tier, reason: string, candidates: Candidate[] = []): Verdict => ({ tier, reason, candidates, pick: null });
@@ -146,10 +124,8 @@ export function scoreRefund(
     if (days < 0 || days > WINDOW_DAYS) continue;
     if (size > p.amount - p.refunded + EPS) continue;
     const order = !!credit.amazonOrder && p.amazonOrder === credit.amazonOrder;
-    const sameMerchant = credit.merchantId != null && credit.merchantId === p.merchantId;
-    const strict = credit.merchantId != null && p.merchantId != null && !sameMerchant;
-    const sameSeller = order || sameMerchant
-      || [p.merchant, p.description, p.bankDescription].some((t) => t != null && sellerNamesAgree(sellerText, t, strict));
+    const sameSeller = order || (credit.merchantId != null && credit.merchantId === p.merchantId)
+      || [p.merchant, p.description, p.bankDescription].some((t) => t != null && sellerNamesAgree(sellerText, t));
     if (!sameSeller) continue;
     const leg = p.legs.find((l) => Math.abs(l.amount - size) <= EPS);
     cands.push({
@@ -166,13 +142,15 @@ export function scoreRefund(
 
   if (credit.amazonOrder) {
     const byOrder = cands.filter((c) => c.order);
-    // One purchase for the order, on the credit's own account: anything else (several
-    // shipments, another card) is a question.
-    if (byOrder.length === 1 && byOrder[0].sameAccount) {
+    // One purchase carries the order anywhere in the ledger, it fits, and it is on the credit's own
+    // account: anything else (several shipments, another card) is a question.
+    if (byOrder.length === 1 && byOrder[0].sameAccount && (ctx.orderRows ?? 1) === 1) {
       return { tier: 'order', reason: 'Amazon order number on both charges', candidates: cands, pick: byOrder[0] };
     }
     if (byOrder.length > 0) return { tier: 'suggest', reason: 'the Amazon order has more than one possible charge', candidates: byOrder, pick: byOrder[0] };
   }
+  // A credit that knows its Amazon order but found no purchase for it never pairs by itself.
+  const askOnly = !!credit.amazonOrder;
 
   const exactSame = cands.filter((c) => c.exact && c.sameAccount);
   if (exactSame.length === 1) {
@@ -181,16 +159,16 @@ export function scoreRefund(
     const only = exactSame[0];
     const rivals = cands.filter((c) => c.sameAccount && !c.exact);
     const sameFiling = rivals.every((c) => !c.split && !only.split && c.categoryId === only.categoryId);
-    if (sameFiling) {
+    if (sameFiling && !askOnly) {
       return { tier: 'auto', reason: rivals.length ? 'only same-amount charge; larger ones share its category' : 'only same-seller, same-account, same-amount charge', candidates: cands, pick: only };
     }
     return { tier: 'suggest', reason: 'one same-amount charge, but larger ones in other categories could hold it', candidates: cands, pick: only };
   }
   if (exactSame.length > 1) return { tier: 'suggest', reason: `${exactSame.length} equal charges`, candidates: cands, pick: exactSame[0] };
 
-  const sameAccount = cands.filter((c) => c.sameAccount);
   // Another account only when the amount is the whole charge: a partial amount elsewhere is a guess.
-  const pool = sameAccount.length ? sameAccount : cands.filter((c) => c.exact);
+  // Whole-amount charges on another account sit beside same-account ones, nearest first.
+  const pool = cands.filter((c) => c.sameAccount || c.exact);
   if (pool.length >= 1 && pool.length <= MAX_SUGGESTIONS) return { tier: 'suggest', reason: `${pool.length} same-seller ${pool.length === 1 ? 'charge' : 'charges'}`, candidates: pool, pick: pool[0] };
   if (pool.length > MAX_SUGGESTIONS) return { tier: 'many', reason: `${pool.length} same-seller charges could hold it`, candidates: pool, pick: pool[0] };
   return none('none', 'no charge from this seller fits');
@@ -241,19 +219,35 @@ function purchaseOrderMap(sqlite: Database.Database, ids: number[]): Map<number,
 }
 
 /**
- * Order number of an Amazon refund credit: the one refund charge of the same size
- * posted within a few days of it. Only a credit from Amazon can carry one; zero or
- * several charges say nothing.
+ * Order number of an Amazon refund credit. It needs a credit from Amazon, exactly one
+ * refund charge of the same size posted within a few days, no other Amazon credit of that
+ * size and date that the same charge could belong to, and a card that does not contradict
+ * the charge's recorded payment method. Anything less says nothing.
  */
-function refundOrder(sqlite: Database.Database, credit: { date: string; amount: number; merchant: string | null }): string | null {
+function refundOrder(sqlite: Database.Database, credit: { id: number; date: string; amount: number; merchant: string | null; accountLastFour: string | null }): string | null {
   if (!credit.merchant || !AMAZON_MERCHANTS.has(credit.merchant)) return null;
-  const rows = sqlite.prepare(`
-    SELECT DISTINCT order_number FROM amazon_charges
+  const size = Math.abs(credit.amount);
+  const charges = sqlite.prepare(`
+    SELECT id, order_number, charge_date, payment_method FROM amazon_charges
     WHERE is_refund = 1 AND order_number IS NOT NULL AND ABS(ABS(amount) - ?) < 0.005
       AND julianday(?) - julianday(charge_date) BETWEEN -3 AND 4
-  `).all(Math.abs(credit.amount), credit.date) as { order_number: string }[];
-  return rows.length === 1 ? rows[0].order_number : null;
+  `).all(size, credit.date) as { id: number; order_number: string; charge_date: string; payment_method: string | null }[];
+  if (new Set(charges.map((c) => c.order_number)).size !== 1) return null;
+  if (charges.length !== 1) return null;
+  const charge = charges[0];
+  const last4 = charge.payment_method?.match(/(\d{4})\D*$/)?.[1];
+  if (last4 && credit.accountLastFour && last4 !== credit.accountLastFour) return null;
+  // Another Amazon credit that this charge could equally belong to makes the claim ambiguous.
+  const rivals = sqlite.prepare(`
+    SELECT COUNT(*) AS n FROM transactions t JOIN merchants m ON m.id = t.merchant_id
+    WHERE t.amount < 0 AND ABS(ABS(t.amount) - ?) < 0.005 AND m.name IN ('Amazon', 'Amazon Prime')
+      AND julianday(t.date) - julianday(?) BETWEEN -4 AND 3
+  `).get(size, charge.charge_date) as { n: number };
+  return rivals.n === 1 ? charge.order_number : null;
 }
+
+const lastFourOf = (sqlite: Database.Database, accountId: number): string | null =>
+  (sqlite.prepare('SELECT last_four FROM accounts WHERE id = ?').get(accountId) as { last_four: string | null } | undefined)?.last_four ?? null;
 
 function accountTokens(sqlite: Database.Database): { tokens: AccountTokens; accountOf: (id: number) => { classification: string | null; type: string | null } } {
   const rows = sqlite.prepare('SELECT id, name, last_four, classification, type FROM accounts').all() as
@@ -339,23 +333,39 @@ export interface Assessment {
 export function assessCredit(sqlite: Database.Database, creditId: number): Assessment | null {
   const raw = loadCredit(sqlite, creditId);
   if (!raw) return null;
-  const [credit] = hydrate(sqlite, [raw], (r) => refundOrder(sqlite, { date: r.date, amount: r.amount, merchant: r.merchant }));
+  const [credit] = hydrate(sqlite, [raw], (r) => refundOrder(sqlite, { id: r.id, date: r.date, amount: r.amount, merchant: r.merchant, accountLastFour: lastFourOf(sqlite, r.account_id) }));
   const declined = new Set(
     (sqlite.prepare("SELECT purchase_transaction_id p FROM refund_links WHERE status = 'declined' AND refund_transaction_id = ? AND purchase_transaction_id IS NOT NULL").all(creditId) as { p: number }[]).map((r) => r.p),
   );
   const purchases = loadPurchases(sqlite, raw);
   const transferLinked = transferLinkedAmong(sqlite, [creditId, ...purchases.map((p) => p.id)]);
-  return scoreRefund(credit, purchases, { ...accountTokens(sqlite), declined, transferLinked });
+  const orderRows = credit.amazonOrder
+    ? (sqlite.prepare('SELECT COUNT(*) AS n FROM amazon_matches WHERE order_number = ?').get(credit.amazonOrder) as { n: number }).n
+    : undefined;
+  return scoreRefund(credit, purchases, { ...accountTokens(sqlite), declined, transferLinked, orderRows });
 }
 
-/** The category a credit takes from `purchaseId` for `amount`, or null to leave it as it is. */
-export function categoryToCopy(sqlite: Database.Database, purchaseId: number, amount: number): number | null {
-  const legs = sqlite.prepare('SELECT category_id, amount FROM transaction_splits WHERE transaction_id = ?').all(purchaseId) as { category_id: number; amount: number }[];
-  if (legs.length > 0) return legs.find((l) => Math.abs(l.amount - Math.abs(amount)) <= EPS)?.category_id ?? null;
-  const row = sqlite.prepare('SELECT category_id FROM transactions WHERE id = ?').get(purchaseId) as { category_id: number | null } | undefined;
-  return row?.category_id ?? null;
+/**
+ * The category a credit takes from `purchaseId` for `amount`, or null to leave it as it is:
+ * the purchase's own category, or for a split purchase the one part equal to the credit. It is
+ * null when more than one equal part files differently, when the category is not an expense
+ * category, and when the credit is already split (it keeps its own parts).
+ */
+export function categoryToCopy(sqlite: Database.Database, purchaseId: number, amount: number, creditId: number | null = null): number | null {
+  if (creditId != null && sqlite.prepare('SELECT 1 FROM transaction_splits WHERE transaction_id = ?').get(creditId)) return null;
+  const legs = sqlite.prepare(`
+    SELECT s.category_id AS id, c.type AS type FROM transaction_splits s JOIN categories c ON c.id = s.category_id
+    WHERE s.transaction_id = ? AND ABS(s.amount - ?) <= ${EPS}
+  `).all(purchaseId, Math.abs(amount)) as { id: number; type: string }[];
+  const hasLegs = !!sqlite.prepare('SELECT 1 FROM transaction_splits WHERE transaction_id = ?').get(purchaseId);
+  if (hasLegs) {
+    const kinds = new Set(legs.map((l) => l.id));
+    const only = legs[0];
+    return kinds.size === 1 && only.type === 'expense' ? only.id : null;
+  }
+  const row = sqlite.prepare('SELECT c.id AS id, c.type AS type FROM transactions t JOIN categories c ON c.id = t.category_id WHERE t.id = ?').get(purchaseId) as { id: number; type: string } | undefined;
+  return row && row.type === 'expense' ? row.id : null;
 }
-
 
 export type LinkError = 'not-a-credit' | 'not-a-purchase' | 'too-large' | 'before-purchase' | 'transfer' | 'not-found';
 
@@ -408,8 +418,7 @@ export function linkRefund(
     // had before that pair is what this one remembers.
     unlinkRefund(sqlite, { creditId, decline: false });
     const own = sqlite.prepare('SELECT category_id FROM transactions WHERE id = ?').get(creditId) as { category_id: number | null };
-    const hasOwnSplits = !!sqlite.prepare('SELECT 1 FROM transaction_splits WHERE transaction_id = ?').get(creditId);
-    const copy = hasOwnSplits ? null : categoryToCopy(sqlite, purchaseId, credit.amount);
+    const copy = categoryToCopy(sqlite, purchaseId, credit.amount, creditId);
     const copied = copy != null && copy !== own.category_id;
     sqlite.prepare(`
       INSERT INTO refund_links (purchase_transaction_id, refund_transaction_id, amount, linked_by, status, category_before, category_copied)
@@ -451,56 +460,94 @@ export function unlinkRefund(sqlite: Database.Database, opts: { creditId: number
 }
 
 /**
- * Keep stored pairs true after a write to a purchase, a credit or a transfer link:
- * a pair whose credit stopped being money in, whose purchase stopped being money out,
- * whose dates now run backwards, or that joined a transfer is unlinked (the credit's
- * category restored, no decline recorded); a credit whose amount changed re-states its
- * covered amount; and refunds beyond what a purchase can hold are unlinked newest first.
- * With no `ids`, every pair is checked. Returns how many pairs it unlinked.
+ * Keep stored pairs and open questions true after a write to a purchase, a credit or a
+ * transfer link. Every credit on a touched purchase is checked together. A pair is unlinked
+ * (the credit's category restored, no decline recorded) when its credit stopped being money
+ * in, its purchase stopped being money out, the dates now run backwards, either row joined a
+ * transfer or took a transfer or income category, or its refunds together exceed the
+ * purchase (newest first). A credit whose amount changed restates its covered amount. An open
+ * "Possible refund" question on a row that can no longer be a refund is closed. With no `ids`,
+ * everything is checked. Runs inside the caller's transaction when there is one; returns the
+ * months of the credits it unlinked, so the caller can re-check budgets once the write commits.
  */
-export function reconcileRefundLinks(sqlite: Database.Database, ids?: number[]): number {
-  if (ids && ids.length === 0) return 0;
-  const where = ids ? `AND (rl.refund_transaction_id IN (${inList(ids.length)}) OR rl.purchase_transaction_id IN (${inList(ids.length)}))` : '';
-  const links = sqlite.prepare(`
-    SELECT rl.id, rl.refund_transaction_id AS creditId, rl.purchase_transaction_id AS purchaseId, rl.amount,
-           r.amount AS rAmount, r.date AS rDate, p.amount AS pAmount, p.date AS pDate
-    FROM refund_links rl
-    JOIN transactions r ON r.id = rl.refund_transaction_id
-    JOIN transactions p ON p.id = rl.purchase_transaction_id
-    WHERE rl.status = 'linked' ${where} ORDER BY rl.id
-  `).all(...(ids ? [...ids, ...ids] : [])) as { id: number; creditId: number; purchaseId: number; amount: number; rAmount: number; rDate: string; pAmount: number; pDate: string }[];
-  if (links.length === 0) return 0;
+export function reconcileRefundLinks(sqlite: Database.Database, ids?: number[]): string[] {
+  if (ids && ids.length === 0) return [];
+  const marks = ids ? inList(ids.length) : '';
+  const touched = ids
+    ? `AND (rl.refund_transaction_id IN (${marks}) OR rl.purchase_transaction_id IN (
+         SELECT purchase_transaction_id FROM refund_links WHERE status = 'linked' AND (refund_transaction_id IN (${marks}) OR purchase_transaction_id IN (${marks}))))`
+    : '';
+  const args = ids ? [...ids, ...ids, ...ids] : [];
   return sqlite.transaction(() => {
+    const links = sqlite.prepare(`
+      SELECT rl.id, rl.refund_transaction_id AS creditId, rl.purchase_transaction_id AS purchaseId, rl.amount,
+             r.amount AS rAmount, r.date AS rDate, p.amount AS pAmount, p.date AS pDate,
+             rc.type AS rType, pc.type AS pType
+      FROM refund_links rl
+      JOIN transactions r ON r.id = rl.refund_transaction_id
+      JOIN transactions p ON p.id = rl.purchase_transaction_id
+      LEFT JOIN categories rc ON rc.id = r.category_id
+      LEFT JOIN categories pc ON pc.id = p.category_id
+      WHERE rl.status = 'linked' ${touched} ORDER BY rl.id
+    `).all(...args) as { id: number; creditId: number; purchaseId: number; amount: number; rAmount: number; rDate: string; pAmount: number; pDate: string; rType: string | null; pType: string | null }[];
+    const months: string[] = [];
     const transfers = transferLinkedAmong(sqlite, links.flatMap((l) => [l.creditId, l.purchaseId]));
-    let unlinked = 0;
+    const drop = (l: { creditId: number; rDate: string }) => {
+      unlinkRefund(sqlite, { creditId: l.creditId, decline: false });
+      months.push(l.rDate.slice(0, 7));
+    };
     const keep: typeof links = [];
     for (const l of links) {
-      const broken = !(l.rAmount < 0) || !(l.pAmount > 0) || l.pDate > l.rDate || transfers.has(l.creditId) || transfers.has(l.purchaseId);
-      if (broken) { unlinkRefund(sqlite, { creditId: l.creditId, decline: false }); unlinked++; } else keep.push(l);
+      const broken = !(l.rAmount < 0) || !(l.pAmount > 0) || l.pDate > l.rDate
+        || transfers.has(l.creditId) || transfers.has(l.purchaseId)
+        || l.rType === 'transfer' || l.pType === 'transfer' || l.pType === 'income';
+      if (broken) drop(l); else keep.push(l);
     }
     const used = new Map<number, number>();
     for (const l of keep) {
       const size = Math.abs(l.rAmount);
       const total = (used.get(l.purchaseId) ?? 0) + size;
-      if (total > l.pAmount + EPS) { unlinkRefund(sqlite, { creditId: l.creditId, decline: false }); unlinked++; continue; }
+      if (total > l.pAmount + EPS) { drop(l); continue; }
       used.set(l.purchaseId, total);
       if (Math.abs(l.amount - size) > EPS) sqlite.prepare('UPDATE refund_links SET amount = ? WHERE id = ?').run(size, l.id);
     }
-    return unlinked;
+    closeInvalidQuestions(sqlite, ids);
+    return months;
   })();
+}
+
+/** Close open "Possible refund" questions on rows that stopped being credits that could be refunds. */
+function closeInvalidQuestions(sqlite: Database.Database, ids?: number[]): void {
+  const rows = sqlite.prepare(`
+    SELECT t.id FROM transaction_reviews q JOIN transactions t ON t.id = q.transaction_id
+    LEFT JOIN categories c ON c.id = t.category_id
+    WHERE q.status = 'open' AND q.reason = '${POSSIBLE_REFUND_REASON}'
+      ${ids ? `AND t.id IN (${inList(ids.length)})` : ''}
+      AND (t.amount >= 0 OR c.type = 'transfer'
+        OR EXISTS (SELECT 1 FROM transfer_links tl WHERE tl.status = 'linked' AND (tl.from_transaction_id = t.id OR tl.to_transaction_id = t.id)))
+  `).all(...(ids ?? [])) as { id: number }[];
+  for (const r of rows) closeRefundQuestion(sqlite, r.id, null);
 }
 
 /**
  * Before purchases are deleted: free the surviving credits paired with them, so each
- * gets its earlier category back instead of keeping a copy no pair explains.
+ * gets its earlier category back instead of keeping a copy no pair explains. Returns the
+ * months of the credits it freed.
  */
-export function releaseRefundsOfPurchases(sqlite: Database.Database, purchaseIds: number[], alsoDeleting: number[] = []): void {
-  if (purchaseIds.length === 0) return;
+export function releaseRefundsOfPurchases(sqlite: Database.Database, purchaseIds: number[], alsoDeleting: number[] = []): string[] {
+  if (purchaseIds.length === 0) return [];
   const going = new Set(alsoDeleting);
   const credits = sqlite.prepare(
-    `SELECT refund_transaction_id AS id FROM refund_links WHERE status = 'linked' AND purchase_transaction_id IN (${inList(purchaseIds.length)})`,
-  ).all(...purchaseIds) as { id: number }[];
-  for (const c of credits) if (!going.has(c.id)) unlinkRefund(sqlite, { creditId: c.id, decline: false });
+    `SELECT rl.refund_transaction_id AS id, t.date FROM refund_links rl JOIN transactions t ON t.id = rl.refund_transaction_id
+     WHERE rl.status = 'linked' AND rl.purchase_transaction_id IN (${inList(purchaseIds.length)})`,
+  ).all(...purchaseIds) as { id: number; date: string }[];
+  const months: string[] = [];
+  for (const c of credits) {
+    if (going.has(c.id)) continue;
+    unlinkRefund(sqlite, { creditId: c.id, decline: false });
+    months.push(c.date.slice(0, 7));
+  }
+  return months;
 }
 
 /** "None of these": record that no purchase fits so Ledger stops asking about this credit. */
@@ -518,7 +565,7 @@ export function dismissCredit(sqlite: Database.Database, creditId: number, userI
 }
 
 /** Does this credit have a standing answer (paired, or "none of these")? */
-const answered = (sqlite: Database.Database, creditId: number): boolean => !!sqlite.prepare(
+export const answered = (sqlite: Database.Database, creditId: number): boolean => !!sqlite.prepare(
   "SELECT 1 FROM refund_links WHERE refund_transaction_id = ? AND ((status = 'linked') OR purchase_transaction_id IS NULL)",
 ).get(creditId);
 

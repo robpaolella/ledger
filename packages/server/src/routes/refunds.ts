@@ -138,7 +138,7 @@ router.get('/:id', (req: Request, res: Response) => {
         role: 'credit', state: 'question', reason: note,
         candidates: shown.map((c) => ({
           ...dtos.get(c.id)!, sameAccount: c.sameAccount, days: c.days, exact: c.exact,
-          proposedCategory: categoryDto(categoryToCopy(sqlite, c.id, txn.amount)),
+          proposedCategory: categoryDto(categoryToCopy(sqlite, c.id, txn.amount, txn.id)),
         })),
         more: Math.max(0, (verdict?.candidates.length ?? 0) - shown.length),
       } });
@@ -170,7 +170,9 @@ router.get('/:id/purchases', (req: Request, res: Response) => {
     const size = Math.abs(credit.amount);
     const from = new Date(Date.parse(`${credit.date}T00:00:00Z`) - WINDOW_DAYS * 86400000).toISOString().slice(0, 10);
     const needle = `%${likeEscape(q)}%`;
+    // Fit is checked in SQL, before any limit, so a crowded window can never hide a purchase that fits.
     const rows = sqlite.prepare(`
+      SELECT * FROM (
       SELECT t.id, t.description, t.date, t.amount, m.name AS merchant,
              t.amount - COALESCE((SELECT SUM(rl.amount) FROM refund_links rl WHERE rl.status = 'linked' AND rl.purchase_transaction_id = t.id AND rl.refund_transaction_id != ?), 0) AS room
       FROM transactions t LEFT JOIN merchants m ON m.id = t.merchant_id LEFT JOIN categories c ON c.id = t.category_id
@@ -179,10 +181,10 @@ router.get('/:id/purchases', (req: Request, res: Response) => {
         AND NOT EXISTS (SELECT 1 FROM transfer_links tl WHERE tl.status = 'linked' AND (tl.from_transaction_id = t.id OR tl.to_transaction_id = t.id))
         AND NOT EXISTS (SELECT 1 FROM refund_links rd WHERE rd.refund_transaction_id = ? AND rd.purchase_transaction_id = t.id)
         ${q ? `AND (t.description LIKE ? ESCAPE '\\' OR m.name LIKE ? ESCAPE '\\' OR t.date LIKE ? ESCAPE '\\' OR printf('%.2f', t.amount) LIKE ? ESCAPE '\\')` : ''}
-      ORDER BY t.date DESC, t.id DESC LIMIT 300
-    `).all(...[id, from, credit.date, id, id, ...(q ? [needle, needle, needle, needle] : [])]) as
+      ) WHERE room >= ? ORDER BY date DESC, id DESC LIMIT 3000
+    `).all(...[id, from, credit.date, id, id, ...(q ? [needle, needle, needle, needle] : []), size - 0.005]) as
       { id: number; description: string; date: string; amount: number; merchant: string | null; room: number }[];
-    const fitting = rows.filter((r) => r.room >= size - 0.005);
+    const fitting = rows;
     const sameSeller = (r: { description: string; merchant: string | null }) =>
       sellerNamesAgree(credit.description, r.description) || (r.merchant != null && sellerNamesAgree(credit.description, r.merchant));
     // Same seller first, then nearest before the credit.

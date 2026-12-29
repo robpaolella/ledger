@@ -72,16 +72,15 @@ describe('seller names', () => {
     expect(svc.sellerNamesAgree('HOME DEPOT', 'THE HOME DEPOT #4410')).toBe(true);
   });
 
-  it('do not agree on a shared generic word, a single short token, or different sellers', () => {
-    expect(svc.sellerNamesAgree('THE STORE', 'THE STORE')).toBe(false);
-    expect(svc.sellerNamesAgree('GRILL', 'HARBOR GRILL')).toBe(true); // one real word, whole in the longer name
-    expect(svc.sellerNamesAgree('SHOP ONLINE', 'ONLINE SHOP DEPOT')).toBe(false);
-    expect(svc.sellerNamesAgree('TARGET', 'WALGREENS')).toBe(false);
+  it('agree across Apple Pay and Google Pay forms and a word that is not first', () => {
+    expect(svc.sellerNamesAgree('AplPay TARGET', 'TARGET T-1234 SAN DIEGO CA')).toBe(true);
+    expect(svc.sellerNamesAgree('GglPay TST* HARBOR GRILL', 'HARBOR GRILL REFUND')).toBe(true);
   });
 
-  it('strict mode (two different merchant records) accepts only equal names', () => {
-    expect(svc.sellerNamesAgree('ACME TOOLS', 'ACME TOOLS OUTLET', true)).toBe(false);
-    expect(svc.sellerNamesAgree('BLUE FERN NURSERY', 'SQ *BLUE FERN NURSERY RETURN', true)).toBe(true);
+  it('do not agree on filler words, a trivially short name, or different sellers', () => {
+    expect(svc.sellerNamesAgree('THE STORE', 'THE STORE')).toBe(false);
+    expect(svc.sellerNamesAgree('AB', 'AB CLEANERS')).toBe(false);
+    expect(svc.sellerNamesAgree('TARGET', 'WALGREENS')).toBe(false);
   });
 });
 
@@ -111,7 +110,46 @@ describe('Amazon orders', () => {
   });
 
   it('an Amazon credit on another card than the order purchase is not paired by order', () => {
-    expect(svc.assessCredit(sqlite, otherCard)!.tier).not.toBe('order');
+    const order = '113-0000003-0000003';
+    sqlite.prepare("INSERT INTO amazon_orders (order_number, order_date, total, raw_json, scraped_at) VALUES (?, '2026-10-01', 0, '{}', '2026-12-01')").run(order);
+    const purchase = add('visa', '2026-10-08', 'AMZN Mktp US*SOLO01', 18.0, 'Pets');
+    sqlite.prepare('INSERT INTO amazon_matches (transaction_id, order_number, amount) VALUES (?, ?, 18)').run(purchase, order);
+    sqlite.prepare("INSERT INTO amazon_charges (charge_date, amount, order_number, is_refund) VALUES ('2026-10-25', -18, ?, 1)").run(order);
+    const sameCard = add('visa', '2026-10-25', 'AMZN Mktp US*SOLO02', -18.0, null);
+    expect(svc.assessCredit(sqlite, sameCard)!).toMatchObject({ tier: 'order' });
+    sqlite.prepare('DELETE FROM transactions WHERE id = ?').run(sameCard);
+    const otherCardCredit = add('mc', '2026-10-25', 'AMZN Mktp US*SOLO03', -18.0, null);
+    expect(svc.assessCredit(sqlite, otherCardCredit)!.tier).toBe('suggest');
+  });
+
+  it('a charge whose recorded card contradicts the credit account names no order', () => {
+    const order = '113-0000004-0000004';
+    sqlite.prepare("INSERT INTO amazon_orders (order_number, order_date, total, raw_json, scraped_at) VALUES (?, '2026-10-01', 0, '{}', '2026-12-01')").run(order);
+    const purchase = add('visa', '2026-10-08', 'AMZN Mktp US*CARD01', 21.0, 'Pets');
+    sqlite.prepare('INSERT INTO amazon_matches (transaction_id, order_number, amount) VALUES (?, ?, 21)').run(purchase, order);
+    sqlite.prepare("INSERT INTO amazon_charges (charge_date, amount, order_number, payment_method, is_refund) VALUES ('2026-10-26', -21, ?, 'Mastercard ending in 5555', 1)").run(order);
+    const credit = add('visa', '2026-10-26', 'AMZN Mktp US*CARD02', -21.0, null);
+    expect(svc.assessCredit(sqlite, credit)!.tier).not.toBe('order');
+  });
+
+  it('two Amazon credits of the same size and date cannot both claim one refund charge', () => {
+    const order = '113-0000005-0000005';
+    sqlite.prepare("INSERT INTO amazon_orders (order_number, order_date, total, raw_json, scraped_at) VALUES (?, '2026-10-01', 0, '{}', '2026-12-01')").run(order);
+    const purchase = add('visa', '2026-10-08', 'AMZN Mktp US*TWIN01', 26.0, 'Pets');
+    sqlite.prepare('INSERT INTO amazon_matches (transaction_id, order_number, amount) VALUES (?, ?, 26)').run(purchase, order);
+    sqlite.prepare("INSERT INTO amazon_charges (charge_date, amount, order_number, is_refund) VALUES ('2026-10-27', -26, ?, 1)").run(order);
+    const a = add('visa', '2026-10-27', 'AMZN Mktp US*TWIN02', -26.0, null);
+    const b = add('visa', '2026-10-27', 'AMZN Mktp US*TWIN03', -26.0, null);
+    expect([svc.assessCredit(sqlite, a)!.tier, svc.assessCredit(sqlite, b)!.tier]).not.toContain('order');
+  });
+
+  it('a credit whose order has no purchase in reach is never paired automatically, even beside an exact same-seller charge', () => {
+    const order = '113-0000006-0000006';
+    sqlite.prepare("INSERT INTO amazon_orders (order_number, order_date, total, raw_json, scraped_at) VALUES (?, '2026-10-01', 0, '{}', '2026-12-01')").run(order);
+    add('visa', '2026-10-08', 'AMZN Mktp US*EXACT01', 33.0, 'Pets');
+    sqlite.prepare("INSERT INTO amazon_charges (charge_date, amount, order_number, is_refund) VALUES ('2026-10-28', -33, ?, 1)").run(order);
+    const credit = add('visa', '2026-10-28', 'AMZN Mktp US*EXACT02', -33.0, null);
+    expect(svc.assessCredit(sqlite, credit)!.tier).toBe('suggest');
   });
 });
 
@@ -142,11 +180,29 @@ describe('the Possible refund question', () => {
 
   it('survives a category change, a split edit, a bulk category change and a manual flag', async () => {
     expect(review(credit)).toEqual({ status: 'open', reason: 'possible_refund' });
-    await api('PUT', `/transactions/${credit}`, { categoryId: cat.Streaming });
-    await api('POST', '/transactions/bulk-update', { ids: [credit], updates: { categoryId: cat.Streaming } });
-    await api('POST', '/reviews/flag', { transactionId: credit, note: 'look again' });
+    expect((await api('PUT', `/transactions/${credit}`, { categoryId: cat.Streaming })).status).toBe(200);
+    expect((await api('PUT', `/transactions/${credit}`, { splits: [{ categoryId: cat.Streaming, amount: -10 }, { categoryId: cat.Gifts, amount: -7.99 }] })).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(credit)).toEqual({ n: 2 });
+    expect((await api('POST', '/transactions/bulk-update', { ids: [credit], updates: { categoryId: cat.Streaming } })).status).toBe(200);
+    expect((await api('POST', '/reviews/flag', { transactionId: credit, note: 'look again' })).status).toBeLessThan(300);
     expect(review(credit)).toEqual({ status: 'open', reason: 'possible_refund' });
     expect(needsReview(credit)).toBe(1);
+  });
+
+  it('closes when the credit turns into a purchase, and an answered question cannot be reopened', async () => {
+    const c = add('visa', '2026-11-23', 'HULU', -17.99, 'Streaming');
+    svc.pairNewCredits(sqlite, [c]);
+    expect(review(c)?.status).toBe('open');
+    expect((await api('PUT', `/transactions/${c}`, { amount: 17.99 })).status).toBe(200);
+    expect(review(c)?.status).toBe('resolved');
+    expect(needsReview(c)).toBe(0);
+
+    const d = add('visa', '2026-11-24', 'HULU', -17.99, 'Streaming');
+    svc.pairNewCredits(sqlite, [d]);
+    expect((await api('POST', `/refunds/${d}/dismiss`)).status).toBe(200);
+    const reopen = await api('PATCH', `/reviews/${d}`, { status: 'open' });
+    expect(reopen.status).toBe(400);
+    expect(review(d)?.status).toBe('resolved');
   });
 
   it('is still answerable when its candidates have gone', async () => {
@@ -294,5 +350,114 @@ describe('budget alerts see final categories', () => {
     ] });
     expect(res.ok).toBe(true);
     expect(sqlite.prepare("SELECT COUNT(*) AS n FROM notifications WHERE type = 'budget_exceeded'").get()).toEqual({ n: 0 });
+  });
+});
+
+describe('three nearest across accounts', () => {
+  it('orders a whole-amount charge on another account beside same-account partial ones, by date', () => {
+    const near = add('visa', '2026-11-20', 'ETSY SHOP', 40.0, 'Gifts');       // same account, larger
+    const other = add('mc', '2026-11-10', 'ETSY SHOP', 15.0, 'Gifts');        // other account, whole amount
+    const far = add('visa', '2026-10-01', 'ETSY SHOP', 50.0, 'Gifts');        // same account, larger, farthest
+    const credit = add('visa', '2026-11-25', 'ETSY SHOP', -15.0, null);
+    const v = svc.assessCredit(sqlite, credit)!;
+    expect(v.tier).toBe('suggest');
+    expect(v.candidates.map((c) => c.id)).toEqual([near, other, far]);
+  });
+});
+
+describe('equal split parts', () => {
+  const part = (purchase: number, categoryId: number, amount: number) =>
+    sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount) VALUES (?, ?, ?)').run(purchase, categoryId, amount);
+
+  it('are not copied when two equal parts file differently, or the equal part is not an expense', () => {
+    const p = add('visa', '2026-09-01', 'BULK STORE', 40, null);
+    part(p, category('Gifts'), 20); part(p, category('Misc'), 20);
+    const c = add('visa', '2026-09-05', 'BULK STORE', -20, 'Misc');
+    expect(svc.categoryToCopy(sqlite, p, -20, c)).toBeNull();
+
+    const incomeCat = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Inv', 'Side income', 'Inv: Side income', 'income')").run().lastInsertRowid);
+    const q = add('visa', '2026-09-01', 'MIXED STORE', 30, null);
+    part(q, incomeCat, 10); part(q, category('Gifts'), 20);
+    expect(svc.categoryToCopy(sqlite, q, -10, c)).toBeNull();
+    expect(svc.categoryToCopy(sqlite, q, -20, c)).toBe(cat.Gifts);
+  });
+
+  it('are not offered as the proposed category for a credit that already has its own parts', () => {
+    const p = add('visa', '2026-09-01', 'PART STORE', 50, null);
+    part(p, category('Gifts'), 20); part(p, category('Misc'), 30);
+    const c = add('visa', '2026-09-05', 'PART STORE', -20, null);
+    sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount) VALUES (?, ?, -12), (?, ?, -8)').run(c, cat.Misc, c, cat.Gifts);
+    expect(svc.categoryToCopy(sqlite, p, -20, c)).toBeNull();
+  });
+
+  it('copy across a month boundary and leave both amounts and dates alone', () => {
+    const p = add('visa', '2026-10-30', 'MONTH STORE', 60, null);
+    part(p, category('Gifts'), 25); part(p, category('Misc'), 35);
+    const c = add('visa', '2026-11-03', 'MONTH STORE', -25, null);
+    expect(svc.linkRefund(sqlite, { creditId: c, purchaseId: p, by: 'manual' })).toMatchObject({ ok: true, categoryId: cat.Gifts });
+    expect(sqlite.prepare('SELECT date, amount FROM transactions WHERE id IN (?, ?) ORDER BY id').all(p, c)).toEqual([{ date: '2026-10-30', amount: 60 }, { date: '2026-11-03', amount: -25 }]);
+  });
+});
+
+describe('every credit on an edited purchase is rechecked', () => {
+  it('editing only the second credit above what is left on the purchase unlinks that credit and keeps the first', async () => {
+    const p = add('visa', '2026-09-01', 'DESK CO', 100, 'Furnishings');
+    const c1 = add('visa', '2026-09-05', 'DESK CO', -50, 'Misc');
+    const c2 = add('visa', '2026-09-06', 'DESK CO', -30, 'Misc');
+    svc.linkRefund(sqlite, { creditId: c1, purchaseId: p, by: 'manual' });
+    svc.linkRefund(sqlite, { creditId: c2, purchaseId: p, by: 'manual' });
+    expect((await api('PUT', `/transactions/${c2}`, { amount: -70 })).status).toBe(200);
+    expect([linkCount(c1), linkCount(c2)]).toEqual([1, 0]);
+    expect(catOf(c2)).toBe(cat.Misc);
+  });
+
+  it('a credit moved to a transfer category loses its pair', async () => {
+    const transferCat = (sqlite.prepare("SELECT id FROM categories WHERE type = 'transfer' LIMIT 1").get() as { id: number }).id;
+    const p = add('visa', '2026-09-01', 'LAMP CO', 45, 'Furnishings');
+    const c = add('visa', '2026-09-05', 'LAMP CO', -45, 'Misc');
+    svc.linkRefund(sqlite, { creditId: c, purchaseId: p, by: 'manual' });
+    expect((await api('PUT', `/transactions/${c}`, { categoryId: transferCat })).status).toBe(200);
+    expect(linkCount(c)).toBe(0);
+  });
+});
+
+describe('budget alerts after pairs are freed', () => {
+  it('deleting a purchase that held a refund re-checks the credit month', async () => {
+    const furn = category('BudgetedFurn');
+    sqlite.prepare('INSERT INTO budgets (category_id, month, amount, override) VALUES (?, ?, 50, 0)').run(furn, '2027-04');
+    const march = add('visa', '2027-03-10', 'RUG CO', 30, 'BudgetedFurn');
+    add('visa', '2027-04-02', 'SOFA CO', 60, 'BudgetedFurn');
+    const credit = add('visa', '2027-04-12', 'RUG CO', -20, 'OtherSpend');
+    svc.linkRefund(sqlite, { creditId: credit, purchaseId: march, by: 'manual' });
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM notifications WHERE dedupe_key = ?").get(`budget_exceeded:${furn}:2027-04`)).toEqual({ n: 0 });
+    expect((await api('DELETE', `/transactions/${march}`)).status).toBe(200);
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM notifications WHERE dedupe_key = ?").get(`budget_exceeded:${furn}:2027-04`)).toEqual({ n: 1 });
+  });
+});
+
+describe('the production bank sync commit', () => {
+  it('pairs a sure refund and asks about an unsure one, then checks budgets', async () => {
+    const { commitSync } = await import('../src/services/simplefinSync.js');
+    const rows = [
+      { simplefinId: 'inv-a', accountId: acct.visa, date: '2027-05-02', description: 'SYNC SHOP', rawDescription: 'SYNC SHOP', amount: 44, categoryId: category('Gifts') },
+      { simplefinId: 'inv-b', accountId: acct.visa, date: '2027-05-09', description: 'SYNC SHOP', rawDescription: 'SYNC SHOP', amount: -44 },
+    ];
+    expect(commitSync({ transactions: rows }).transactionsImported).toBe(2);
+    const credit = (sqlite.prepare("SELECT id FROM transactions WHERE simplefin_transaction_id = 'inv-b'").get() as { id: number }).id;
+    expect(linkCount(credit)).toBe(1);
+    expect(catOf(credit)).toBe(cat.Gifts);
+  });
+});
+
+describe('a database from before the feature', () => {
+  it('boots twice through the whole migration chain, recreating the table and leaving rows alone', async () => {
+    const { runMigrations } = await import('../src/db/migrate.js');
+    sqlite.exec('DROP TABLE refund_links');
+    const rows = () => sqlite.prepare('SELECT id, date, amount, category_id FROM transactions ORDER BY id').all();
+    const before = rows();
+    runMigrations(sqlite);
+    runMigrations(sqlite);
+    expect(sqlite.prepare("SELECT name FROM sqlite_master WHERE name = 'refund_links'").get()).toEqual({ name: 'refund_links' });
+    expect(rows()).toEqual(before);
   });
 });

@@ -3,7 +3,7 @@ import { sqlite } from '../db/index.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { flagReview, resolveReview, assignReview, setReviewNote, reopenReview, isUncategorized, isUncategorizedSql } from '../services/reviews.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
-import { POSSIBLE_REFUND_REASON } from '../services/refundPairing.js';
+import { POSSIBLE_REFUND_REASON, answered as answeredRefund } from '../services/refundPairing.js';
 
 /** Resolving a review on a categorized txn = confirming its category — a
  *  positive learning signal. Skipped for big bulk resolves (queue-clearing). */
@@ -207,11 +207,15 @@ router.post('/resolve', requirePermission('transactions.edit'), (req: Request, r
 router.patch('/:transactionId', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   try {
     const txnId = parseInt(req.params.transactionId as string, 10);
-    const existing = sqlite.prepare('SELECT status FROM transaction_reviews WHERE transaction_id = ?').get(txnId) as { status: string } | undefined;
+    const existing = sqlite.prepare('SELECT status, reason FROM transaction_reviews WHERE transaction_id = ?').get(txnId) as { status: string; reason: string } | undefined;
     if (!existing) return res.status(404).json({ error: 'Review not found' });
     const { assigneeId, note, status } = req.body as { assigneeId?: number | null; note?: string | null; status?: string };
     if (assigneeId != null && !sqlite.prepare('SELECT 1 FROM users WHERE id = ? AND is_active = 1').get(assigneeId)) return res.status(400).json({ error: 'assigneeId is not an active user' });
     if (status !== undefined && status !== 'open' && status !== 'resolved') return res.status(400).json({ error: 'status must be open or resolved' });
+    // A refund question is answered by Pair or None of these; reopening it would leave one nothing can close.
+    if (status === 'open' && existing.status === 'resolved' && existing.reason === POSSIBLE_REFUND_REASON && answeredRefund(sqlite, txnId)) {
+      return res.status(400).json({ error: 'This refund question is already answered. Unlink the refund to be asked again.' });
+    }
     if (status === 'resolved' && asksAboutRefund(txnId)) return res.status(400).json({ error: ASK_REFUND_FIRST });
     if (status === 'resolved' && isUncategorized(sqlite, txnId)) return res.status(400).json({ error: NEEDS_CATEGORY_ONE });
 

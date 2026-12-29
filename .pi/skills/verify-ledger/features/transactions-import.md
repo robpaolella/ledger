@@ -30,7 +30,7 @@ Routes are `/transactions`, `/import`, and `/` for the dashboard entry points.
   Return to Transactions and find the new rows. Repeat the CSV to prove duplicate
   handling. Use a tiny file, e.g. Date,Description,Amount with one synthetic purchase.
 - Refund pairing (credits are assessed when they are added, imported or synced, not when edited).
-  With synthetic data: add a purchase (`Refund Demo Shop`, 25.00, any category), then a credit
+  With synthetic data: add a purchase (`Refund Demo Shop`, 25.00, an expense category), then a credit
   of -25.00 on the same account and seller. It is paired by itself: Transactions shows
   **Refund** on the credit and **Refunded** on the purchase, and the credit takes the purchase's
   category. Add a second 25.00 `Refund Demo Shop` purchase first and the credit instead becomes a

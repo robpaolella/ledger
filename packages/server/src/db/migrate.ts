@@ -50,6 +50,7 @@ import {
 } from './backup-before-destructive.js';
 
 import { migrateContributions } from './migrate-contributions.js';
+import { reconcileRefundLinks } from '../services/refundPairing.js';
 import { migrateRefundLinks } from './migrate-refund-links.js';
 
 export function runMigrations(sqlite: Database.Database, options: MigrationOptions = {}): void {
@@ -102,6 +103,8 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   try {
     const { linked } = linkTransfers(sqlite);
     if (linked > 0) console.log(`Linked ${linked} transfer pair(s).`);
+    // A transfer link can claim a row a refund pair used; unlink only pairs that stopped being valid.
+    reconcileRefundLinks(sqlite);
   } catch (err) {
     console.error('Transfer linking failed:', err instanceof Error ? err.message : err);
   }

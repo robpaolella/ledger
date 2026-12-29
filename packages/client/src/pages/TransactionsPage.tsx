@@ -2379,6 +2379,15 @@ export default function TransactionsPage() {
                       <textarea value={detailSplitNote} onChange={(e) => setDetailSplitNote(e.target.value)} onFocus={() => { splitFieldFocused.current = 'note'; }} onBlur={commitSplitNote}
                         placeholder="Add notes to this split…"
                         className="w-full min-h-[76px] resize-y p-3 rounded-[11px] bg-surface-2 border border-line text-content text-sm outline-none mb-2" />
+
+                      {/* The refund belongs to the whole purchase, so a leg opened from a tagged row still shows it. */}
+                      {(
+                        <div className="mt-6">
+                          <RefundSection txnId={detail.id} creditAmount={detail.amount} canEdit={canEdit} refreshKey={`${detail.category?.id ?? 0}:${detail.date}`}
+                            onChanged={async () => { await refreshDetail(detail.id); loadTransactions(); loadReviewCount(); loadRefundCounts(); window.dispatchEvent(new CustomEvent('reviews-changed')); }}
+                            onOpenTransaction={(id) => { const row = transactions.find((x) => x.id === id); if (row) openDetail(row); else { setDetailSplitId(null); detailSplitIdRef.current = null; void refreshDetail(id); } }} />
+                        </div>
+                      )}
                     </>
                   );
                 }

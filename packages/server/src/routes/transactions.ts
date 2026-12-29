@@ -627,6 +627,9 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
     // Re-resolve merchant only when a merchant name was supplied; otherwise keep the link.
     const merchantId = merchant !== undefined ? findOrCreateMerchant(merchant) : existing[0].merchant_id;
 
+    // The edit and the refund-pair check commit together: a pair this edit breaks never stays saved.
+    const refundMonths = sqlite.transaction(() => {
+
     if (splits && splits.length > 0) {
       // Switching to / staying in split mode — parent + legs are all-or-nothing.
       sqlite.transaction(() => {
@@ -700,11 +703,12 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
         .run();
     }
 
-    // The edit may have changed the amount, sign or date a refund pair rests on.
-    reconcileRefundLinks(sqlite, [id]);
+    return reconcileRefundLinks(sqlite, [id]);
+    })();
     checkBudgetExceededForMonths(sqlite, [
       existing[0].date.slice(0, 7),
       (date ?? existing[0].date).slice(0, 7),
+      ...refundMonths,
     ]);
     res.json({ data: { id } });
   } catch (err) {
@@ -783,7 +787,7 @@ router.post('/:id/transfer-link', requirePermission('transactions.edit'), (req: 
     if (!out || !inc) return res.status(400).json({ error: 'a transfer needs one outgoing and one incoming row' });
     if (out.account_id === inc.account_id) return res.status(400).json({ error: 'both rows are on the same account' });
 
-    sqlite.transaction(() => {
+    const refundMonths = sqlite.transaction(() => {
       // Free either leg from an existing link first — a row belongs to one transfer.
       const freed = sqlite.prepare(`
         UPDATE transfer_links SET status = 'rejected', unlinked_at = datetime('now')
@@ -799,8 +803,9 @@ router.post('/:id/transfer-link', requirePermission('transactions.edit'), (req: 
       // A former partner left on its own and uncategorized goes back to Review.
       ensureUncategorizedReviews(sqlite, freed.flatMap((l) => [l.f, l.t]));
       // Either leg may have been half of a refund pair.
-      reconcileRefundLinks(sqlite, [out.id, inc.id]);
+      return reconcileRefundLinks(sqlite, [out.id, inc.id]);
     })();
+    checkBudgetExceededForMonths(sqlite, refundMonths);
     res.status(201).json({ data: { fromTransactionId: out.id, toTransactionId: inc.id } });
   } catch (err) {
     console.error('POST /transactions/:id/transfer-link error:', err);
@@ -842,12 +847,14 @@ router.delete('/:id', requirePermission('transactions.delete'), (req: Request, r
 
     // The transaction_reviews row cascades with the txn delete, so capture the
     // open review's assignee first and refresh their aggregate count after.
-    sqlite.transaction(() => {
+    const freedMonths = sqlite.transaction(() => {
       const assignees = openReviewAssignees(sqlite, [id]);
-      releaseRefundsOfPurchases(sqlite, [id]);
+      const months = releaseRefundsOfPurchases(sqlite, [id]);
       db.delete(transactions).where(eq(transactions.id, id)).run();
       for (const uid of assignees) syncReviewNotification(sqlite, uid, { ping: false });
+      return months;
     })();
+    checkBudgetExceededForMonths(sqlite, [existing[0].date.slice(0, 7), ...freedMonths]);
     res.json({ data: { id } });
   } catch (err) {
     console.error('DELETE /transactions/:id error:', err);
@@ -911,8 +918,9 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
     // Merchant is a name → resolve to a merchant_id (leaves the raw description intact).
     if (updates.merchant && updates.merchant.trim()) setFields.merchant_id = findOrCreateMerchant(updates.merchant);
 
+    let refundMonths: string[] = [];
     if (Object.keys(setFields).length > 0) {
-      sqlite.transaction(() => {
+      refundMonths = sqlite.transaction(() => {
         // Learning signal per row (fn no-ops for rows already in that category).
         if (updates.categoryId) {
           for (const id of ids) {
@@ -934,10 +942,12 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
         if (updates.categoryId) {
           for (const id of ids) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
         }
+        // A new date or category can break a pair; checked in the same commit as the edit.
+        return reconcileRefundLinks(sqlite, ids);
       })();
     }
 
-    if (updates.date) reconcileRefundLinks(sqlite, ids);
+    if (refundMonths.length > 0) checkBudgetExceededForMonths(sqlite, refundMonths);
     if (updates.categoryId || updates.date) {
       const monthRows = sqlite.prepare(
         `SELECT DISTINCT substr(date, 1, 7) AS m FROM transactions WHERE id IN (${ids.map(() => '?').join(',')})`
@@ -967,12 +977,14 @@ router.post('/bulk-delete', requirePermission('transactions.bulk_edit'), (req: R
     // Reviews cascade with the deletes; refresh affected assignees' aggregate
     // notifications afterwards (silent — a shrinking queue never re-pings).
     let affected = 0;
-    sqlite.transaction(() => {
+    const freedMonths = sqlite.transaction(() => {
       const assignees = openReviewAssignees(sqlite, ids);
-      releaseRefundsOfPurchases(sqlite, ids, ids);
+      const months = releaseRefundsOfPurchases(sqlite, ids, ids);
       affected = db.delete(transactions).where(inArray(transactions.id, ids)).run().changes;
       for (const uid of assignees) syncReviewNotification(sqlite, uid, { ping: false });
+      return months;
     })();
+    checkBudgetExceededForMonths(sqlite, freedMonths);
 
     res.json({ data: { affected } });
   } catch (err) {

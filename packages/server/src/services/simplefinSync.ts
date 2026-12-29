@@ -554,6 +554,7 @@ export function commitSync(payload: CommitPayload): CommitResult {
   commitTxn();
 
   if (txns && txns.length > 0) {
+    const freedMonths: string[] = [];
     // Pair the two legs of any transfer that just landed, so it shows as one row.
     // Never fail the commit over it — the rows are already safely stored.
     try {
@@ -563,7 +564,7 @@ export function commitSync(payload: CommitPayload): CommitResult {
       const linked = linkTransfers(sqlite, { since }).linked;
       if (linked > 0) console.log(`[transfers] linked ${linked} transfer pair(s)`);
       // A transfer link can claim a row an earlier refund pair used.
-      reconcileRefundLinks(sqlite);
+      freedMonths.push(...reconcileRefundLinks(sqlite));
     } catch (err) {
       console.error('[transfers] linking failed:', err instanceof Error ? err.message : err);
     }
@@ -572,7 +573,7 @@ export function commitSync(payload: CommitPayload): CommitResult {
     if (refunds.paired + refunds.asked > 0) console.log(`[refunds] paired ${refunds.paired}, asked about ${refunds.asked}`);
     // Fresh spending may push categories over budget — sweep the touched months, now that refunds have their final categories.
     // (Internally per-month try/catch: an alert failure never fails the commit.)
-    checkBudgetExceededForMonths(sqlite, txns.map((t) => t.date.slice(0, 7)));
+    checkBudgetExceededForMonths(sqlite, [...txns.map((t) => t.date.slice(0, 7)), ...freedMonths]);
   }
 
   return { transactionsImported: txnCount, balancesUpdated: balanceCount, holdingsUpdated: holdingsCount };
