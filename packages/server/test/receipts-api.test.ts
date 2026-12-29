@@ -311,19 +311,28 @@ describe('who can do what', () => {
     expect((await call('deleter', 'DELETE', `/api/receipts/${other.body.data.receipts[0].id}`)).status).toBe(200);
   });
 
-  it('refuses to delete a receipt that is matched to a transaction', async () => {
+  it('refuses to set a matched receipt aside, and deleting one takes its link with it', async () => {
     const up = await post('editor', [{ name: 'm.jpg', data: await photoWithGps(61) }]);
     const id = up.body.data.receipts[0].id;
     await waitForReads();
     const acct = Number(sqlite.prepare("INSERT INTO accounts (name, type, classification, owner) VALUES ('Card', 'credit', 'liquid', 'owner')").run().lastInsertRowid);
     const txn = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'TARGET', 25.7)").run(acct).lastInsertRowid);
     sqlite.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, before_json) VALUES (?, ?, '{}')").run(id, txn);
-    expect((await call('editor', 'DELETE', `/api/receipts/${id}`)).status).toBe(409);
     expect((await call('editor', 'PATCH', `/api/receipts/${id}`, { state: 'aside' })).status).toBe(409);
     // Deleting the transaction frees only the link: the receipt returns to the inbox.
     sqlite.prepare('DELETE FROM transactions WHERE id = ?').run(txn);
     expect((await call('owner', 'GET', `/api/receipts/${id}`)).body.data.match).toBeNull();
     expect((await call('editor', 'DELETE', `/api/receipts/${id}`)).status).toBe(200);
+
+    // A receipt that is still matched can be deleted too; the transaction stays.
+    const again = await post('editor', [{ name: 'n.jpg', data: await photoWithGps(62) }]);
+    const second = again.body.data.receipts[0].id;
+    await waitForReads();
+    const txn2 = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'TARGET', 25.7)").run(acct).lastInsertRowid);
+    sqlite.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, before_json) VALUES (?, ?, '{}')").run(second, txn2);
+    expect((await call('editor', 'DELETE', `/api/receipts/${second}`)).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transactions WHERE id = ?').get(txn2)).toEqual({ n: 1 });
   });
 });
 
