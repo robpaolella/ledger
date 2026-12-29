@@ -437,7 +437,7 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
     expect(matchOf(rp)).toBeUndefined();
 
-    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234'], ['GIFT CARD 25.70', 'AMOUNT 25.70 CARD ****1234']]) {
+    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234'], ['GIFT CARD 25.70', 'AMOUNT 25.70 CARD ****1234'], ['GIFT CARD ****1234 25.70', 'AMOUNT 25.70 VISA ****1234']]) {
       const two = slip(...tender);
       const rt = receipt({ date: '2026-12-19', tender: two.tender, cardCharge: two.cardCharge, digits: two.cardLastFour });
       expect(run().matched).toBe(0);
@@ -476,6 +476,19 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(1);
     expect(matchOf(rm)).toBeDefined();
     expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(rm) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
+  });
+
+  it('keeps the whole signed amount after a reference, so a refund never matches a credit of only its last digits', () => {
+    const a = account('Sample Checking');
+    const truncated = charge(a, '2026-12-19', -250, 'SAMPLE TACOS');
+    const slip = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'RETURN RECEIPT', 'TACO 1250.00 N', 'TOTAL 1250.00', 'VISA ****1111 AUTH 123456 -1,250.00'].join('\n'));
+    const r = receipt({ refund: true, date: '2026-12-19', total: slip.total as number, tender: slip.tender, cardCharge: slip.cardCharge, digits: slip.cardLastFour });
+    expect(run().matched).toBe(0);
+    expect(matchOf(r)).toBeUndefined();
+    const whole = charge(a, '2026-12-19', -1250, 'SAMPLE TACOS');
+    expect(run().matched).toBe(1);
+    expect(matchOf(r)?.t).toBe(whole);
+    expect(whole).not.toBe(truncated);
   });
 
   it('stops looking 60 days after the purchase and leaves the receipt in Needs you after 14', () => {
