@@ -195,6 +195,8 @@ function withoutTrailingFee(line: string): string {
   const cut = line.slice(0, priceEnd + kept).trim();
   if (![...cut.matchAll(MONEY_G)].some((m) => (m.index ?? 0) >= priceEnd)) return cut;
   // With no connector to say where the note starts, a later price cannot be told from the payment's, but the card identity before it can: keep every card the row names and drop the prices after the last one.
+  // A debit, credit or payment label between the prices opens a second payment: both prices stay, and the row is read as two.
+  if (/\b(?:debit|credit|paid|payment)\b/i.test(line.slice(priceEnd, priceEnd + kept))) return cut;
   const ids = identityEnd(line.slice(priceEnd, priceEnd + kept)).any;
   return ids > 0 ? line.slice(0, priceEnd + ids).trim() : cut.slice(0, priceEnd);
 }
@@ -209,11 +211,20 @@ function identitiesIn(line: string): { brands: CardBrand[]; digits: string[] } {
   };
 }
 
+/** Two prices with a payment label between them: "VISA ****1111 50.00 PAYMENT BY CARD 30.00" prints two payments on one row. */
+function secondPaymentOnRow(line: string): boolean {
+  const prices = [...line.matchAll(MONEY_G)];
+  if (prices.length < 2) return false;
+  const first = prices[0];
+  return /\b(?:debit|credit|paid|payment)\b/i.test(line.slice((first.index ?? 0) + first[0].length, prices[prices.length - 1].index));
+}
+
 /** Lines that name two different card brands or two different masked numbers cannot be one card's payment. */
 function conflictingCards(lines: string[]): boolean {
   const brands = new Set<CardBrand>();
   const digits = new Set<string>();
   for (const line of lines) {
+    if (secondPaymentOnRow(line)) return true;
     const ids = identitiesIn(line);
     ids.brands.forEach((b) => brands.add(b));
     ids.digits.forEach((d) => digits.add(d));
@@ -476,11 +487,12 @@ export function parseReceiptText(text: string): ParsedReceipt {
   let tenderAfter = totalAt;
   // A due row after a printed payment and above no tender closes the bill: it shows a balance left, never the purchase, and the payments above it are the tender. Bank payments on both sides of it cannot be told apart from one bill, so the whole slip is read and left split.
   const cleaned = lines.map((l) => withoutTrailingFee(withoutLabelledIds(l)));
-  const tenderRow = (i: number): boolean => !!cleaned[i] && !isFeeRow(cleaned[i]) && !DUE_ROW_RE.test(cleaned[i]) && (isCardTenderLine(cleaned[i]) || isMaskedCardLine(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]) || NOT_CARD_TENDER_RE.test(cleaned[i]));
+  const tenderRow = (i: number): boolean => !!cleaned[i] && !isFeeRow(cleaned[i]) && !DUE_ROW_RE.test(cleaned[i]) && (isCardTenderLine(cleaned[i]) || isMaskedCardLine(cleaned[i]) || namesOwnPayment(cleaned[i]) || isBareCardRow(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]) || NOT_CARD_TENDER_RE.test(cleaned[i]));
   const bankRow = (i: number): boolean => tenderRow(i) && !CASH_TENDER_RE.test(cleaned[i]) && !NOT_CARD_TENDER_RE.test(cleaned[i]);
   const dueLayout = (at: number): 'opening' | 'closing' | 'straddle' => {
     const before = lines.map((_, i) => i).filter((i) => i < at && tenderRow(i));
-    const priced = before.length > 0 && cleaned.slice(before[0], at).some((l) => moneyIn(l).length > 0 && !DUE_ROW_RE.test(l));
+    // A price counts only on a tender row or on the amount row that follows one; a fee or an item above the payment does not make it complete.
+    const priced = before.length > 0 && cleaned.slice(before[0], at).some((l, k) => moneyIn(l).length > 0 && !isFeeRow(l) && !DUE_ROW_RE.test(l) && (tenderRow(before[0] + k) || GENERIC_AMOUNT_RE.test(l)));
     const after = lines.some((_, i) => i > at && tenderRow(i));
     if (!priced) return 'opening';
     if (!after) return 'closing';
@@ -550,7 +562,9 @@ export function parseReceiptText(text: string): ParsedReceipt {
 
   out.isRefund = /\b(refund(?:ed)?\s+(?:total|amount|to)|merchandise\s+return|return\s+receipt|sale\s+return)\b/i.test(text);
 
-  const stop = subtotalAt >= 0 ? subtotalAt : totalAt >= 0 ? totalAt : lines.length;
+  // With no subtotal or total the items end where a named payment or a due row begins, so a payment line is never an item.
+  const paymentAt = lines.findIndex((l) => namesOwnPayment(l) || CASH_TENDER_RE.test(l) || DUE_ROW_RE.test(l));
+  const stop = subtotalAt >= 0 ? subtotalAt : totalAt >= 0 ? totalAt : paymentAt >= 0 ? paymentAt : lines.length;
   out.items = parseItems(lines, stop);
   if (out.items.length) {
     const sum = cents(out.items.reduce((s, i) => s + i.amount, 0));

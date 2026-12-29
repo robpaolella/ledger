@@ -591,10 +591,11 @@ export function stageOf(
   if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(receiptId)) return { stage: 'matched', reason: null };
   if (r.state !== 'open') return { stage: 'aside', reason: null };
   if (r.read_status === 'queued' || r.read_status === 'reading') return { stage: 'waiting', reason: 'reading' };
-  if (!isMatchable(r)) return { stage: 'needs', reason: 'unreadable' };
+  // A tender the reader knows explains why a person must pick, with or without a total.
   if (r.tender === 'cash') return { stage: 'needs', reason: 'paid_cash' };
   if (r.tender === 'other') return { stage: 'needs', reason: 'not_card' };
   if (r.tender === 'split') return { stage: 'needs', reason: 'split_tender' };
+  if (!isMatchable(r)) return { stage: 'needs', reason: 'unreadable' };
   if (repeatOf(sqlite, r, { matchedOnly: false }) !== null) return { stage: 'needs', reason: 'possible_duplicate' };
   const ctx = opts.ctx ?? matchContext(sqlite, receiptId);
   if (candidatesFor(sqlite, r, ctx, false).some((c) => c.card !== 'conflict')) return { stage: 'needs', reason: 'pick' };

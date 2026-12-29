@@ -586,6 +586,7 @@ describe('what has to agree', () => {
       [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL DUE 0.00'], 80],
       [['TACO 50.00 N', 'PAID BY VISA ****1111', 'AMOUNT 50.00', 'BALANCE DUE 0.00'], 30],
       [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'VISA SERVICE CHARGE 2.00', 'BALANCE DUE 30.00'], 80],
+      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 30.00', 'VISA SERVICE CHARGE 2.00'], 80],
     ];
     for (const [i, [rows, rivalAmount]] of cases.entries()) {
       const date = new Date(Date.UTC(2026, 10, 2 + i * 7)).toISOString().slice(0, 10);
@@ -608,6 +609,10 @@ describe('what has to agree', () => {
     for (const rows of [
       ['TACO 80.00 N', 'PAID BY VISA ****1111 30.00', 'AMOUNT DUE 50.00', 'PAID BY MASTERCARD ****2222 50.00'],
       ['TACO 80.00 N', 'TOTAL 80.00', 'CREDIT CARD ****1111 50.00 DEBIT CARD 30.00 SERVICE CHARGE 2.00'],
+      ['TACO 80.00 N', 'TOTAL 80.00', 'PAID BY VISA ****1111 50.00 PAYMENT BY CARD 30.00 SERVICE CHARGE 2.00'],
+      ['TACO 80.00 N', 'TOTAL 80.00', 'VISA ****1111 50.00 DEBIT CARD 30.00 SERVICE CHARGE 2.00'],
+      ['TACO 80.00 N', 'PAID BY CARD 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****1111 50.00'],
+      ['TACO 80.00 N', 'CARD 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****1111 50.00'],
     ]) {
       const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', ...rows].join('\n'));
       expect(parsed).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });

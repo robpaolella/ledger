@@ -32,10 +32,10 @@ async function call(who: string | null, method: string, url: string, body?: unkn
   return { status: res.status, body: (await res.json().catch(() => ({}))) as { data?: unknown; error?: string } };
 }
 
-const receipt = (r: { store?: string; date?: string; total?: number; digits?: string | null; readStatus?: string } = {}): number =>
+const receipt = (r: { store?: string; date?: string; total?: number | null; digits?: string | null; readStatus?: string } = {}): number =>
   Number(sqlite.prepare(`
     INSERT INTO receipts (state, read_status, store_name, purchase_date, total, card_last_four) VALUES ('open', ?, ?, ?, ?, ?)
-  `).run(r.readStatus ?? 'read', r.store ?? 'Sample Tacos', r.date ?? '2026-12-18', r.total ?? 25.7, r.digits === undefined ? '6650' : r.digits).lastInsertRowid);
+  `).run(r.readStatus ?? 'read', r.store ?? 'Sample Tacos', r.date ?? '2026-12-18', r.total === undefined ? 25.7 : r.total, r.digits === undefined ? '6650' : r.digits).lastInsertRowid);
 const charge = (accountId: number, date: string, amount: number, text: string): number =>
   Number(sqlite.prepare('INSERT INTO transactions (account_id, date, description, bank_description, amount) VALUES (?, ?, ?, ?, ?)').run(accountId, date, text, text, amount).lastInsertRowid);
 
@@ -319,6 +319,17 @@ describe('what the review of the first version found', () => {
     expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: r, reviewOpened: false }]);
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
     expect(sqlite.prepare('SELECT status, note FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'resolved', note: 'Checked with the bank' });
+  });
+
+  it('lets a person type the card payment of an unreadable slip with no total, and links the exact charge', async () => {
+    // LEDG-41: a typed correction supplies the missing payment information; it needs the card amount, not an invented purchase total.
+    charge(johnVisa, '2026-12-19', 80, 'SAMPLE TACOS');
+    const paid = charge(johnVisa, '2026-12-19', 50, 'SAMPLE TACOS');
+    const r = receipt({ total: null, digits: null, readStatus: 'unreadable', date: '2026-12-19' });
+    const saved = await call('editor', 'PATCH', `/api/receipts/${r}`, { cardCharge: 50, cardLastFour: '6650' });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data).toMatchObject({ readStatus: 'typed', total: null, cardCharge: 50 });
+    expect(sqlite.prepare('SELECT transaction_id AS t FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ t: paid });
   });
 
   it('does not turn typed digits into fresh typing, or lift a refusal, when the charge moves accounts or is saved', async () => {

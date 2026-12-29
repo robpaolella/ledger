@@ -280,9 +280,9 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       for (const [itemId, categoryId] of picks) update.run(categoryId, itemId);
     }
 
-    const stored = sqlite.prepare('SELECT total, card_charge FROM receipts WHERE id = ?').get(receiptId) as { total: number | null; card_charge: number | null };
-    // A card payment alone is enough to match on when the slip does not establish the purchase total.
-    if (stored.total !== null || stored.card_charge !== null) set('read', itemsNote, readBy);
+    const stored = sqlite.prepare('SELECT total, card_charge, tender FROM receipts WHERE id = ?').get(receiptId) as { total: number | null; card_charge: number | null; tender: string | null };
+    // A card payment, or a tender that says why a person must pick, is enough without a purchase total.
+    if (stored.total !== null || stored.card_charge !== null || stored.tender !== null) set('read', itemsNote, readBy);
     else set('unreadable', files.length ? 'Could not find a total on this receipt.' : 'No picture was found for this receipt.', readBy);
     // A receipt read before its charge posted waits; one read after it can attach now. A reread
     // of a matched receipt may have changed the digits its match taught.
