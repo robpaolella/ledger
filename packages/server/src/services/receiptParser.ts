@@ -114,7 +114,7 @@ const CASH_TENDER_RE = new RegExp(`^\\s*${PAID_BY}cash\\b(?!\\s*back)`, 'i');
  * for what the card paid. Without a total or amount-due line the whole text is searched.
  */
 function tenderLines(lines: string[], totalAt: number): string[] {
-  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map((l) => withoutTrailingFee(withoutLabelledIds(l))).filter((l) => l && !isFeeRow(l));
+  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map((l) => withoutTrailingFee(withoutLabelledIds(l))).filter((l) => l && !isFeeRow(l) && !DUE_ROW_RE.test(l));
 }
 
 const isCardTenderLine = (line: string): boolean =>
@@ -185,8 +185,9 @@ function withoutTrailingFee(line: string): string {
   const lead = line.slice(priceEnd, fee);
   const identityEnd = (text: string): { digits: number; any: number } => {
     const digits = Math.max(0, ...[...text.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((d) => (d.index ?? 0) + d[0].length));
-    const brands = BRAND_WORDS.map(([, re]) => { const m = re.exec(text); return m ? m.index + m[0].length : 0; });
-    return { digits, any: Math.max(digits, ...brands) };
+    // A debit or credit label or a payment word names another payment even when its card and digits are unreadable.
+    const named = [...BRAND_WORDS.map(([, re]) => re), /\b(?:debit|credit|paid|payment)\b/i].map((re) => { const m = re.exec(text); return m ? m.index + m[0].length : 0; });
+    return { digits, any: Math.max(digits, ...named) };
   };
   // The note opens at its first connector, and a connector before the card's digits ("WITH CARD (****1111)") is part of the payment, not the note.
   const clause = /\b(?:includes?|incl\.?|including|plus|with)\b|\+|\((?![^)]*\d{4})/i.exec(lead.slice(identityEnd(lead).digits));
@@ -473,14 +474,25 @@ export function parseReceiptText(text: string): ParsedReceipt {
     }
   }
   let tenderAfter = totalAt;
-  // A due row after a printed payment, with no payment below it, closes the bill: what it shows is a balance left, never the purchase, and the payments above it are the tender.
-  const tenderRow = (l: string): boolean => !DUE_ROW_RE.test(l) && (isCardTenderLine(l) || isMaskedCardLine(l) || CASH_TENDER_RE.test(l) || NOT_CARD_TENDER_RE.test(l));
-  const closesBill = (at: number): boolean => lines.slice(0, at).some((l) => tenderRow(l) && moneyIn(withoutTrailingFee(l)).length > 0) && !lines.slice(at + 1).some(tenderRow);
-  if (out.total !== null && DUE_ROW_RE.test(withoutTrailingFee(lines[totalAt])) && closesBill(totalAt)) { out.total = null; tenderAfter = -1; }
+  // A due row after a printed payment and above no tender closes the bill: it shows a balance left, never the purchase, and the payments above it are the tender. Bank payments on both sides of it cannot be told apart from one bill, so the whole slip is read and left split.
+  const cleaned = lines.map((l) => withoutTrailingFee(withoutLabelledIds(l)));
+  const tenderRow = (i: number): boolean => !!cleaned[i] && !isFeeRow(cleaned[i]) && !DUE_ROW_RE.test(cleaned[i]) && (isCardTenderLine(cleaned[i]) || isMaskedCardLine(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]) || NOT_CARD_TENDER_RE.test(cleaned[i]));
+  const bankRow = (i: number): boolean => tenderRow(i) && !CASH_TENDER_RE.test(cleaned[i]) && !NOT_CARD_TENDER_RE.test(cleaned[i]);
+  const dueLayout = (at: number): 'opening' | 'closing' | 'straddle' => {
+    const before = lines.map((_, i) => i).filter((i) => i < at && tenderRow(i));
+    const priced = before.length > 0 && cleaned.slice(before[0], at).some((l) => moneyIn(l).length > 0 && !DUE_ROW_RE.test(l));
+    const after = lines.some((_, i) => i > at && tenderRow(i));
+    if (!priced) return 'opening';
+    if (!after) return 'closing';
+    return before.some(bankRow) ? 'straddle' : 'opening';
+  };
+  let dueIsTender = false;
+  if (out.total !== null && DUE_ROW_RE.test(cleaned[totalAt]) && dueLayout(totalAt) !== 'opening') { out.total = null; tenderAfter = -1; dueIsTender = true; }
   if (out.total === null) {
     const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(withoutTrailingFee(l)) && !isFeeRow(withoutTrailingFee(l)) && moneyIn(withoutTrailingFee(l)).length);
-    if (due && closesBill(lines.indexOf(due))) {
+    if (due && dueLayout(lines.indexOf(due)) !== 'opening') {
       tenderAfter = -1;
+      dueIsTender = true;
     } else if (due) {
       const amounts = moneyIn(withoutTrailingFee(due));
       out.total = amounts[amounts.length - 1];
@@ -529,7 +541,8 @@ export function parseReceiptText(text: string): ParsedReceipt {
   out.cardBrand = brand;
   out.wallet = wallet;
   // The card's amount is set before the total fallback and its confidence below.
-  if (out.total === null && out.cardCharge !== null) { out.total = out.cardCharge; confidence.total = 0.5; }
+  // A card's payment stands in for a missing total only when it is the whole bill: not beside cash or a gift, and not before a balance.
+  if (out.total === null && out.cardCharge !== null && !nonBank && !dueIsTender) { out.total = out.cardCharge; confidence.total = 0.5; }
   if (out.cardCharge !== null) confidence.cardCharge = out.total === out.cardCharge ? 0.95 : 0.7;
   if (out.total !== null && out.total === out.cardCharge) confidence.total = 0.95;
   if (brand) confidence.cardBrand = 0.7;

@@ -704,6 +704,20 @@ describe('optional local vision model', () => {
     }
   });
 
+  it('keeps a card payment read from a slip that never prints the purchase total, and leaves the total empty', async () => {
+    // LEDG-41: the purchase total is read apart from what one card paid; a partial payment is not the total, yet the receipt can still match on it.
+    const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'CASH 30.00', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 0.00']);
+    replies = [
+      () => ({ status: 200, content: '{}' }),
+      () => ({ status: 200, content: '{}' }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'partial.png', data: picture }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', total: null, cardCharge: 50, cardLastFour: '1111' });
+  });
+
   it('looks through later pages for what is missing, stopping once nothing is', async () => {
     const pages = await Promise.all([40, 41, 42, 43, 44].map((n) => sharp({ create: { width: 600, height: 800, channels: 3, background: { r: 240, g: 240, b: n } } }).png().toBuffer()));
     const before = asked.length;

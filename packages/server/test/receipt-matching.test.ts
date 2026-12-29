@@ -80,13 +80,13 @@ function charge(accountId: number, date: string, amount: number, text: string): 
     .run(accountId, date, text, text, amount).lastInsertRowid);
 }
 
-interface ReceiptInput { store?: string | null; date?: string; total?: number; cardCharge?: number | null; digits?: string | null; brand?: string | null;
+interface ReceiptInput { store?: string | null; date?: string; total?: number | null; cardCharge?: number | null; digits?: string | null; brand?: string | null;
   wallet?: string | null; tender?: string | null; tip?: number | null; refund?: boolean; typedDigits?: boolean; state?: string; readStatus?: string }
 function receipt(r: ReceiptInput = {}): number {
   const id = Number(db.prepare(`
     INSERT INTO receipts (state, read_status, store_name, purchase_date, total, card_charge, card_last_four, card_brand, wallet, tender, tip, is_refund)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(r.state ?? 'open', r.readStatus ?? 'read', r.store === undefined ? 'Sample Tacos' : r.store, r.date ?? '2026-12-18', r.total ?? 25.7,
+  `).run(r.state ?? 'open', r.readStatus ?? 'read', r.store === undefined ? 'Sample Tacos' : r.store, r.date ?? '2026-12-18', r.total === undefined ? 25.7 : r.total,
     r.cardCharge ?? null, r.digits === undefined ? '6650' : r.digits, r.brand ?? null, r.wallet ?? null, r.tender ?? null, r.tip ?? null, r.refund ? 1 : 0).lastInsertRowid);
   if (r.typedDigits) db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'typed')").run(id);
   return id;
@@ -577,24 +577,44 @@ describe('what has to agree', () => {
     });
   });
 
-  it('keeps a printed payment when a closing balance follows it, read from the parsed receipt', () => {
-    // LEDG-41: the particular card's printed payment; a due row after the payments closes the bill and is never the start of the tender or the purchase.
+  it('keeps a printed payment when a closing balance follows it, with no purchase total invented from the partial payment', () => {
+    // LEDG-41: the particular card's printed payment, with the purchase total read apart from it; a due row after the payments closes the bill.
     const a = account('Sample Checking');
-    const cases: [string[], number, number][] = [
-      [['TACO 80.00 N', 'CASH 30.00', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 0.00'], 50, 30],
-      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 30.00'], 50, 80],
-      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL DUE 0.00'], 50, 80],
+    const cases: [string[], number][] = [
+      [['TACO 80.00 N', 'CASH 30.00', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 0.00'], 30],
+      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 30.00'], 80],
+      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL DUE 0.00'], 80],
+      [['TACO 50.00 N', 'PAID BY VISA ****1111', 'AMOUNT 50.00', 'BALANCE DUE 0.00'], 30],
+      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'VISA SERVICE CHARGE 2.00', 'BALANCE DUE 30.00'], 80],
     ];
-    for (const [i, [rows, paidAmount, rivalAmount]] of cases.entries()) {
+    for (const [i, [rows, rivalAmount]] of cases.entries()) {
       const date = new Date(Date.UTC(2026, 10, 2 + i * 7)).toISOString().slice(0, 10);
-      const [m, d, y] = [date.slice(5, 7), date.slice(8), date.slice(0, 4)];
       charge(a, date, rivalAmount, 'SAMPLE TACOS');
-      const paid = charge(a, date, paidAmount, 'SAMPLE TACOS');
-      const parsed = parseReceiptText(['SAMPLE TACOS', `${m}/${d}/${y}`, ...rows].join('\n'));
+      const paid = charge(a, date, 50, 'SAMPLE TACOS');
+      const parsed = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/${date.slice(0, 4)}`, ...rows].join('\n'));
       expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
-      const r = receipt({ date, total: parsed.total ?? undefined, tender: parsed.tender, cardCharge: parsed.cardCharge ?? undefined, digits: parsed.cardLastFour ?? undefined });
+      expect(parsed.total).toBeNull();
+      const r = receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
       expect(run().matched).toBe(1);
       expect(matchOf(r)?.t).toBe(paid);
+    }
+  });
+
+  it('leaves bank payments on both sides of a due row, and a credit beside an unreadable debit, for a person', () => {
+    // LEDG-41: only one clear match attaches; two payments that cannot be assigned stay manual, with nothing learned.
+    const a = account('Sample Checking');
+    charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
+    charge(a, '2026-12-19', 30, 'SAMPLE TACOS');
+    for (const rows of [
+      ['TACO 80.00 N', 'PAID BY VISA ****1111 30.00', 'AMOUNT DUE 50.00', 'PAID BY MASTERCARD ****2222 50.00'],
+      ['TACO 80.00 N', 'TOTAL 80.00', 'CREDIT CARD ****1111 50.00 DEBIT CARD 30.00 SERVICE CHARGE 2.00'],
+    ]) {
+      const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', ...rows].join('\n'));
+      expect(parsed).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+      const r = receipt({ date: '2026-12-19', total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
+      expect(run().matched).toBe(0);
+      expect(matchOf(r)).toBeUndefined();
+      expect(evidenceOf(r)).toBeUndefined();
     }
   });
 
