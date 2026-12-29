@@ -171,10 +171,15 @@ function claimName() {
     const create = (file, text, made, hook) => {
       const fd = fs.openSync(file, 'wx', 0o600);
       made();
+      // The write error is the one reported: a failed close must not replace it.
+      let failure = null;
       try {
+        if (process.env.LEDGER_BACKUP_TOOLS_FAIL === 'write-close' && hook === 'write-temp') { fs.closeSync(fd); throw new Error('Injected failure (tests only)'); }
         if (process.env.LEDGER_BACKUP_TOOLS_FAIL === hook) throw new Error('Injected failure (tests only)');
         fs.writeFileSync(fd, text);
-      } finally { fs.closeSync(fd); }
+      } catch (error) { failure = error; }
+      try { fs.closeSync(fd); } catch (error) { failure ??= error; }
+      if (failure) throw failure;
     };
     try {
       if (!existed) create(marker, String(process.pid), () => { madeMarker = true; }, 'write-marker');

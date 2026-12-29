@@ -100,13 +100,14 @@ function copyOne(source, target, relative, seen, created = null) {
     try { fs.writeFileSync(fd, bytes); } finally { fs.closeSync(fd); }
     // A link fails if the name appeared meanwhile, so a verified file is never replaced; the winner is compared instead.
     try { fs.linkSync(partial, target); } catch (error) { if (error.code !== 'EEXIST') throw error; raced = true; }
+    // Recorded before the temporary name is removed: a failed removal then still lets a refused restore take this file back.
+    if (!raced) created?.files.push(target);
     fs.rmSync(partial, { force: true });
     if (raced) { sameAs(bytes); return false; }
   } catch (error) {
     try { fs.rmSync(partial, { force: true }); } catch { error.message += `; the partial copy ${partial} could not be removed`; }
     throw error;
   }
-  created?.files.push(target);
   seen?.add(relative);
   return true;
 }

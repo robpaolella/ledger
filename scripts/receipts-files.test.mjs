@@ -1493,6 +1493,35 @@ for (const [hook, what] of [['write-marker', 'marker'], ['write-temp', 'temporar
   });
 }
 
+test('a write error stays the one reported when closing the same temporary count file also fails', () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const database = path.join(data, 'ledger.db');
+  const live = liveDb(database, ['one']); live.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const older = liveDb(path.join(dir, 'backups/older.db'), ['older']); older.close();
+  const out = spawnSync('bash', ['scripts/db-restore.sh', 'backups/older.db'], { cwd: dir, input: 'y\n', encoding: 'utf8', env: { ...env, LEDGER_BACKUP_TOOLS_FAIL: 'write-close' } });
+  assert.notEqual(out.status, 0);
+  assert.match(out.stderr, /Injected failure/);
+  assert.doesNotMatch(out.stderr, /EBADF/);
+  assert.equal(fs.existsSync(`${database}.restore-lock`), false);
+  assert.deepEqual(fs.readdirSync(data).filter(n => n.endsWith('.partial')), []);
+});
+
+test('a picture published but whose temporary name cannot be removed is recorded as made, so a refusal can take it back', () => {
+  const dir = scratch(); const from = path.join(dir, 'from'); const to = path.join(dir, 'to');
+  put(from, hash('a'), 'jpg', 'source');
+  const final = path.join(to, 'aa', `${hash('a')}.jpg`);
+  const real = fs.rmSync;
+  fs.rmSync = (file, ...rest) => { if (String(file).endsWith('.partial')) throw new Error('cannot remove'); return real(file, ...rest); };
+  const created = { files: [], dirs: [] };
+  try {
+    assert.throws(() => copyReceiptFiles(from, to, { created }), /cannot remove[\s\S]*could not be removed/);
+  } finally { fs.rmSync = real; }
+  assert.deepEqual(created.files, [final], 'the installed picture is known to the caller');
+  assert.equal(fs.readFileSync(final, 'utf8'), 'source');
+});
+
 test('a refused restore leaves a file already named like the database with .partial alone', () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
