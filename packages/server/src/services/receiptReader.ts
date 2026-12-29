@@ -1,0 +1,312 @@
+import path from 'node:path';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import type Database from 'better-sqlite3';
+import sharp from 'sharp';
+import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
+import { Sandbox } from './receiptSandbox.js';
+import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
+import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
+import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
+
+/**
+ * Background reading of receipts, one at a time. The built-in reader is Tesseract with the
+ * English language data that ships in this install (@tesseract.js-data/eng), so nothing is
+ * downloaded; text PDFs are read directly. The local vision model only adds to that.
+ */
+
+/** Longest edge handed to the OCR engine: long receipts need more pixels than the viewer copy. */
+const OCR_EDGE = 3200;
+
+const require = createRequire(import.meta.url);
+const langPath = (): string =>
+  path.join(path.dirname(require.resolve('@tesseract.js-data/eng/package.json')), '4.0.0_best_int');
+
+/** The OCR engine and PDF reader run in a child process that is killed when a page overruns; it is reused while reads keep coming. */
+const IDLE_MS = 60_000;
+let readerBox = new Sandbox(IDLE_MS);
+
+/** Replace the child's program (tests that need a page that never finishes); undefined restores the real one. */
+export function useReaderSandboxSource(source?: string): void {
+  readerBox.kill();
+  readerBox = new Sandbox(IDLE_MS, source);
+}
+
+/** The reading process, while it runs (tests check that it is really gone after a timeout). */
+export const readerProcessId = (): number | undefined => readerBox.pid;
+
+/** Stop the OCR engine (it holds tens of MB); the next read starts it again. */
+export function stopOcrWorker(): void {
+  readerBox.kill();
+}
+
+/** The work of one page: when its deadline passes, the child process holding it is killed. */
+export interface ReadJob { expired: boolean; cleanups: (() => void)[] }
+const newJob = (): ReadJob => ({ expired: false, cleanups: [] });
+const expire = (job: ReadJob): void => {
+  job.expired = true;
+  for (const cleanup of job.cleanups.splice(0)) cleanup();
+};
+
+/** Run one request in the reader's child process, killing it if the job's deadline passes first. */
+async function inReader<T>(job: ReadJob, op: string, payload: unknown): Promise<T> {
+  if (job.expired) throw new Error('timed out');
+  const box = readerBox;
+  job.cleanups.push(() => box.kill());
+  return box.call<T>(op, payload);
+}
+
+export async function ocrImage(image: Buffer, job: ReadJob = newJob()): Promise<string> {
+  const prepared = await sharp(image, { failOn: 'none' }).rotate().grayscale().normalize()
+    .resize({ width: OCR_EDGE, height: OCR_EDGE, fit: 'inside', withoutEnlargement: true })
+    // Without a stated density Tesseract guesses one from the picture and warns on low values.
+    .withMetadata({ density: 300 }).png().toBuffer();
+  return (await inReader<{ text: string }>(job, 'ocr', { image: prepared, langPath: langPath() })).text;
+}
+
+/** Read the text layer of a PDF. */
+export async function pdfText(pdf: Buffer, job: ReadJob = newJob()): Promise<string> {
+  return (await inReader<{ text: string }>(job, 'pdf', { data: pdf, text: true })).text;
+}
+
+/** One page may not hold up the queue: after this the page is skipped and what it held is released, without waiting on it. */
+const PAGE_TIMEOUT_MS = 120_000;
+/** Pages sent to the model while looking for what the built-in reader missed; a receipt holds at most this many pages. */
+const MAX_VISION_PAGES = 10;
+
+async function withinPageTimeout<T>(work: (job: ReadJob) => Promise<T>, ms = PAGE_TIMEOUT_MS): Promise<T> {
+  const job = newJob();
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { expire(job); reject(new Error('timed out')); }, ms);
+  });
+  const running = work(job);
+  // The abandoned work may still settle later; its outcome is no longer wanted.
+  running.catch(() => undefined);
+  try { return await Promise.race([running, timeout]); } finally { clearTimeout(timer); }
+}
+
+interface FileRow { id: number; sha256: string; kind: ReceiptKind; page: number }
+
+/** The receipt's current pages, as one string; a read applies only if this is unchanged when it finishes. */
+const pageSet = (sqlite: Database.Database, receiptId: number): string | null => {
+  if (!sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(receiptId)) return null;
+  return (sqlite.prepare('SELECT id FROM receipt_files WHERE receipt_id = ? ORDER BY id').all(receiptId) as { id: number }[])
+    .map((f) => f.id).join(',');
+};
+
+export interface ReaderDeps {
+  /** Replaces the OCR engine (tests of a stuck page). */
+  ocr?: (image: Buffer, job: ReadJob) => Promise<string>;
+  pageTimeoutMs?: number;
+}
+
+const FIELD_NAMES = ['storeName', 'purchaseDate', 'total', 'subtotal', 'tax', 'tip', 'cardCharge', 'cardLastFour'] as const;
+
+/** Read one receipt now; never throws (a failure is recorded on the receipt). */
+export async function readReceipt(sqlite: Database.Database, receiptId: number, deps: ReaderDeps = {}): Promise<void> {
+  const set = (status: string, error: string | null = null, reader: string | null = null) =>
+    sqlite.prepare('UPDATE receipts SET read_status = ?, read_error = ?, reader = COALESCE(?, reader), updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .run(status, error, reader, receiptId);
+  let pages: string | null = null;
+  try {
+    pages = pageSet(sqlite, receiptId);
+    if (pages === null) return;
+    set('reading');
+    const files = sqlite.prepare('SELECT id, sha256, kind, page FROM receipt_files WHERE receipt_id = ? ORDER BY page, id')
+      .all(receiptId) as FileRow[];
+    const ocr = deps.ocr ?? ocrImage;
+    const ms = deps.pageTimeoutMs ?? PAGE_TIMEOUT_MS;
+
+    // Pictures are read from disk again when the model needs them, so a long receipt never holds all its pages in memory.
+    const texts: string[] = [];
+    const scans: { file: string; text: string; items: ParsedItem[]; image: boolean }[] = [];
+    let source: FieldSource = 'builtin';
+    for (const f of files) {
+      const file = openReceiptFile(f.sha256, f.kind, 'original', false);
+      if (!file) continue;
+      const bytes = fs.readFileSync(file);
+      // A page that fails to read still goes to the model, which may read it.
+      const scan = { file, text: '', items: [] as ParsedItem[], image: f.kind !== 'pdf' };
+      scans.push(scan);
+      try {
+        if (f.kind === 'pdf') {
+          scan.text = await withinPageTimeout((job) => pdfText(bytes, job), ms);
+          source = 'pdf';
+        } else {
+          scan.text = await withinPageTimeout((job) => ocr(bytes, job), ms);
+        }
+        texts.push(scan.text);
+        scan.items = parseReceiptText(scan.text).items;
+      } catch (err) {
+        console.error(`Receipt ${receiptId} page ${f.page}: reading failed:`, err instanceof Error ? err.message : err);
+      }
+    }
+    // Parsed in memory only: the raw text of a receipt is not kept.
+    const parsed: ParsedReceipt = parseReceiptText(texts.join('\n'));
+    let readBy = source === 'pdf' ? 'pdf' : 'builtin';
+    const vision = await verifiedVision(sqlite);
+
+    // What the built-in reader missed is read by the local model page by page: every picture that
+    // gave no item lines (all of them while the total is missing), within a bounded time. What the
+    // built-in reader or a person already filled in is never replaced.
+    const aiFields: FieldValues = {};
+    const aiPages = new Map<number, ParsedItem[]>();
+    const typedItems = hasTypedItems(sqlite, receiptId);
+    const started = Date.now();
+    const askModel = async (index: number): Promise<boolean> => {
+      if (!vision || !scans[index].image || index >= MAX_VISION_PAGES || Date.now() - started > 2 * vision.timeoutMs) return false;
+      const picture = await sharp(fs.readFileSync(scans[index].file)).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+      const ai = await readWithVision(vision, picture);
+      if (!ai) return true;
+      for (const name of FIELD_NAMES) {
+        if (parsed[name] === null && aiFields[name] === undefined && ai[name] !== undefined && ai[name] !== null) aiFields[name] = ai[name];
+      }
+      if (ai.items?.length) aiPages.set(index, ai.items);
+      return true;
+    };
+    const known = (name: 'total' | 'subtotal' | 'tax' | 'tip'): number | null => (parsed[name] ?? (aiFields[name] as number | undefined) ?? null);
+    const askedPages = new Set<number>();
+    for (let i = 0; vision && i < scans.length; i++) {
+      const needItems = !typedItems && scans[i].items.length === 0;
+      if ((needItems || known('total') === null) && await askModel(i)) askedPages.add(i);
+    }
+    // Whether the item lines add up to what the receipt itself says: true, false, or null when it
+    // prints too little to tell (a total and a line or two do not say whether lines are missing).
+    const addsUp = (items: ParsedItem[]): boolean | null => {
+      const subtotal = known('subtotal');
+      const total = known('total');
+      const tax = known('tax');
+      if (!items.length) return null;
+      const sum = items.reduce((acc, it) => acc + it.amount, 0);
+      const reference = subtotal ?? (total !== null && tax !== null ? total - tax - (known('tip') ?? 0) : null);
+      if (reference !== null) return Math.abs(sum - reference) <= 0.02;
+      return total !== null && Math.abs(sum - (total - (known('tip') ?? 0))) <= 0.02 ? true : null;
+    };
+    // Lines the model read are marked, and only ever added: a built-in line keeps its words,
+    // quantity and tax mark, and takes the model's tax mark only where it had none.
+    const modelMade = new Set<ParsedItem>();
+    const fromModel = (list: ParsedItem[]): ParsedItem[] => { for (const it of list) modelMade.add(it); return list; };
+    // A price alone does not say which purchase a model line is, so every line is judged against the
+    // whole page before any is used, which makes the result independent of the order the model replied in.
+    // A model line belongs to the built-in line at its price that shares the most words with it, or to the
+    // only line at that price when it is also the only model line there. A built-in line claimed by two
+    // model lines, or a model line that fits none, is left unconfirmed (no tax mark taken). A model line
+    // is added as a new purchase only when every built-in line at its price is already claimed by another
+    // model line and it shares no word with any of them; otherwise it is left out. Several such additions
+    // at one price are all added or none: the result is kept only if the whole page then adds up, so when
+    // just one of two competing lines would balance, neither is chosen by the order they came in.
+    const wordsOf = (text: string): Set<string> => new Set((text.toLowerCase().match(/[a-z]{3,}/g) ?? []));
+    const mergePage = (builtin: ParsedItem[], model: ParsedItem[]): ParsedItem[] => {
+      const out = builtin.map((it) => ({ ...it }));
+      const atPrice = (line: { amount: number }) => out.map((_, k) => k).filter((k) => Math.abs(out[k].amount - line.amount) <= 0.005);
+      // Fixed from the start: lines added below must not change which lines a later model line is judged against.
+      const builtinAtPrice = (line: { amount: number }) => atPrice(line).filter((k) => k < builtin.length);
+      const targets = model.map((line) => {
+        const here = atPrice(line);
+        if (!here.length) return { kind: 'new' as const };
+        const lineWords = wordsOf(line.description);
+        const score = (k: number) => [...wordsOf(out[k].description)].filter((w) => lineWords.has(w)).length;
+        const best = Math.max(...here.map(score));
+        const winners = here.filter((k) => score(k) === best);
+        if (best > 0 && winners.length === 1) return { kind: 'line' as const, at: winners[0] };
+        if (here.length === 1 && model.filter((m) => Math.abs(m.amount - line.amount) <= 0.005).length === 1) return { kind: 'line' as const, at: here[0] };
+        return { kind: 'unclear' as const, shares: best > 0 };
+      });
+      const claims = new Map<number, number>();
+      for (const t of targets) if (t.kind === 'line') claims.set(t.at, (claims.get(t.at) ?? 0) + 1);
+      model.forEach((line, i) => {
+        const t = targets[i];
+        if (t.kind === 'new') out.push(...fromModel([{ ...line }]));
+        else if (t.kind === 'line' && claims.get(t.at) === 1 && out[t.at].taxed === null) out[t.at].taxed = line.taxed;
+        else if (t.kind === 'unclear' && !t.shares && builtinAtPrice(line).every((k) => claims.get(k) === 1)) out.push(...fromModel([{ ...line }]));
+      });
+      return out;
+    };
+    // Pages the built-in reader gave nothing for take the model's lines; the rest keep their own.
+    const base = scans.flatMap((scan, i) => (scan.items.length ? scan.items : fromModel(aiPages.get(i)?.map((it) => ({ ...it })) ?? [])));
+    let items = base;
+    let itemsNote: string | null = null;
+    if (!typedItems && addsUp(base) !== true) {
+      // The lines do not add up, or the receipt prints too little to tell: the model also reads the
+      // pages that did give lines, and what it finds extra is kept only if that makes the receipt add up.
+      for (let i = 0; vision && i < scans.length; i++) {
+        if (!askedPages.has(i) && scans[i].items.length) await askModel(i);
+      }
+      const merged = scans.flatMap((scan, i) => mergePage(scan.items, aiPages.get(i) ?? []));
+      if (addsUp(merged) === true) items = merged;
+      else if (addsUp(base) === false) itemsNote = 'Some item lines may be missing: they do not add up to the receipt subtotal.';
+      else if (known('total') !== null && base.length) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
+    }
+    if (Object.keys(aiFields).length || items.some((it) => modelMade.has(it))) readBy = 'ollama';
+
+    // The pictures may have changed while this read ran; a newer read is already queued for them.
+    if (pageSet(sqlite, receiptId) !== pages) return;
+
+    const values: FieldValues = {};
+    for (const name of FIELD_NAMES) {
+      if (parsed[name] !== null && parsed[name] !== undefined) values[name] = parsed[name];
+    }
+    if (parsed.isRefund) values.isRefund = true;
+    sqlite.transaction(() => {
+      applyFields(sqlite, receiptId, values, source, parsed.confidence);
+      applyFields(sqlite, receiptId, aiFields, 'ai', Object.fromEntries(Object.keys(aiFields).map((k) => [k, 0.6])));
+      if (!hasTypedItems(sqlite, receiptId)) {
+        if (items.length) {
+          replaceItems(sqlite, receiptId, items.map((it) => (modelMade.has(it) ? { ...it, source: 'ai' as const } : it)), source);
+        }
+      }
+    })();
+
+    // Checked again: the first check was before the pictures were read, which can take minutes.
+    // It must be the same runner that was verified first.
+    const again = vision ? await verifiedVision(sqlite) : null;
+    const categorizer = again && vision && again.pin?.address === vision.pin?.address && again.baseUrl === vision.baseUrl ? again : null;
+    if (categorizer) {
+      const rows = sqlite.prepare(
+        "SELECT id, description, amount FROM receipt_items WHERE receipt_id = ? AND category_id IS NULL AND source != 'typed' ORDER BY position",
+      ).all(receiptId) as { id: number; description: string; amount: number }[];
+      const store = (sqlite.prepare('SELECT store_name FROM receipts WHERE id = ?').get(receiptId) as { store_name: string | null }).store_name;
+      const picks = await categorizeItems(sqlite, categorizer, store, rows.map((r) => ({ key: r.id, ...r })));
+      if (pageSet(sqlite, receiptId) !== pages) return;
+      const update = sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'ai' WHERE id = ?");
+      for (const [itemId, categoryId] of picks) update.run(categoryId, itemId);
+    }
+
+    const total = (sqlite.prepare('SELECT total FROM receipts WHERE id = ?').get(receiptId) as { total: number | null }).total;
+    if (total !== null) set('read', itemsNote, readBy);
+    else set('unreadable', files.length ? 'Could not find a total on this receipt.' : 'No picture was found for this receipt.', readBy);
+  } catch (err) {
+    console.error(`Receipt ${receiptId}: reading failed:`, err instanceof Error ? err.message : err);
+    if (pageSet(sqlite, receiptId) === pages) {
+      sqlite.prepare("UPDATE receipts SET read_status = 'unreadable', read_error = 'Reading this receipt failed.' WHERE id = ?").run(receiptId);
+    }
+  }
+}
+
+const queue: number[] = [];
+let draining: Promise<void> | null = null;
+
+/** Queue a receipt for reading; the worker handles one at a time so a batch cannot swamp the host. */
+export function enqueueReceiptRead(sqlite: Database.Database, receiptId: number, deps: ReaderDeps = {}): void {
+  if (!queue.includes(receiptId)) queue.push(receiptId);
+  draining ??= (async () => {
+    while (queue.length) await readReceipt(sqlite, queue.shift()!, deps);
+  })().finally(() => { draining = null; });
+}
+
+/** Resolves when the queue is empty (tests, and shutdown). */
+export async function receiptQueueIdle(): Promise<void> {
+  while (draining) await draining;
+}
+
+export function pendingReads(): number {
+  return queue.length + (draining ? 1 : 0);
+}
+
+/** On startup: anything left queued or mid-read when the server stopped is read again. */
+export function resumeReceiptReads(sqlite: Database.Database): void {
+  sqlite.prepare("UPDATE receipts SET read_status = 'queued' WHERE read_status = 'reading'").run();
+  const ids = sqlite.prepare("SELECT id FROM receipts WHERE read_status = 'queued' ORDER BY id").all() as { id: number }[];
+  for (const { id } of ids) enqueueReceiptRead(sqlite, id);
+}

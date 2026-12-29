@@ -1,0 +1,101 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parseReceiptText } from '../src/services/receiptParser.js';
+
+// Intent: the built-in reader pulls store, date, total, card charge, last four, item lines and tax
+// marks out of receipt text with rules alone (LEDG-41 reader answer "builtin-plus-ai"). The two
+// fixtures are the real Tesseract output of the synthetic Target receipt, clean and blurred.
+const fixture = (name: string) => fs.readFileSync(path.join(__dirname, 'fixtures/receipts', name), 'utf8');
+
+describe('parseReceiptText on real OCR output', () => {
+  it('reads every field of the clean synthetic Target receipt', () => {
+    const r = parseReceiptText(fixture('target-clean.txt'));
+    expect(r).toMatchObject({
+      storeName: 'TARGET', purchaseDate: '2026-12-19', total: 25.7, subtotal: 24, tax: 1.7,
+      cardCharge: 25.7, cardLastFour: '7733', isRefund: false,
+    });
+    expect(r.items).toEqual([
+      { description: 'DOVE DEO STICK', quantity: null, amount: 5, taxed: true },
+      { description: 'GG SHRD CHEDDAR', quantity: null, amount: 4, taxed: false },
+      { description: 'GG 2% MILK GAL', quantity: null, amount: 3, taxed: false },
+      { description: 'BLD BLOCKS SET', quantity: null, amount: 12, taxed: true },
+    ]);
+  });
+
+  it('keeps the card digits unknown when the photo misreads them (R733), and still reads the rest', () => {
+    const r = parseReceiptText(fixture('target-blurred.txt'));
+    expect(r.cardLastFour).toBeNull();
+    expect(r).toMatchObject({ storeName: 'TARGET', purchaseDate: '2026-12-19', total: 25.7, cardCharge: 25.7 });
+    expect(r.items.map((i) => [i.amount, i.taxed])).toEqual([[5, true], [4, false], [3, false], [12, true]]);
+  });
+});
+
+describe('parseReceiptText rules', () => {
+  const grocery = [
+    'PUBLIX SUPER MARKETS',
+    'Store #1234',
+    '3/4/26 11:08 AM',
+    'ORGANIC BANANAS F 2.49',
+    '2 @ 1.99',
+    'PAPER TOWELS 8PK T 3.98',
+    'COUPON -1.00',
+    'SUBTOTAL 5.47',
+    'SALES TAX 6.5% 0.26',
+    'TOTAL 5.73',
+    'MASTERCARD XXXXXXXXXXXX4412 5.73',
+  ].join('\n');
+
+  it('reads two-digit years, quantities, coupons, and a card number printed as a mask', () => {
+    const r = parseReceiptText(grocery);
+    expect(r).toMatchObject({ storeName: 'PUBLIX SUPER MARKETS', purchaseDate: '2026-03-04', total: 5.73, tax: 0.26, cardLastFour: '4412' });
+    expect(r.items).toEqual([
+      { description: 'ORGANIC BANANAS', quantity: 2, amount: 2.49, taxed: false },
+      { description: 'PAPER TOWELS 8PK', quantity: null, amount: 3.98, taxed: true },
+      { description: 'COUPON', quantity: null, amount: -1, taxed: null },
+    ]);
+  });
+
+  it('keeps products whose names start like a footer word (CASHEWS, APPLES, TENDERLOIN) and still drops the footer', () => {
+    const r = parseReceiptText(['CORNER GROCER', '3/4/26', 'CASHEWS 6.00', 'APPLES 3.50', 'TENDERLOIN 12.00', 'SUBTOTAL 21.50', 'TOTAL 21.50', 'CASH 25.00', 'CHANGE 3.50'].join('\n'));
+    expect(r.items.map((i) => [i.description, i.amount])).toEqual([['CASHEWS', 6], ['APPLES', 3.5], ['TENDERLOIN', 12]]);
+    expect(r.total).toBe(21.5);
+  });
+
+  it('does not take the store number as card digits', () => {
+    expect(parseReceiptText('WALGREENS\nSTORE #4821\nTOTAL 9.99').cardLastFour).toBeNull();
+  });
+
+  it('does not mistake TOTAL SAVINGS for the total', () => {
+    const r = parseReceiptText('COSTCO\n01/02/2026\nTOTAL SAVINGS 4.00\nSUBTOTAL 40.00\nTAX 0.00\nTOTAL 40.00');
+    expect(r.total).toBe(40);
+  });
+
+  it('adds up separate tax lines but uses a printed TOTAL TAX alone', () => {
+    expect(parseReceiptText('SHOP\n1/1/2026\nSTATE TAX 1.00\nCOUNTY TAX 0.50\nTOTAL 11.50').tax).toBe(1.5);
+    expect(parseReceiptText('SHOP\n1/1/2026\nSTATE TAX 1.00\nCOUNTY TAX 0.50\nTOTAL TAX 1.50\nTOTAL 11.50').tax).toBe(1.5);
+  });
+
+  it('reads a tip line and a written-out date', () => {
+    const r = parseReceiptText('JOES DINER\nDec 5, 2026\nSUBTOTAL 20.00\nTIP 4.00\nTOTAL 24.00\nVISA ****0099 24.00');
+    expect(r).toMatchObject({ purchaseDate: '2026-12-05', tip: 4, total: 24, cardLastFour: '0099' });
+  });
+
+  it('uses the first tender line as the card charge when payment was split', () => {
+    const r = parseReceiptText('HARDWARE CO\n2/2/2026\nTOTAL 80.00\nVISA ****1111 50.00\nCASH 30.00');
+    expect(r.cardCharge).toBe(50);
+  });
+
+  it('recognizes a refund receipt', () => {
+    expect(parseReceiptText('TARGET\n1/5/2026\nMERCHANDISE RETURN\nTOTAL 12.00').isRefund).toBe(true);
+  });
+
+  it('returns nothing for text with no receipt in it', () => {
+    const r = parseReceiptText('');
+    expect(r).toMatchObject({ storeName: null, purchaseDate: null, total: null, items: [] });
+  });
+
+  it('rejects an impossible date', () => {
+    expect(parseReceiptText('SHOP\n13/45/2026\nTOTAL 5.00').purchaseDate).toBeNull();
+  });
+});
