@@ -140,17 +140,20 @@ const LABELLED_ID_SRC = '\\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fue
   + `(?!${PRICE})(?=[*#.\\-x\\d\\s]*\\d{3})${ID_SEGMENT}(?:\\s*-\\s*(?!${PRICE})${ID_SEGMENT}|\\s+(?=[*#]|x{2,}|x\\s?\\d{4}\\b|\\d{4}\\b(?![.,]\\d))${ID_SEGMENT})*`;
 const LABELLED_ID_RE = new RegExp(LABELLED_ID_SRC, 'gi');
 const withoutLabelledIds = (line: string): string => line.replace(LABELLED_ID_RE, ' ').replace(/\s+/g, ' ').trim();
-/** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. */
-const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|ending(?:\\s+in)?|acct|account|card)\\s*:?\\s*(\\d{4})\\b';
+/** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. A four-digit price such as CARD 1250.00 is an amount, never digits. */
+const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|ending(?:\\s+in)?|acct|account|card)\\s*:?\\s*(\\d{4})\\b(?![.,]\\d)';
 /** "PAID VISA ****1111 50.00" and "PAID BY CARD X1111 50.00" name a payment of their own; "AMOUNT 80.00 VISA ****1111" only prices the tender above it, brand or not. */
 const PAYMENT_WORD_RE = /^\s*(?:paid|payment)\b/i;
+const BARE_CARD_PAYMENT_RE = /^\s*(?:paid|payment)\s+(?:(?:by|with|via)\s+)?card\b/i;
 function namesOwnPayment(line: string): boolean {
   if (!PAYMENT_WORD_RE.test(line)) return false;
   const at = line.search(new RegExp(MONEY));
   const lead = at < 0 ? line : line.slice(0, at);
-  return TENDER_RE.test(lead) || new RegExp(CARD_DIGITS_SRC, 'i').test(lead);
+  if (NOT_CARD_TENDER_RE.test(lead)) return false;
+  // "PAID BY CARD" names a bank card even when its brand and digits are unreadable.
+  return TENDER_RE.test(lead) || BARE_CARD_PAYMENT_RE.test(lead) || new RegExp(CARD_DIGITS_SRC, 'i').test(lead);
 }
-const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
+const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|payment|sale)\b/i;
 const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(?=.*(?:\bcard\b|\bcredit\b|\bcertificate\b|\bmemo\b))/i;
 /** A priced line that only says CARD (or ACCT) with a masked number is a card payment too, though it names no brand. */
 const isMaskedCardLine = (line: string): boolean =>
@@ -267,7 +270,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       nonBank = false;
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
-      if (isCardTenderLine(line) || isMaskedCardLine(line)) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
+      if (isCardTenderLine(line) || isMaskedCardLine(line) || namesOwnPayment(line)) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
       else if (labelled) { nonBank = true; sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
     } else if (isNonBankLabel(line)) {
       // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.

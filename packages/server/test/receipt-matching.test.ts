@@ -514,6 +514,38 @@ describe('what has to agree', () => {
     expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(rm) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
   });
 
+  it('attaches an explicitly named card payment at its own amount, never the grand total, with or without readable digits', () => {
+    // LEDG-41: the amount the particular card paid. Both charges are posted, so only the tender amount picks the right one.
+    const a = account('Sample Checking');
+    const grand = charge(a, '2026-12-19', 80, 'SAMPLE TACOS');
+    const paid = charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
+    const slip = (...tender: string[]) => parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'TOTAL 80.00', ...tender].join('\n'));
+    const evidence = (id: number) => (db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(id) as { last_four: string }[]).map((e) => e.last_four);
+
+    for (const [tender, learned] of [[['PAID BY CARD X1111', 'PAYMENT 50.00'], ['1111']], [['PAID BY CARD', 'AMOUNT 50.00'], []], [['PAID BY CARD 50.00'], []]] as [string[], string[]][]) {
+      const parsed = slip(...tender);
+      expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50 });
+      const r = receipt({ date: '2026-12-19', total: 80, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
+      expect(run().matched).toBe(1);
+      expect(matchOf(r)?.t).toBe(paid);
+      expect(evidence(r)).toEqual(learned);
+      unmatchReceipt(db, r);
+    }
+    expect(grand).not.toBe(paid);
+
+    // A four-digit price beside CARD is an amount; each slip has its own charge so an earlier one cannot rival it.
+    for (const [price, line, learned] of [['1250.00', 'VISA CARD 1250.00', []], ['1260.00', 'VISA X1111 CARD 1260.00', ['1111']]] as [string, string, string[]][]) {
+      const big = charge(a, '2026-12-19', Number(price), 'SAMPLE TACOS');
+      const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', `TACO ${price} N`, `TOTAL ${price}`, line].join('\n'));
+      expect(parsed).toMatchObject({ tender: 'card', cardCharge: Number(price) });
+      const r = receipt({ date: '2026-12-19', total: Number(price), tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
+      expect(run().matched).toBe(1);
+      expect(matchOf(r)?.t).toBe(big);
+      expect(evidence(r)).toEqual(learned);
+      unmatchReceipt(db, r);
+    }
+  });
+
   it('keeps the whole signed amount after a reference, so a refund never matches a credit of only its last digits', () => {
     const a = account('Sample Checking');
     const truncated = charge(a, '2026-12-19', -250, 'SAMPLE TACOS');
