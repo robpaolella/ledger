@@ -189,8 +189,8 @@ function withoutTrailingFee(line: string): string {
     const named = [...BRAND_WORDS.map(([, re]) => re), /\b(?:debit|credit|paid|payment)\b/i].map((re) => { const m = re.exec(text); return m ? m.index + m[0].length : 0; });
     return { digits, any: Math.max(digits, ...named) };
   };
-  // The note opens at its first connector, and a connector before the card's digits ("WITH CARD (****1111)") is part of the payment, not the note.
-  const clause = /\b(?:includes?|incl\.?|including|plus|with)\b|\+|\((?![^)]*\d{4})/i.exec(lead.slice(identityEnd(lead).digits));
+  // The note opens at its first connector, and a connector before the card's digits ("WITH CARD (****1111)") or right after a payment word ("PAYMENT WITH CARD 30.00") is part of the payment, not the note.
+  const clause = /\b(?:includes?|incl\.?|including|plus)\b|(?<!\b(?:paid|payment|tendered?)\s+)\bwith\b|\+|\((?![^)]*\d{4})/i.exec(lead.slice(identityEnd(lead).digits));
   const kept = clause ? identityEnd(lead).digits + clause.index : lead.length;
   const cut = line.slice(0, priceEnd + kept).trim();
   if (![...cut.matchAll(MONEY_G)].some((m) => (m.index ?? 0) >= priceEnd)) return cut;
@@ -362,7 +362,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       cashHeading = CASH_TENDER_RE.test(line);
       pendingPrice = !cashHeading;
       sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other';
-    } else if (namesOwnPayment(line) || ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line)))) {
+    } else if (namesOwnPayment(line) || ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line) || isMaskedCardLine(line)))) {
       // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with an unpriced or still-open one, and opens a bank payment once the cash above has its price.
       if (nonBank && !cashPriced && !TENDER_RE.test(line) && !namesOwnPayment(line)) {
         for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
@@ -499,7 +499,8 @@ export function parseReceiptText(text: string): ParsedReceipt {
     return before.some(bankRow) ? 'straddle' : 'opening';
   };
   let dueIsTender = false;
-  if (out.total !== null && DUE_ROW_RE.test(cleaned[totalAt]) && dueLayout(totalAt) !== 'opening') { out.total = null; tenderAfter = -1; dueIsTender = true; }
+  // A closing due row is no purchase total, so it does not end the items either: they stop where the payments begin.
+  if (out.total !== null && DUE_ROW_RE.test(cleaned[totalAt]) && dueLayout(totalAt) !== 'opening') { out.total = null; totalAt = -1; tenderAfter = -1; dueIsTender = true; }
   if (out.total === null) {
     const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(withoutTrailingFee(l)) && !isFeeRow(withoutTrailingFee(l)) && moneyIn(withoutTrailingFee(l)).length);
     if (due && dueLayout(lines.indexOf(due)) !== 'opening') {

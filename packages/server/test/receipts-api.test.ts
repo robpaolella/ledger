@@ -719,6 +719,17 @@ describe('optional local vision model', () => {
     expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
   });
 
+  it('keeps a payment out of the items when a closing total-due row follows it', async () => {
+    // LEDG-41: purchased items classify the purchase; a payment line is never one, whichever way the slip closes.
+    const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL DUE 0.00']);
+    replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+    const up = await post('editor', [{ name: 'closing.png', data: picture }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ total: null, cardCharge: 50, cardLastFour: '1111' });
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
+  });
+
   it('explains a split tender with no purchase total instead of calling the receipt unreadable', async () => {
     // LEDG-41: two payments that cannot be assigned are left for a person, and the reason says so.
     const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY VISA ****1111 30.00', 'AMOUNT DUE 50.00', 'PAID BY MASTERCARD ****2222 50.00']);
