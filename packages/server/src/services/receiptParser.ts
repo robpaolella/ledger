@@ -143,6 +143,19 @@ const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i;
  * what for a person. Lines after a gift card, store credit or cash payment belong to that payment
  * and are dropped, so their digits are never read as a bank card's.
  */
+/** Lines that name two different card brands or two different masked numbers cannot be one card's payment. */
+function conflictingCards(lines: string[]): boolean {
+  const brands = new Set<CardBrand>();
+  const digits = new Set<string>();
+  for (const line of lines) {
+    const brand = brandOf([line]);
+    if (brand) brands.add(brand);
+    const four = findLastFour([line]);
+    if (four) digits.add(four.value);
+  }
+  return brands.size > 1 || digits.size > 1;
+}
+
 function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cash' | 'other' | null } {
   const out: CardPayment[] = [];
   let current: CardPayment | null = null;
@@ -152,12 +165,10 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
   const settle = (): void => {
     if (!waiting.length) return;
     if (current) {
-      const before = brandOf(current.lines);
-      const extra = brandOf(waiting);
-      if (before && extra && before !== extra) current.ambiguous = true;
+      if (conflictingCards([...current.lines, ...waiting])) current.ambiguous = true;
       current.lines.push(...waiting);
     } else if (!nonBank) {
-      current = { amount: null, lines: [...waiting], ambiguous: false };
+      current = { amount: null, lines: [...waiting], ambiguous: conflictingCards(waiting) };
       out.push(current);
     }
     waiting = [];
@@ -172,7 +183,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !TENDER_RE.test(line);
       if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
       if (waiting.length && generic) {
-        current = { amount, lines: [...waiting, line], ambiguous: false };
+        current = { amount, lines: [...waiting, line], ambiguous: conflictingCards(waiting) };
         out.push(current);
         waiting = [];
         nonBank = false;

@@ -437,6 +437,14 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
     expect(matchOf(rp)).toBeUndefined();
 
+    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222']]) {
+      const two = slip(...tender);
+      const rt = receipt({ date: '2026-12-19', tender: two.tender, cardCharge: two.cardCharge, digits: two.cardLastFour });
+      expect(run().matched).toBe(0);
+      expect(matchOf(rt)).toBeUndefined();
+      expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence WHERE receipt_id = ?').get(rt)).toEqual({ n: 0 });
+    }
+
     const mixed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 25.70 N', 'TOTAL 55.70', 'GIFT CARD 30.00', 'CARD ****1234', 'PAID BY DEBIT ****1111 25.70'].join('\n'));
     const rm = receipt({ tender: mixed.tender, cardCharge: mixed.cardCharge, digits: mixed.cardLastFour, total: 55.7, date: '2026-12-19' });
     expect(run().matched).toBe(1);
