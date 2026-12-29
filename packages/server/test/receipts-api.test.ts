@@ -674,6 +674,7 @@ describe('optional local vision model', () => {
       ['equalsplit.png', ['TOTAL 80.00', 'VISA 40.00', 'PAID BY DEBIT ****2222', 'AMOUNT 40.00'], 'split'],
       ['creditdebit.png', ['TOTAL 80.00', 'CREDIT ****1111 40.00', 'PAID BY DEBIT ****1111', 'AMOUNT 40.00'], 'split'],
       ['paidcard.png', ['TOTAL 80.00', 'VISA 40.00', 'PAID BY CARD ****2222', 'AMOUNT 40.00'], 'split'],
+      ['twopaid.png', ['TOTAL 80.00', 'PAID BY CREDIT ****1111', 'PAID BY DEBIT ****1111', 'AMOUNT 40.00'], 'split'],
       ['paidcash.png', ['TOTAL 80.00', 'PAID BY CASH 80.00'], 'cash'],
       ['wrapped.png', ['TOTAL 80.00', 'CASH', 'AMOUNT 80.00'], 'cash'],
       ['pricedtwo.png', ['TOTAL 80.00', 'VISA ****1111 50.00 MASTERCARD ****2222 30.00'], 'split'],

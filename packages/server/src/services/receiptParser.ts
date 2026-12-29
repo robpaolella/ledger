@@ -137,7 +137,7 @@ const PRICE = '-?\\$?\\s?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}\\b';
 const ID_SEGMENT = '(?:(?<![a-z])x+|[*#.\\-\\d])(?:x|[*#.\\-\\d])*';
 const LABELLED_ID_SRC = '\\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\\s*saver|ref(?:erence)?|order|invoice|trans(?:action)?|auth(?:orization)?|approval|seq|ticket|terminal|check)\\b'
   + '(?:\\s+(?:account|acct|card|number|no\\.?|id|code|#))*\\s*:?\\s*'
-  + `(?!${PRICE})(?=[*#.\\-x\\d\\s]*\\d{3})${ID_SEGMENT}(?:\\s*-\\s*(?!${PRICE})${ID_SEGMENT}|\\s+(?=[*#]|x{2,}|\\d{4}\\b(?![.,]\\d))${ID_SEGMENT})*`;
+  + `(?!${PRICE})(?=[*#.\\-x\\d\\s]*\\d{3})${ID_SEGMENT}(?:\\s*-\\s*(?!${PRICE})${ID_SEGMENT}|\\s+(?=[*#]|x{2,}|x\\d{4}\\b|\\d{4}\\b(?![.,]\\d))${ID_SEGMENT})*`;
 const LABELLED_ID_RE = new RegExp(LABELLED_ID_SRC, 'gi');
 const withoutLabelledIds = (line: string): string => line.replace(LABELLED_ID_RE, ' ').replace(/\s+/g, ' ').trim();
 /** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. */
@@ -176,7 +176,10 @@ function conflictingCards(lines: string[]): boolean {
     ids.brands.forEach((b) => brands.add(b));
     ids.digits.forEach((d) => digits.add(d));
   }
-  return brands.size > 1 || digits.size > 1;
+  // Two lines that each open a payment of their own, or a credit label and a debit label, are two tenders before either has a price.
+  const own = lines.filter(namesOwnPayment).length;
+  const kinds = new Set(lines.flatMap(kindsIn));
+  return brands.size > 1 || digits.size > 1 || own > 1 || (kinds.has('debit') && kinds.has('credit'));
 }
 
 /** The debit or credit label a line carries: a separately labelled one is a payment of its own even when its digits agree. */
@@ -274,7 +277,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other';
     } else if ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line))) {
       // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with that payment.
-      if (nonBank && !TENDER_RE.test(line)) continue;
+      if (nonBank && !TENDER_RE.test(line) && !namesOwnPayment(line)) continue;
       nonBank = false;
       waiting.push(line);
     }
