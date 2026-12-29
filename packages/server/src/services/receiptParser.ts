@@ -131,8 +131,8 @@ const BRAND_WORDS: [CardBrand, RegExp][] = [['VISA', /\bvisa\b/i], ['MASTERCARD'
  * beside the payment are identifiers, never a card. Only the label and its whole number are removed,
  * spaces and dashes inside the number included, so the payment on the same line keeps its amount and clues.
  */
-// A signed price, with or without a thousands separator, is never part of an identifier.
-const PRICE = '-?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}\\b';
+// A signed price (a space after the minus included, as moneyIn reads it), with or without a thousands separator, is never part of an identifier.
+const PRICE = '-?\\$?\\s?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}\\b';
 // An X run counts as a mask only when it starts a word; a later segment never starts at a price.
 const ID_SEGMENT = '(?:(?<![a-z])x+|[*#.\\-\\d])(?:x|[*#.\\-\\d])*';
 const LABELLED_ID_SRC = '\\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\\s*saver|ref(?:erence)?|order|invoice|trans(?:action)?|auth(?:orization)?|approval|seq|ticket|terminal|check)\\b'
@@ -142,8 +142,13 @@ const LABELLED_ID_RE = new RegExp(LABELLED_ID_SRC, 'gi');
 const withoutLabelledIds = (line: string): string => line.replace(LABELLED_ID_RE, ' ').replace(/\s+/g, ' ').trim();
 /** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. */
 const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|ending(?:\\s+in)?|acct|account|card)\\s*:?\\s*(\\d{4})\\b';
-/** "PAID BY CARD X1111 50.00" names a payment of its own; "AMOUNT 80.00 VISA ****1111" only prices the tender above it, brand or not. */
-const EXPLICIT_PAYMENT_RE = /^\s*(?:paid|payment)\s+(?:by|with|via)\b/i;
+/** "PAID VISA ****1111 50.00" and "PAID BY CARD X1111 50.00" name a payment of their own; "AMOUNT 80.00 VISA ****1111" only prices the tender above it, brand or not. */
+const PAYMENT_WORD_RE = /^\s*(?:paid|payment)\b/i;
+function namesOwnPayment(line: string): boolean {
+  if (!PAYMENT_WORD_RE.test(line)) return false;
+  const lead = line.slice(0, Math.max(0, line.search(new RegExp(MONEY))));
+  return TENDER_RE.test(lead) || new RegExp(CARD_DIGITS_SRC, 'i').test(lead);
+}
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
 const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(?=.*(?:\bcard\b|\bcredit\b|\bcertificate\b|\bmemo\b))/i;
 /** A priced line that only says CARD (or ACCT) with a masked number is a card payment too, though it names no brand. */
@@ -208,8 +213,14 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       // A payment line naming gift, credit or cash is classified before any generic-amount reading ("PAID BY GIFT CARD 30.00").
       const labelled = NOT_CARD_TENDER_RE.test(line) || CASH_TENDER_RE.test(line);
       // "PAID BY DEBIT ****1111 50.00" names its card, so it is that card's payment; "AMOUNT 30.00 VISA ****1111" repeats a brand but prices the tender above it.
-      const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !(EXPLICIT_PAYMENT_RE.test(line) && (TENDER_RE.test(line) || isMaskedCardLine(line)));
+      const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !namesOwnPayment(line);
       if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
+      // The same amount printed again for the card just priced is that payment, not a second one; a different card still conflicts.
+      if (generic && !waiting.length && !nonBank && current && current.amount === amount) {
+        if (conflictingCards([...current.lines, line])) current.ambiguous = true;
+        current.lines.push(line);
+        continue;
+      }
       if (waiting.length && generic) {
         current = { amount, lines: [...waiting, line], ambiguous: conflictingCards([...waiting, line]) };
         out.push(current);

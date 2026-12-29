@@ -491,6 +491,21 @@ describe('what has to agree', () => {
     expect(whole).not.toBe(truncated);
   });
 
+  it('keeps the minus of a spaced signed amount, so a refund with no return marker takes the credit and never an equal debit', () => {
+    const a = account('Sample Checking');
+    const debit = charge(a, '2026-12-19', 1250, 'SAMPLE TACOS');
+    const slip = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 1250.00 N', 'TOTAL 1250.00', 'VISA ****1111 AUTH - 1250.00'].join('\n'));
+    expect(slip).toMatchObject({ cardCharge: -1250, isRefund: false });
+    const r = receipt({ refund: slip.isRefund, date: '2026-12-19', total: slip.total as number, tender: slip.tender, cardCharge: slip.cardCharge, digits: slip.cardLastFour });
+    expect(run().matched).toBe(0);
+    expect(matchOf(r)).toBeUndefined();
+    const credit = charge(a, '2026-12-19', -1250, 'SAMPLE TACOS');
+    expect(run().matched).toBe(1);
+    expect(matchOf(r)?.t).toBe(credit);
+    expect(credit).not.toBe(debit);
+    expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(r) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
+  });
+
   it('stops looking 60 days after the purchase and leaves the receipt in Needs you after 14', () => {
     const a = account('Sample Checking');
     charge(a, '2026-10-05', 25.7, 'SAMPLE TACOS');
