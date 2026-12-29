@@ -680,6 +680,7 @@ describe('optional local vision model', () => {
       ['loyalcash.png', ['TOTAL 80.00', 'CASH 80.00 LOYALTY ACCOUNT ****2222'], 'cash'],
       ['singlex.png', ['TOTAL 80.00', 'VISA X1111 50.00', 'CARD X2222'], 'split'],
       ['unbranded.png', ['TOTAL 80.00', 'CARD X1111 50.00', 'CARD X2222 30.00'], 'split'],
+      ['refcash.png', ['TOTAL 80.00', 'CASH 80.00 REF #1234'], 'cash'],
       ['prefixed.png', ['TOTAL 80.00', 'VISA ****1111', 'PAID BY MASTERCARD ****2222 30.00'], 'split'],
     ];
     for (const [name, tenders, tender] of slips) {

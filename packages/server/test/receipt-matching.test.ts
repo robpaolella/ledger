@@ -437,7 +437,7 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
     expect(matchOf(rp)).toBeUndefined();
 
-    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70']]) {
+    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234']]) {
       const two = slip(...tender);
       const rt = receipt({ date: '2026-12-19', tender: two.tender, cardCharge: two.cardCharge, digits: two.cardLastFour });
       expect(run().matched).toBe(0);
@@ -450,6 +450,12 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(1);
     expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(rs) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
     unmatchReceipt(db, rs);
+
+    const spaced = slip('GIFT CARD 5.00', 'PAID BY VISA X1111 25.70 MEMBER ID: 123 - ****2222');
+    const rg = receipt({ date: '2026-12-19', tender: spaced.tender, cardCharge: spaced.cardCharge, digits: spaced.cardLastFour });
+    expect(run().matched).toBe(1);
+    expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(rg) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
+    unmatchReceipt(db, rg);
 
     const inline = slip('VISA ****1111 25.70 LOYALTY ACCOUNT ****2222');
     const ri = receipt({ date: '2026-12-19', tender: inline.tender, cardCharge: inline.cardCharge, digits: inline.cardLastFour });
