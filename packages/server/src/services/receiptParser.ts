@@ -130,12 +130,15 @@ const BRAND_WORDS: [CardBrand, RegExp][] = [['VISA', /\bvisa\b/i], ['MASTERCARD'
  * A loyalty, rewards or membership number printed beside the payment is an identifier, never a card.
  * Only the label and its number are removed, so the payment on the same line keeps its amount and clues.
  */
-const LOYALTY_ID_RE = /\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\s*saver)\b(?:\s+(?:account|acct|card|number|no\.?|id|#))*\s*:?\s*(?:[*#.]+\s*|(?<![a-z])x+\s*)?\d{3,}\b/gi;
+const LOYALTY_ID_RE = /\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\s*saver)\b(?:\s+(?:account|acct|card|number|no\.?|id|#))*\s*:?\s*(?=[*#.\-x\d]*\d{3})(?:[*#.\-\d]|(?<![a-z])x)+/gi;
 const withoutLoyalty = (line: string): string => line.replace(LOYALTY_ID_RE, ' ').replace(/\s+/g, ' ').trim();
 /** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. */
 const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|ending(?:\\s+in)?|acct|account|card)\\s*:?\\s*(\\d{4})\\b';
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
 const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(?=.*(?:\bcard\b|\bcredit\b|\bcertificate\b|\bmemo\b))/i;
+/** A priced line that only says CARD (or ACCT) with a masked number is a card payment too, though it names no brand. */
+const isMaskedCardLine = (line: string): boolean =>
+  !ITEM_LINE_RE.test(line) && !NOT_CARD_TENDER_RE.test(line) && new RegExp(CARD_DIGITS_SRC, 'i').test(line);
 const isNonBankLabel = (line: string): boolean => NON_BANK_LABEL_RE.test(line) || CASH_TENDER_RE.test(line);
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i;
 
@@ -208,7 +211,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       nonBank = false;
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
-      if (isCardTenderLine(line)) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
+      if (isCardTenderLine(line) || isMaskedCardLine(line)) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
       else if (labelled) { nonBank = true; sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
     } else if (isNonBankLabel(line)) {
       // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.

@@ -233,5 +233,17 @@ describe('parseReceiptText tender', () => {
     expect(slip('VISA X1111', 'AMOUNT 30.00 CARD X2222')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
     expect(slip('VISA X1111 50.00', 'CARD X1111')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
   });
+
+  it('cuts a whole segmented membership number, and groups priced card rows that name no brand', () => {
+    const slip = (...tender: string[]) => parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', ...tender].join('\n'));
+    expect(slip('MEMBER ID: 123-****2222')).toMatchObject({ tender: null, cardLastFour: null, cardBrand: null, cardCharge: null });
+    expect(slip('VISA ****1111 80.00', 'MEMBER ID: 123-****2222')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
+    expect(slip('VISA ****1111 80.00 MEMBER ID: 123-****2222')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
+    expect(slip('CARD X1111 50.00', 'CARD X2222 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(slip('CARD X1111 80.00')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
+    expect(slip('GIFT CARD 30.00', 'CARD X1111 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('GIFT CARD 80.00', 'CARD ****1234')).toMatchObject({ tender: 'other', cardLastFour: null });
+  });
+
 });
 
