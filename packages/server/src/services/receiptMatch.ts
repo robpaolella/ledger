@@ -168,7 +168,8 @@ function candidatesIn(rows: TxnRow[], r: ReceiptRow, ctx: MatchContext, auto: bo
     const tipSuggestion = !auto && tipLine && !refund && size >= tipBase - AMOUNT_EPS && size <= tipBase * TIP_ALLOWANCE + AMOUNT_EPS;
     // A differing amount is only worth showing when the store or the card also fits.
     const adjusted = !auto && !exact && !tipLine && (store || card === 'match') && Math.abs(size - amount) <= amount * ADJUSTED_ALLOWANCE + AMOUNT_EPS;
-    if (!exact && !tipSuggestion && !adjusted) continue;
+    // On a receipt with a tip line the charge may post anywhere from its total up, so only that range is offered, the printed card amount included.
+    if (tipLine && !refund ? !tipSuggestion : !exact && !tipSuggestion && !adjusted) continue;
     const walletHint = !!r.wallet && texts.some(hasWalletMark);
     const brandHint = !!r.card_brand && (ctx.book.brands.get(t.account_id)?.has(r.card_brand) ?? false);
     out.push({
@@ -435,7 +436,8 @@ export function refreshEvidence(sqlite: Database.Database, receiptId: number, op
     const decided = row.decision && row.decision_digits === r.card_last_four ? row.decision : null;
     // Only the event of a person typing the digits is typing; a field that was typed earlier does not turn a later account move or save into one.
     const how = opts.typedEdit ? 'typed' : kept ?? decided ?? 'auto';
-    recordEvidence(sqlite, { receiptId, accountId: row.account_id, digits: r.card_last_four, brand: r.card_brand, how });
+    // Stored strength keeps its evidence valid; only a person typing digits now is a new decision that may lift a refusal another receipt recorded.
+    recordEvidence(sqlite, { receiptId, accountId: row.account_id, digits: r.card_last_four, brand: r.card_brand, how, liftRefusal: !!opts.typedEdit });
   })();
 }
 

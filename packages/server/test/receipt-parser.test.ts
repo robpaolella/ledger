@@ -176,5 +176,14 @@ describe('parseReceiptText tender', () => {
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'GIFT CARD 80.00', 'CARD ****1234'].join('\n')))
       .toMatchObject({ tender: 'other', cardLastFour: null, cardCharge: null });
   });
+
+  it('keeps a generic amount in its own payment block, and does not credit a bank card with the grand total beside a gift card', () => {
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'GIFT CARD 80.00', 'CARD ****1234', 'AMOUNT 80.00'].join('\n')))
+      .toMatchObject({ tender: 'other', cardLastFour: null, cardCharge: null });
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'VISA ****1111', 'GIFT CARD 30.00'].join('\n')))
+      .toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'GIFT CARD 30.00', 'VISA ****1111 50.00'].join('\n')))
+      .toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+  });
 });
 

@@ -666,16 +666,23 @@ describe('optional local vision model', () => {
     expect(r.items.map((i: Detail['items'][number]) => [i.description, i.amount])).toEqual([['Model soap', 9]]);
   });
 
-  it('never lets the model fill the card amount or digits of a receipt paid by two cards or by gift card', async () => {
-    const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TOTAL 80.00', 'VISA 50.00', 'MASTERCARD 30.00']);
-    replies = [
-      () => ({ status: 200, content: JSON.stringify({ cardCharge: 50, cardLastFour: '1234', items: [{ description: 'Model soap', amount: 80 }] }) }),
-      () => ({ status: 200, content: '{"results":[]}' }),
+  it('never lets the model fill the card amount or digits of a receipt paid by two cards, by gift card, or in cash', async () => {
+    const slips: [string, string[], string][] = [
+      ['twocards.png', ['TOTAL 80.00', 'VISA 50.00', 'MASTERCARD 30.00'], 'split'],
+      ['gift.png', ['TOTAL 80.00', 'GIFT CARD 80.00'], 'other'],
+      ['cash.png', ['TOTAL 80.00', 'CASH 100.00', 'CHANGE 20.00'], 'cash'],
     ];
-    const up = await post('editor', [{ name: 'twocards.png', data: picture }]);
-    await waitForReads();
-    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
-    expect(r).toMatchObject({ total: 80, tender: 'split', cardCharge: null, cardLastFour: null });
+    for (const [name, tenders, tender] of slips) {
+      const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...tenders]);
+      replies = [
+        () => ({ status: 200, content: JSON.stringify({ cardCharge: 50, cardLastFour: '1234', items: [{ description: 'Model soap', amount: 80 }] }) }),
+        () => ({ status: 200, content: '{"results":[]}' }),
+      ];
+      const up = await post('editor', [{ name, data: picture }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      expect(r).toMatchObject({ total: 80, tender, cardCharge: null, cardLastFour: null });
+    }
   });
 
   it('looks through later pages for what is missing, stopping once nothing is', async () => {

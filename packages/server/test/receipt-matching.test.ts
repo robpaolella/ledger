@@ -624,8 +624,10 @@ describe('what the review of the first version found', () => {
     const eighty = charge(a, '2026-12-19', 80, 'SAMPLE GRILL');
     const eightyFive = charge(a, '2026-12-19', 85, 'SAMPLE GRILL');
     const ours = suggestionsFor(db, apart);
-    expect(ours.find((c) => c.transactionId === eighty)).toMatchObject({ tipSuggestion: false, adjusted: false });
+    expect(ours.find((c) => c.transactionId === eighty)).toBeUndefined(); // the printed card amount is not in the tip range
     expect(ours.find((c) => c.transactionId === eightyFive)).toBeUndefined();
+    const hundred = charge(a, '2026-12-19', 100, 'SAMPLE GRILL');
+    expect(suggestionsFor(db, apart).map((c) => c.transactionId).sort()).toEqual([ids[1], ids[2], hundred].sort());
   });
 
   it('keeps a person\'s card correction through later saves and rereads, and shows the corrected account', () => {
@@ -862,7 +864,8 @@ describe('what the review of the first version found', () => {
     db.prepare("UPDATE receipts SET card_last_four = '6650' WHERE id = ?").run(r); // the reread read the same digits
     refreshEvidence(db, r);
     expect(evidenceOf(r)).toEqual({ a: john, d: '6650', how: 'picked' });
-    db.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(r); // discarded again, then read differently
+    db.prepare("INSERT OR IGNORE INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'builtin')").run(r);
+    resetReading(db, r); // discarded again, then read differently
     db.prepare("UPDATE receipts SET card_last_four = '9999' WHERE id = ?").run(r); // different digits do not inherit the pick
     refreshEvidence(db, r);
     expect(evidenceOf(r)?.how).toBe('auto');
@@ -935,6 +938,32 @@ describe('what the review of the first version found', () => {
     expect(matchOf(sale)?.t).toBe(out);
     expect(matchOf(refund)?.t).toBe(back);
     expect(stageOf(db, sale, { today: TODAY }).reason).not.toBe('possible_duplicate');
+  });
+
+  it('keeps another receipt\'s refusal when an older receipt with stored strength is saved or reread', () => {
+    const john = account("John's Visa", '4416');
+    const a = receipt({ digits: '6650', date: '2026-12-10', total: 8 });
+    const ta = charge(john, '2026-12-10', 8, 'POS 1');
+    attachReceipt(db, a, ta, { by: 'manual' });
+    confirmReceiptMatch(db, a, 1);
+    const b = receipt({ digits: '6650', date: '2026-12-19' });
+    const tb = charge(john, '2026-12-19', 25.7, 'POS 2');
+    attachReceipt(db, b, tb, { by: 'manual' });
+    rejectCardLink(db, b, { accountId: null }); // B's person says 6650 is not John's Visa
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals WHERE account_id = ?').get(john)).toEqual({ n: 1 });
+    refreshEvidence(db, a); // a note-only save or a same-digit reread of A
+    expect(evidenceOf(a)).toEqual({ a: john, d: '6650', how: 'confirmed' });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals WHERE account_id = ?').get(john)).toEqual({ n: 1 });
+  });
+
+  it('offers a tip-line receipt only the charges from its total through 30% above, not its smaller printed card amount', () => {
+    const a = account('Sample Checking');
+    const r = receipt({ store: 'Sample Grill', total: 100, cardCharge: 80, tip: 0, digits: null, date: '2026-12-19' });
+    const exactTender = charge(a, '2026-12-19', 80, 'SAMPLE GRILL');
+    const inRange = charge(a, '2026-12-19', 112, 'SAMPLE GRILL');
+    expect(suggestionsFor(db, r).map((c) => c.transactionId)).toEqual([inRange]);
+    expect(stageOf(db, r, { today: TODAY })).toMatchObject({ stage: 'needs', reason: 'pick' });
+    expect(exactTender).toBeGreaterThan(0);
   });
 });
 

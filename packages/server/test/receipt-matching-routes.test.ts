@@ -349,5 +349,16 @@ describe('what the review of the first version found', () => {
     expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: first, noted: null }]);
     expect(sqlite.prepare('SELECT status FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'open' });
   });
+
+  it('keeps a person\'s flag after the account that made it is gone, because the flag ended the receipt\'s ownership', async () => {
+    const t = categorized(johnVisa);
+    const r = receipt({ digits: null });
+    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
+    matchReceiptsQuietly(sqlite);
+    expect((await call('editor', 'POST', '/api/reviews/flag', { transactionId: t, note: 'wrong category?' })).status).toBe(201);
+    sqlite.prepare('UPDATE transaction_reviews SET flagged_by = NULL WHERE transaction_id = ?').run(t); // what deleting the flagging user leaves
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
+    expect(sqlite.prepare('SELECT status, note FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'open', note: 'wrong category?' });
+  });
 });
 

@@ -144,6 +144,7 @@ function cardPayments(lines: string[]): CardPayment[] {
   const out: CardPayment[] = [];
   let current: CardPayment | null = null;
   let nonBank = false;
+  let sawNonBankAmount = false;
   let waiting: string[] = [];
   const settle = (): void => {
     if (!waiting.length) return;
@@ -162,6 +163,7 @@ function cardPayments(lines: string[]): CardPayment[] {
     const amounts = moneyIn(line);
     if (amounts.length) {
       const amount = amounts[amounts.length - 1];
+      if (nonBank && GENERIC_AMOUNT_RE.test(line)) { waiting = []; continue; } // the amount of the gift or cash payment above it
       if (waiting.length && GENERIC_AMOUNT_RE.test(line)) {
         current = { amount, lines: [...waiting, line], ambiguous: false };
         out.push(current);
@@ -174,12 +176,14 @@ function cardPayments(lines: string[]): CardPayment[] {
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
       if (isCardTenderLine(line)) { current = { amount, lines: [line], ambiguous: false }; out.push(current); }
-      else nonBank = NOT_CARD_TENDER_RE.test(line) || CASH_TENDER_RE.test(line);
+      else { nonBank = NOT_CARD_TENDER_RE.test(line) || CASH_TENDER_RE.test(line); sawNonBankAmount ||= nonBank; }
     } else if ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line))) {
       if (!NOT_CARD_TENDER_RE.test(line)) waiting.push(line);
     }
   }
   settle();
+  // A card line with no amount of its own beside a gift or cash payment cannot be said to have paid the grand total.
+  if (sawNonBankAmount) for (const p of out) if (p.amount === null) p.ambiguous = true;
   return out;
 }
 

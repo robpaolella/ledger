@@ -85,16 +85,16 @@ export function cardClue(book: CardBook, digits: string | null, accountId: numbe
  */
 export function recordEvidence(
   sqlite: Database.Database,
-  input: { receiptId: number; accountId: number; digits: string | null; brand: string | null; how: EvidenceHow },
+  input: { receiptId: number; accountId: number; digits: string | null; brand: string | null; how: EvidenceHow; liftRefusal?: boolean },
 ): boolean {
-  const { receiptId, accountId, digits, brand, how } = input;
+  const { receiptId, accountId, digits, brand, how, liftRefusal = true } = input;
   sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(receiptId);
   if (!digits || !/^\d{4}$/.test(digits)) return false;
   if (how === 'auto') {
     const book = loadCardBook(sqlite, receiptId);
     const elsewhere = [...(book.trusted.get(digits) ?? [])].some((a) => a !== accountId);
     if (elsewhere || book.refused.has(`${accountId}:${digits}`)) return false;
-  } else {
+  } else if (liftRefusal) {
     sqlite.prepare('DELETE FROM receipt_card_refusals WHERE account_id = ? AND last_four = ?').run(accountId, digits);
   }
   sqlite.prepare('INSERT INTO receipt_card_evidence (receipt_id, account_id, last_four, brand, how) VALUES (?, ?, ?, ?, ?)')
