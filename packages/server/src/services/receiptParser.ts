@@ -139,9 +139,11 @@ const LABELLED_ID_SRC = '\\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fue
   + '(?:\\s+(?:account|acct|card|number|no\\.?|id|code|#))*\\s*:?\\s*'
   + `(?!${PRICE})(?=[*#.\\-x\\d\\s]*\\d{3})${ID_SEGMENT}(?:\\s*-\\s*(?!${PRICE})${ID_SEGMENT}|\\s+(?=[*#]|x{2,}|x\\s?\\d{4}\\b|\\d{4}\\b(?![.,]\\d))${ID_SEGMENT})*`;
 const LABELLED_ID_RE = new RegExp(LABELLED_ID_SRC, 'gi');
-const withoutLabelledIds = (line: string): string => line.replace(LABELLED_ID_RE, ' ').replace(/\s+/g, ' ').trim();
-/** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. A four-digit price such as CARD 1250.00 is an amount, never digits; a comma between a mask and its price (X1111,50.00) is punctuation. */
-const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|ending(?:\\s+in)?|acct|account|card)\\s*:?\\s*(\\d{4})\\b(?!\\.\\d|,\\d{3})';
+// A comma straight after a four-digit mask ends it ("X1111,1250.00"); left in place, the money reader could start inside the mask.
+const MASK_THEN_COMMA_RE = /((?:\*+|x{2,}|(?<![a-z])x|\.{2,}|#|ending(?:\s+in)?|acct|account|card)\s*:?\s*\d{4}),(?=\d)/gi;
+const withoutLabelledIds = (line: string): string => line.replace(LABELLED_ID_RE, ' ').replace(MASK_THEN_COMMA_RE, '$1 ').replace(/\s+/g, ' ').trim();
+/** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. A four-digit price such as CARD 1250.00 is an amount, never digits; a comma between a mask and its price (X1111,50.00) is split off before any scanning. */
+const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|ending(?:\\s+in)?|acct|account|card)\\s*:?\\s*(\\d{4})\\b(?!\\.\\d)';
 /** "PAID VISA ****1111 50.00" and "PAID BY CARD X1111 50.00" name a payment of their own; "AMOUNT 80.00 VISA ****1111" only prices the tender above it, brand or not. */
 const PAYMENT_WORD_RE = /^\s*(?:paid|payment)\b/i;
 const BARE_CARD_PAYMENT_RE = /^\s*(?:paid|payment)\s+(?:(?:by|with|via)\s+)?card\b/i;
@@ -159,6 +161,8 @@ const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(
 const isMaskedCardLine = (line: string): boolean =>
   !ITEM_LINE_RE.test(line) && !NOT_CARD_TENDER_RE.test(line) && !CASH_TENDER_RE.test(line) && new RegExp(CARD_DIGITS_SRC, 'i').test(line);
 const isNonBankLabel = (line: string): boolean => NON_BANK_LABEL_RE.test(line) || CASH_TENDER_RE.test(line);
+/** A priced row that says only CARD ("CARD 50.00"): a payment, unlike "CARD PROCESSING FEE 2.00". */
+const isBareCardRow = (line: string): boolean => /^\s*card\s*:?\s*(?=-?\$?\s?\d)/i.test(line);
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
 
 /** Every brand and every masked number a line names, not just the first. */
@@ -268,17 +272,19 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       }
       // A bare "PAID BY CARD" heading still waiting for its price is the card named on the priced detail row right after it.
       if (!generic && !labelled && !nonBank && !current && waiting.length && !namesOwnPayment(line)
-        && (isCardTenderLine(line) || isMaskedCardLine(line) || /^\s*card\b/i.test(line)) && !conflictingCards([...waiting, line])) {
+        && (isCardTenderLine(line) || isMaskedCardLine(line) || isBareCardRow(line)) && !conflictingCards([...waiting, line])) {
         current = { amount, lines: [...waiting, line], ambiguous: false };
         out.push(current);
         waiting = [];
         continue;
       }
+      // A fee on a card-named row ("CARD PROCESSING FEE 2.00") is not the payment, and does not end the heading above it.
+      if (!generic && !labelled && !nonBank && !current && waiting.length && /^\s*card\b/i.test(line) && !isBareCardRow(line) && !isMaskedCardLine(line)) continue;
       settle();
       nonBank = false;
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
-      if (isCardTenderLine(line) || isMaskedCardLine(line) || namesOwnPayment(line)) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
+      if (isCardTenderLine(line) || isMaskedCardLine(line) || namesOwnPayment(line) || isBareCardRow(line)) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
       else if (labelled) { nonBank = true; sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
     } else if (isNonBankLabel(line)) {
       // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.
@@ -330,7 +336,7 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
   }
   for (const line of lines) {
     if (NOT_CARD_TENDER_RE.test(line)) continue;
-    const m = line.match(/(?:\*{2,}|(?<![a-z])x+|ending\s+in)\s*:?\s*(\d{4})\b(?!\.\d|,\d{3})/i);
+    const m = line.match(/(?:\*{2,}|(?<![a-z])x+|ending\s+in)\s*:?\s*(\d{4})\b(?!\.\d)/i);
     if (m) return { value: m[1], strong: false };
   }
   return null;
