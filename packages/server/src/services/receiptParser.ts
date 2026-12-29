@@ -105,7 +105,8 @@ const ITEM_LINE_RE = /\d\.\d{2}\s*-?\s+[A-Za-z]$|\s[A-Za-z]\s+-?\$?\d+\.\d{2}$|^
 
 /** A gift card or store credit is a payment, not the card that paid the rest. */
 const NOT_CARD_TENDER_RE = /\bgift\b|store\s*credit|\bcredit\s+memo\b/i;
-const CASH_TENDER_RE = /^\s*cash\b(?!\s*back)/i;
+const PAID_BY = '(?:(?:paid|payment|tendered?)\\s+(?:by|with|via)\\s+)?';
+const CASH_TENDER_RE = new RegExp(`^\\s*${PAID_BY}cash\\b(?!\\s*back)`, 'i');
 
 /**
  * The lines from the first tender after the total on: brand, digits, wallet and the charged amount
@@ -130,7 +131,8 @@ const brandOf = (lines: string[]): CardBrand | null => {
   return null;
 };
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
-const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(?=.*(?:\bcard\b|\bcredit\b|\bcertificate\b|\bmemo\b))|^\s*cash\b(?!\s*back)/i;
+const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(?=.*(?:\bcard\b|\bcredit\b|\bcertificate\b|\bmemo\b))/i;
+const isNonBankLabel = (line: string): boolean => NON_BANK_LABEL_RE.test(line) || CASH_TENDER_RE.test(line);
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i;
 
 /**
@@ -166,8 +168,10 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       const amount = amounts[amounts.length - 1];
       // A payment line naming gift, credit or cash is classified before any generic-amount reading ("PAID BY GIFT CARD 30.00").
       const labelled = NOT_CARD_TENDER_RE.test(line) || CASH_TENDER_RE.test(line);
-      if (nonBank && !labelled && GENERIC_AMOUNT_RE.test(line)) { waiting = []; continue; } // the amount of the gift or cash payment above it
-      if (waiting.length && !labelled && GENERIC_AMOUNT_RE.test(line)) {
+      // "PAID BY DEBIT ****1111 50.00" names its card, so it is that card's payment rather than a bare amount line.
+      const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !TENDER_RE.test(line);
+      if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
+      if (waiting.length && generic) {
         current = { amount, lines: [...waiting, line], ambiguous: false };
         out.push(current);
         waiting = [];
@@ -180,7 +184,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       if (/^\s*(sub)?total\b/i.test(line)) continue;
       if (isCardTenderLine(line)) { current = { amount, lines: [line], ambiguous: false }; out.push(current); }
       else if (labelled) { nonBank = true; sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
-    } else if (NON_BANK_LABEL_RE.test(line)) {
+    } else if (isNonBankLabel(line)) {
       // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.
       settle();
       current = null;

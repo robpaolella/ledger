@@ -199,5 +199,12 @@ describe('parseReceiptText tender', () => {
     expect(slip('GIFT CARD 30.00', 'CARD ****1234', 'DEBIT ****1111', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
     expect(slip('VISA ****1111', 'PAID BY GIFT CARD 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
   });
+
+  it('reads a payment label with a "paid by" prefix the same way as the bare label', () => {
+    const slip = (...tender: string[]) => parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', ...tender].join('\n'));
+    expect(slip('PAID BY CASH 80.00')).toMatchObject({ tender: 'cash', cardLastFour: null, cardCharge: null });
+    expect(slip('GIFT CARD 30.00', 'PAID BY DEBIT ****1111 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('VISA ****1111', 'PAID BY MASTERCARD ****2222 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+  });
 });
 

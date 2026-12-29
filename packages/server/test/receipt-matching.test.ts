@@ -432,7 +432,12 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
     expect(matchOf(rc)).toBeUndefined();
 
-    const mixed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 25.70 N', 'TOTAL 55.70', 'GIFT CARD 30.00', 'CARD ****1234', 'DEBIT ****1111', 'AMOUNT 25.70'].join('\n'));
+    const paidBy = slip('PAID BY CASH 25.70');
+    const rp = receipt({ date: '2026-12-19', tender: paidBy.tender, cardCharge: paidBy.cardCharge, digits: paidBy.cardLastFour });
+    expect(run().matched).toBe(0);
+    expect(matchOf(rp)).toBeUndefined();
+
+    const mixed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 25.70 N', 'TOTAL 55.70', 'GIFT CARD 30.00', 'CARD ****1234', 'PAID BY DEBIT ****1111 25.70'].join('\n'));
     const rm = receipt({ tender: mixed.tender, cardCharge: mixed.cardCharge, digits: mixed.cardLastFour, total: 55.7, date: '2026-12-19' });
     expect(run().matched).toBe(1);
     expect(matchOf(rm)).toBeDefined();

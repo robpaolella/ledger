@@ -671,6 +671,9 @@ describe('optional local vision model', () => {
       ['twocards.png', ['TOTAL 80.00', 'VISA 50.00', 'MASTERCARD 30.00'], 'split'],
       ['gift.png', ['TOTAL 80.00', 'GIFT CARD 80.00'], 'other'],
       ['cash.png', ['TOTAL 80.00', 'CASH 100.00', 'CHANGE 20.00'], 'cash'],
+      ['paidcash.png', ['TOTAL 80.00', 'PAID BY CASH 80.00'], 'cash'],
+      ['wrapped.png', ['TOTAL 80.00', 'CASH', 'AMOUNT 80.00'], 'cash'],
+      ['prefixed.png', ['TOTAL 80.00', 'VISA ****1111', 'PAID BY MASTERCARD ****2222 30.00'], 'split'],
     ];
     for (const [name, tenders, tender] of slips) {
       const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...tenders]);
