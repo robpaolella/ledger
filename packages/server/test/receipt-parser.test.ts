@@ -342,6 +342,13 @@ describe('parseReceiptText tender', () => {
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'VISA GIFT CARD 30.00', 'AMOUNT DUE 52.00', 'VISA ****1111'].join('\n'))).toMatchObject({ total: 52, tender: 'card', cardLastFour: '1111' });
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 50.00 N', 'TOTAL 52.00 (2.00 SERVICE CHARGE INCLUDED)', 'VISA ****1111'].join('\n'))).toMatchObject({ total: 52, tax: null });
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 50.00 N', 'TOTAL 52.00 (TAX 1.50 + SERVICE CHARGE 0.50)', 'VISA ****1111'].join('\n'))).toMatchObject({ total: 52, tax: null });
+    const fixed = (...rows: string[]) => parseReceiptText(['SAMPLE MARKET', '12/19/2026', ...rows].join('\n'));
+    expect(fixed('TOTAL 80.00', 'VISA ****1111 50.00 MASTERCARD ****2222 30.00 SERVICE CHARGE 2.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(fixed('TOTAL 80.00', 'VISA 50.00 CARD (****1111) 2.00 SERVICE CHARGE')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TOTAL 80.00', 'CASH', 'AMOUNT 30.00', 'CARD ****1111', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TOTAL 80.00', 'CASH', 'AMOUNT 80.00', 'CHANGE 0.00')).toMatchObject({ tender: 'cash', cardCharge: null });
+    expect(fixed('TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 30.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TACO 80.00 N', 'PAID BY VISA ****1111 80.00', 'TOTAL DUE 0.00')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 80.00 N', 'CASH 30.00', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 0.00'].join('\n'))).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 50.00 N', 'AMOUNT DUE 52.00 INCLUDES SERVICE CHARGE 2.00', 'VISA ****1111'].join('\n'))).toMatchObject({ total: 52 });
     expect(slip('GIFT CARD', 'AMOUNT 30.00 CARD ****1234', 'CARD ****1234 30.00')).toMatchObject({ tender: 'other', cardCharge: null, cardLastFour: null });

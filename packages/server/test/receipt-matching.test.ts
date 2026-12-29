@@ -577,16 +577,51 @@ describe('what has to agree', () => {
     });
   });
 
-  it('keeps a printed payment when a closing zero balance follows it', () => {
-    // LEDG-41: the particular card's printed payment; BALANCE DUE 0.00 after the payments is not the start of the tender.
+  it('keeps a printed payment when a closing balance follows it, read from the parsed receipt', () => {
+    // LEDG-41: the particular card's printed payment; a due row after the payments closes the bill and is never the start of the tender or the purchase.
+    const a = account('Sample Checking');
+    const cases: [string[], number, number][] = [
+      [['TACO 80.00 N', 'CASH 30.00', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 0.00'], 50, 30],
+      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 30.00'], 50, 80],
+      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL DUE 0.00'], 50, 80],
+    ];
+    for (const [i, [rows, paidAmount, rivalAmount]] of cases.entries()) {
+      const date = new Date(Date.UTC(2026, 10, 2 + i * 7)).toISOString().slice(0, 10);
+      const [m, d, y] = [date.slice(5, 7), date.slice(8), date.slice(0, 4)];
+      charge(a, date, rivalAmount, 'SAMPLE TACOS');
+      const paid = charge(a, date, paidAmount, 'SAMPLE TACOS');
+      const parsed = parseReceiptText(['SAMPLE TACOS', `${m}/${d}/${y}`, ...rows].join('\n'));
+      expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+      const r = receipt({ date, total: parsed.total ?? undefined, tender: parsed.tender, cardCharge: parsed.cardCharge ?? undefined, digits: parsed.cardLastFour ?? undefined });
+      expect(run().matched).toBe(1);
+      expect(matchOf(r)?.t).toBe(paid);
+    }
+  });
+
+  it('keeps the card paid on a wrapped cash price, so the exact bank payment links and not the same-store grand total', () => {
+    // LEDG-41: the amount the particular card paid; cash priced on its own AMOUNT row is complete, like cash priced on its heading.
     const a = account('Sample Checking');
     charge(a, '2026-12-19', 80, 'SAMPLE TACOS');
     const paid = charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
-    const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'CASH 30.00', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 0.00'].join('\n'));
-    expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
-    const r = receipt({ date: '2026-12-19', total: 80, tender: parsed.tender, cardCharge: parsed.cardCharge ?? undefined, digits: parsed.cardLastFour ?? undefined });
+    const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'TOTAL 80.00', 'CASH', 'AMOUNT 30.00', 'CARD ****1111', 'AMOUNT 50.00'].join('\n'));
+    expect(parsed).toMatchObject({ total: 80, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    const r = receipt({ date: '2026-12-19', total: parsed.total ?? undefined, tender: parsed.tender, cardCharge: parsed.cardCharge ?? undefined, digits: parsed.cardLastFour ?? undefined });
     expect(run().matched).toBe(1);
     expect(matchOf(r)?.t).toBe(paid);
+    expect(evidenceOf(r)).toMatchObject({ a, d: '1111' });
+  });
+
+  it('keeps two cards named beside a fee note split, so nothing attaches or is learned', () => {
+    // LEDG-41: several card payments, or one that cannot be told apart, are left for a person; the fee note's price must not hide the second card.
+    const a = account('Sample Checking');
+    charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
+    charge(a, '2026-12-19', 30, 'SAMPLE TACOS');
+    const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'TOTAL 80.00', 'VISA ****1111 50.00 MASTERCARD ****2222 30.00 SERVICE CHARGE 2.00'].join('\n'));
+    expect(parsed).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    const r = receipt({ date: '2026-12-19', total: 80, tender: parsed.tender, cardCharge: parsed.cardCharge ?? undefined, digits: parsed.cardLastFour ?? undefined });
+    expect(run().matched).toBe(0);
+    expect(matchOf(r)).toBeUndefined();
+    expect(evidenceOf(r)).toBeUndefined();
   });
 
   it('keeps merchandise above an amount-due row out of the payment, so the real unpriced Visa still links', () => {
@@ -619,7 +654,7 @@ describe('what has to agree', () => {
     const a = account('Sample Checking', '4416');
     account('Sample Visa', '1111');
     charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
-    for (const tender of [['VISA 50.00 CARD ****1111 INCLUDES SERVICE CHARGE 2.00'], ['VISA 50.00 CARD (****1111) SERVICE CHARGE 2.00'], ['VISA 50.00 WITH CARD (****1111) SERVICE CHARGE 2.00'], ['PAID BY CARD', 'AMOUNT 50.00 CARD (****1111) SERVICE CHARGE 2.00'], ['PAID BY CARD 50.00', 'X1111'], ['PAID BY CARD 50.00', 'X 1111'], ['CARD X1111,50.00'], ['VISA X1111,50.00']]) {
+    for (const tender of [['VISA 50.00 CARD ****1111 INCLUDES SERVICE CHARGE 2.00'], ['VISA 50.00 CARD (****1111) SERVICE CHARGE 2.00'], ['VISA 50.00 CARD (****1111) 2.00 SERVICE CHARGE'], ['VISA 50.00 WITH CARD (****1111) SERVICE CHARGE 2.00'], ['PAID BY CARD', 'AMOUNT 50.00 CARD (****1111) SERVICE CHARGE 2.00'], ['PAID BY CARD 50.00', 'X1111'], ['PAID BY CARD 50.00', 'X 1111'], ['CARD X1111,50.00'], ['VISA X1111,50.00']]) {
       const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'TOTAL 80.00', ...tender].join('\n'));
       expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
       const r = receipt({ date: '2026-12-19', total: 80, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });

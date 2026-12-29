@@ -168,6 +168,7 @@ const isBareCardRow = (line: string): boolean => /^\s*card\s*:?\s*(?=-?\$?\s?\d)
  * and never a source of digits. Only the text before its amount counts, so "CASH 80.00 INCLUDES SERVICE CHARGE" is still cash.
  */
 const FEE_ROW_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
+const DUE_ROW_RE = /\b(?:balance|amount|total)\s+due\b/i;
 function isFeeRow(line: string): boolean {
   const at = line.search(new RegExp(MONEY));
   return FEE_ROW_RE.test(at < 0 ? line : line.slice(0, at)) && !CASH_TENDER_RE.test(line) && !NOT_CARD_TENDER_RE.test(line);
@@ -182,12 +183,19 @@ function withoutTrailingFee(line: string): string {
   const priceEnd = (first.index ?? 0) + first[0].length;
   // Digits printed between the price and the fee clause belong to the payment, a parenthesized mask included; only the clause itself goes.
   const lead = line.slice(priceEnd, fee);
-  const digitsEnd = Math.max(0, ...[...lead.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((d) => (d.index ?? 0) + d[0].length));
+  const identityEnd = (text: string): { digits: number; any: number } => {
+    const digits = Math.max(0, ...[...text.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((d) => (d.index ?? 0) + d[0].length));
+    const brands = BRAND_WORDS.map(([, re]) => { const m = re.exec(text); return m ? m.index + m[0].length : 0; });
+    return { digits, any: Math.max(digits, ...brands) };
+  };
   // The note opens at its first connector, and a connector before the card's digits ("WITH CARD (****1111)") is part of the payment, not the note.
-  const clause = /\b(?:includes?|incl\.?|including|plus|with)\b|\+|\((?![^)]*\d{4})/i.exec(lead.slice(digitsEnd));
-  const cut = line.slice(0, clause ? priceEnd + digitsEnd + clause.index : fee).trim();
-  // With no connector to say where the note starts, a second price before the fee label cannot be told from the payment's: keep only the first.
-  return [...cut.matchAll(MONEY_G)].some((m) => (m.index ?? 0) >= priceEnd) ? cut.slice(0, priceEnd) : cut;
+  const clause = /\b(?:includes?|incl\.?|including|plus|with)\b|\+|\((?![^)]*\d{4})/i.exec(lead.slice(identityEnd(lead).digits));
+  const kept = clause ? identityEnd(lead).digits + clause.index : lead.length;
+  const cut = line.slice(0, priceEnd + kept).trim();
+  if (![...cut.matchAll(MONEY_G)].some((m) => (m.index ?? 0) >= priceEnd)) return cut;
+  // With no connector to say where the note starts, a later price cannot be told from the payment's, but the card identity before it can: keep every card the row names and drop the prices after the last one.
+  const ids = identityEnd(line.slice(priceEnd, priceEnd + kept)).any;
+  return ids > 0 ? line.slice(0, priceEnd + ids).trim() : cut.slice(0, priceEnd);
 }
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
 
@@ -263,6 +271,8 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
   let pendingPrice = false;
   // Cash that already has its price is complete: a masked card row after it is a bank payment of its own.
   let cashPriced = false;
+  // The open non-bank payment is a cash heading, whose own price may wrap onto a following AMOUNT row.
+  let cashHeading = false;
   let sawNonBank: 'cash' | 'other' | null = null;
   let waiting: string[] = [];
   const giftDigits = new Set<string>();
@@ -291,6 +301,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
         for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
         waiting = [];
         pendingPrice = false;
+        if (cashHeading) cashPriced = true;
         continue;
       } // the amount of the gift or cash payment above it
       // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a line naming a different brand, different digits, a debit/credit label the card lacks or opening a payment of its own is another payment.
@@ -328,7 +339,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
       if (!labelled && (isCardTenderLine(line) || isMaskedCardLine(line) || namesOwnPayment(line) || isBareCardRow(line))) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
-      else if (labelled) { nonBank = true; cashPriced = CASH_TENDER_RE.test(line); sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
+      else if (labelled) { nonBank = true; cashHeading = false; cashPriced = CASH_TENDER_RE.test(line); sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
     } else if (isNonBankLabel(line)) {
       // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.
       for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
@@ -336,10 +347,11 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       current = null;
       nonBank = true;
       cashPriced = false;
-      pendingPrice = !CASH_TENDER_RE.test(line);
+      cashHeading = CASH_TENDER_RE.test(line);
+      pendingPrice = !cashHeading;
       sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other';
     } else if (namesOwnPayment(line) || ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line)))) {
-      // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with that payment.
+      // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with an unpriced or still-open one, and opens a bank payment once the cash above has its price.
       if (nonBank && !cashPriced && !TENDER_RE.test(line) && !namesOwnPayment(line)) {
         for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
         continue;
@@ -461,10 +473,20 @@ export function parseReceiptText(text: string): ParsedReceipt {
     }
   }
   let tenderAfter = totalAt;
+  // A due row after a printed payment, with no payment below it, closes the bill: what it shows is a balance left, never the purchase, and the payments above it are the tender.
+  const tenderRow = (l: string): boolean => !DUE_ROW_RE.test(l) && (isCardTenderLine(l) || isMaskedCardLine(l) || CASH_TENDER_RE.test(l) || NOT_CARD_TENDER_RE.test(l));
+  const closesBill = (at: number): boolean => lines.slice(0, at).some((l) => tenderRow(l) && moneyIn(withoutTrailingFee(l)).length > 0) && !lines.slice(at + 1).some(tenderRow);
+  if (out.total !== null && DUE_ROW_RE.test(withoutTrailingFee(lines[totalAt])) && closesBill(totalAt)) { out.total = null; tenderAfter = -1; }
   if (out.total === null) {
     const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(withoutTrailingFee(l)) && !isFeeRow(withoutTrailingFee(l)) && moneyIn(withoutTrailingFee(l)).length);
-    // A zero balance printed after the payments closes a paid bill; only an amount still due divides the purchase from its tender.
-    if (due) { const amounts = moneyIn(withoutTrailingFee(due)); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; if (out.total > 0) tenderAfter = lines.indexOf(due); }
+    if (due && closesBill(lines.indexOf(due))) {
+      tenderAfter = -1;
+    } else if (due) {
+      const amounts = moneyIn(withoutTrailingFee(due));
+      out.total = amounts[amounts.length - 1];
+      confidence.total = 0.6;
+      tenderAfter = lines.indexOf(due);
+    }
   } else {
     confidence.total = 0.85;
   }
