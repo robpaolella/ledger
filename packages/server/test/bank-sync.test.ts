@@ -295,6 +295,20 @@ describe('last run as each person sees it', () => {
   });
 });
 
+describe('receipt matching after the daily sync', () => {
+  // Intent (LEDG-41 receipt-matching): a receipt read before its charge posted is looked at again
+  // after each daily sync. The charge is put in by hand here, so only the sync can have matched it.
+  it('attaches a waiting receipt to a charge already in Ledger once the sync has run', async () => {
+    db.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (1, '2026-03-10', 'SAMPLE HARDWARE 0042', 33.1)").run();
+    const receipt = Number(db.prepare(`
+      INSERT INTO receipts (state, read_status, store_name, purchase_date, total) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1)
+    `).run().lastInsertRowid);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    await sched.runDailySyncNow();
+    expect(db.prepare('SELECT receipt_id, matched_by FROM receipt_matches').all()).toEqual([{ receipt_id: receipt, matched_by: 'auto' }]);
+  });
+});
+
 describe('API', () => {
   async function withServer(fn: (call: (user: string, method: string, url: string, body?: unknown) => Promise<{ status: number; text: string }>) => Promise<void>) {
     const { default: router } = await import('../src/routes/simplefin.js');

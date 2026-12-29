@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import * as schema from '../db/schema.js';
 import { resolveMerchantId } from '../db/merchants.js';
 import { REVIEW_THRESHOLD } from './categorize.js';
+import { matchReceiptsQuietly } from './receiptMatch.js';
 import { flagReview, defaultAssigneeForTxn } from './reviews.js';
 import { checkBudgetExceededForMonths } from './budgetAlerts.js';
 
@@ -145,6 +146,7 @@ export function commitImport(sqlite: Database.Database, input: ImportCommitInput
 
   // Imported spending may push categories over budget (internally try/catch).
   checkBudgetExceededForMonths(sqlite, txns.map((t) => t.date.slice(0, 7)));
+  matchReceiptsQuietly(sqlite); // an imported charge can be the one a waiting receipt is for
 
   return { ok: true, imported: count };
 }

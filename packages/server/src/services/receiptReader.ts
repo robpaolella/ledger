@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import type Database from 'better-sqlite3';
 import sharp from 'sharp';
+import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
 import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
@@ -248,6 +249,9 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       if (parsed[name] !== null && parsed[name] !== undefined) values[name] = parsed[name];
     }
     if (parsed.isRefund) values.isRefund = true;
+    // Brand and wallet are read by the built-in rules only; the model is never asked for them.
+    if (parsed.cardBrand) values.cardBrand = parsed.cardBrand;
+    if (parsed.wallet) values.wallet = parsed.wallet;
     sqlite.transaction(() => {
       applyFields(sqlite, receiptId, values, source, parsed.confidence);
       applyFields(sqlite, receiptId, aiFields, 'ai', Object.fromEntries(Object.keys(aiFields).map((k) => [k, 0.6])));
@@ -276,6 +280,9 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     const total = (sqlite.prepare('SELECT total FROM receipts WHERE id = ?').get(receiptId) as { total: number | null }).total;
     if (total !== null) set('read', itemsNote, readBy);
     else set('unreadable', files.length ? 'Could not find a total on this receipt.' : 'No picture was found for this receipt.', readBy);
+    // A receipt read before its charge posted waits; one read after it can attach now. A reread
+    // of a matched receipt may have changed the digits its match taught.
+    receiptChangedQuietly(sqlite, receiptId);
   } catch (err) {
     console.error(`Receipt ${receiptId}: reading failed:`, err instanceof Error ? err.message : err);
     if (pageSet(sqlite, receiptId) === pages) {

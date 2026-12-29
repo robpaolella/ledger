@@ -99,3 +99,22 @@ describe('parseReceiptText rules', () => {
     expect(parseReceiptText('SHOP\n13/45/2026\nTOTAL 5.00').purchaseDate).toBeNull();
   });
 });
+
+describe('parseReceiptText card brand and wallet (LEDG-49 rule 10)', () => {
+  const receipt = (tender: string[]) => ['SAMPLE TACOS', '12/19/2026', 'BURRITO 9.00 T', 'TOTAL 9.00', ...tender].join('\n');
+
+  it('reads the brand from the card line of a receipt', () => {
+    expect(parseReceiptText(fixture('target-clean.txt'))).toMatchObject({ cardBrand: 'VISA', wallet: null });
+  });
+
+  it('reads a wallet word from the tender line, with the number the phone printed', () => {
+    expect(parseReceiptText(receipt(['APPLE PAY VISA ****6650 9.00']))).toMatchObject({ cardBrand: 'VISA', wallet: 'APPLE PAY', cardLastFour: '6650' });
+    expect(parseReceiptText(receipt(['GOOGLE PAY MASTERCARD ****1177 9.00']))).toMatchObject({ cardBrand: 'MASTERCARD', wallet: 'GOOGLE PAY' });
+    expect(parseReceiptText(receipt(['AMEX CHARGE ****3009 9.00']))).toMatchObject({ cardBrand: 'AMEX', wallet: null });
+  });
+
+  it('leaves both empty when no tender line says them, and never reads a product named after a brand', () => {
+    const r = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'DISCOVER CHANNEL MUG 9.00 T', 'TOTAL 9.00', 'CASH 10.00'].join('\n'));
+    expect(r).toMatchObject({ cardBrand: null, wallet: null });
+  });
+});

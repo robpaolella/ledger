@@ -13,6 +13,9 @@ export interface ParsedItem {
   taxed: boolean | null;
 }
 
+export type CardBrand = 'VISA' | 'MASTERCARD' | 'AMEX' | 'DISCOVER';
+export type Wallet = 'APPLE PAY' | 'GOOGLE PAY' | 'SAMSUNG PAY';
+
 export interface ParsedReceipt {
   storeName: string | null;
   /** ISO yyyy-mm-dd, as printed (no time zone is applied). */
@@ -24,6 +27,10 @@ export interface ParsedReceipt {
   /** The amount on the card tender line, which differs from the total when several payments were used. */
   cardCharge: number | null;
   cardLastFour: string | null;
+  /** VISA, MASTERCARD, AMEX or DISCOVER, as printed on a card line; a hint only, since it can be misread. */
+  cardBrand: CardBrand | null;
+  /** APPLE PAY, GOOGLE PAY or SAMSUNG PAY when a tender line says the phone paid. */
+  wallet: Wallet | null;
   isRefund: boolean;
   items: ParsedItem[];
   /** 0..1 per field name, for the fields that were found. */
@@ -89,6 +96,30 @@ function findStore(lines: string[]): string | null {
   return null;
 }
 
+/** A price followed by a tax mark, or a leading product code: an item line, never a tender line. */
+const ITEM_LINE_RE = /\d\.\d{2}\s*-?\s+[A-Za-z]$|\s[A-Za-z]\s+-?\$?\d+\.\d{2}$|^\s*\d{6,}\s/;
+
+/** Brand and wallet are read only from lines that look like tender lines, so a product named "Discover" is not a card. */
+function findBrandAndWallet(lines: string[]): { brand: CardBrand | null; wallet: Wallet | null } {
+  let brand: CardBrand | null = null;
+  let wallet: Wallet | null = null;
+  for (const line of lines) {
+    if (!TENDER_RE.test(line) || ITEM_LINE_RE.test(line)) continue;
+    if (!wallet) {
+      if (/\bapple\s*pay\b/i.test(line)) wallet = 'APPLE PAY';
+      else if (/\b(google|g)\s*pay\b/i.test(line)) wallet = 'GOOGLE PAY';
+      else if (/\bsamsung\s*pay\b/i.test(line)) wallet = 'SAMSUNG PAY';
+    }
+    if (!brand) {
+      if (/\bvisa\b/i.test(line)) brand = 'VISA';
+      else if (/\bmaster\s*card\b|\bmc\b/i.test(line)) brand = 'MASTERCARD';
+      else if (/\bamex\b|\bamerican\s+express\b/i.test(line)) brand = 'AMEX';
+      else if (/\bdiscover\b/i.test(line)) brand = 'DISCOVER';
+    }
+  }
+  return { brand, wallet };
+}
+
 /** Four digits after a mask or a card word; 'R733' and other misreads give null, never a guess. */
 function findLastFour(lines: string[]): { value: string; strong: boolean } | null {
   for (const line of lines) {
@@ -140,7 +171,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const confidence: Record<string, number> = {};
   const out: ParsedReceipt = {
     storeName: null, purchaseDate: null, total: null, subtotal: null, tax: null, tip: null,
-    cardCharge: null, cardLastFour: null, isRefund: false, items: [], confidence,
+    cardCharge: null, cardLastFour: null, cardBrand: null, wallet: null, isRefund: false, items: [], confidence,
   };
 
   out.storeName = findStore(lines);
@@ -191,6 +222,12 @@ export function parseReceiptText(text: string): ParsedReceipt {
 
   const four = findLastFour(lines);
   if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
+
+  const { brand, wallet } = findBrandAndWallet(lines);
+  out.cardBrand = brand;
+  out.wallet = wallet;
+  if (brand) confidence.cardBrand = 0.7;
+  if (wallet) confidence.wallet = 0.8;
 
   out.isRefund = /\b(refund(?:ed)?\s+(?:total|amount|to)|merchandise\s+return|return\s+receipt|sale\s+return)\b/i.test(text);
 

@@ -14,6 +14,8 @@ export const FIELD_COLUMNS = {
   tip: 'tip',
   cardCharge: 'card_charge',
   cardLastFour: 'card_last_four',
+  cardBrand: 'card_brand',
+  wallet: 'wallet',
   isRefund: 'is_refund',
 } as const;
 export type FieldName = keyof typeof FIELD_COLUMNS;

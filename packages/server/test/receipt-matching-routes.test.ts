@@ -1,0 +1,191 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import type Database from 'better-sqlite3';
+import express from 'express';
+import jwt from 'jsonwebtoken';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+// Intent (LEDG-41 receipt-matching, LEDG-49): people with Edit transactions can pick, confirm, unmatch
+// and correct a receipt's match; everyone signed in can read it with its clues; receipts attach by
+// themselves when a charge arrives by import, never because of one line of its amount alone, and a
+// matching failure never fails the import. Runs the real routes and auth on a scratch database.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipt-matching-'));
+process.env.DATABASE_PATH = path.join(scratch, 'test.db');
+process.env.JWT_SECRET = 'receipt-matching-test-secret';
+
+let sqlite: Database.Database;
+let server: Server;
+let base = '';
+const tokens: Record<string, string> = {};
+let johnVisa = 0;
+let janeVisa = 0;
+
+async function call(who: string | null, method: string, url: string, body?: unknown) {
+  const res = await fetch(base + url, {
+    method,
+    headers: { ...(who ? { Authorization: `Bearer ${tokens[who]}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as { data?: unknown; error?: string } };
+}
+
+const receipt = (r: { store?: string; date?: string; total?: number; digits?: string | null; readStatus?: string } = {}): number =>
+  Number(sqlite.prepare(`
+    INSERT INTO receipts (state, read_status, store_name, purchase_date, total, card_last_four) VALUES ('open', ?, ?, ?, ?, ?)
+  `).run(r.readStatus ?? 'read', r.store ?? 'Sample Tacos', r.date ?? '2026-12-18', r.total ?? 25.7, r.digits === undefined ? '6650' : r.digits).lastInsertRowid);
+const charge = (accountId: number, date: string, amount: number, text: string): number =>
+  Number(sqlite.prepare('INSERT INTO transactions (account_id, date, description, bank_description, amount) VALUES (?, ?, ?, ?, ?)').run(accountId, date, text, text, amount).lastInsertRowid);
+
+beforeAll(async () => {
+  ({ sqlite } = await import('../src/db/index.js'));
+  const { runMigrations } = await import('../src/db/migrate.js');
+  runMigrations(sqlite);
+  const { authenticate } = await import('../src/middleware/auth.js');
+  const { getJwtSecret } = await import('../src/utils/jwt.js');
+  const addUser = sqlite.prepare("INSERT INTO users (username, password_hash, display_name, role) VALUES (?, 'x', ?, ?)");
+  const grant = sqlite.prepare('INSERT INTO user_permissions (user_id, permission, granted) VALUES (?, ?, 1)');
+  for (const [name, role, perms] of [['owner', 'owner', []], ['editor', 'member', ['transactions.edit']], ['viewer', 'member', []]] as [string, string, string[]][]) {
+    const id = Number(addUser.run(name, name, role).lastInsertRowid);
+    for (const p of perms) grant.run(id, p);
+    tokens[name] = jwt.sign({ userId: id, username: name, displayName: name, role }, getJwtSecret(), { expiresIn: '1h' });
+  }
+  const addAccount = sqlite.prepare("INSERT INTO accounts (name, last_four, type, classification, owner) VALUES (?, ?, 'credit', 'liability', 'Sample')");
+  johnVisa = Number(addAccount.run("John's Visa", '4416').lastInsertRowid);
+  janeVisa = Number(addAccount.run("Jane's Visa", '5521').lastInsertRowid);
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', authenticate);
+  app.use('/api/receipts', (await import('../src/routes/receipts.js')).default);
+  app.use((await import('../src/middleware/errorHandler.js')).errorHandler);
+  server = app.listen(0);
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(() => {
+  server?.close();
+  fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  sqlite.exec('DELETE FROM receipt_matches; DELETE FROM receipt_card_refusals; DELETE FROM receipts; DELETE FROM transaction_reviews; DELETE FROM transactions;');
+  sqlite.prepare("DELETE FROM app_config WHERE key = 'receipts.match_auto'").run();
+});
+
+describe('who may do what', () => {
+  it('lets everyone signed in read candidates and settings, and only Edit transactions change a match', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'POS 8841');
+    const r = receipt();
+    expect((await call(null, 'GET', `/api/receipts/${r}/candidates`)).status).toBe(401);
+    expect((await call('viewer', 'GET', `/api/receipts/${r}/candidates`)).body.data).toMatchObject([{ transactionId: t, card: 'new', store: false }]);
+    expect((await call('viewer', 'GET', '/api/receipts/settings')).body.data).toEqual({ matchAuto: true });
+
+    for (const [method, url, body] of [
+      ['POST', `/api/receipts/${r}/match`, { transactionId: t }], ['POST', `/api/receipts/${r}/confirm`, {}],
+      ['POST', `/api/receipts/${r}/unmatch`, {}], ['POST', `/api/receipts/${r}/not-this-card`, { accountId: null }], ['PUT', '/api/receipts/settings', { matchAuto: false }],
+    ] as const) {
+      expect((await call('viewer', method, url, body)).status, `${method} ${url} as viewer`).toBe(403);
+      expect((await call(null, method, url, body)).status, `${method} ${url} signed out`).toBe(401);
+    }
+    expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(200);
+  });
+});
+
+describe('a person\'s pick', () => {
+  it('attaches a charge whose amount differs, shows the clues and the card line, and then refuses a second link', async () => {
+    const t = charge(janeVisa, '2026-12-19', 27.0, 'POS 8841');
+    const r = receipt({ total: 25.7, digits: '6650' });
+    const picked = await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect(picked.status).toBe(200);
+    expect(picked.body.data).toMatchObject({
+      stage: 'matched',
+      match: { transactionId: t, matchedBy: 'manual', clues: { amount: 'differs', amountDifference: 1.3, card: 'new', dateDays: 1 }, card: { clue: 'new', accountName: "Jane's Visa", how: 'picked' } },
+    });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(409);
+    expect((await call('editor', 'POST', `/api/receipts/${receipt()}/match`, { transactionId: t })).status).toBe(409);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: 999999 })).status).toBe(404);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/match`, {})).status).toBe(400);
+  });
+
+  it('puts the receipt back in the inbox on Unmatch, and a number it taught is forgotten', async () => {
+    const t = charge(janeVisa, '2026-12-19', 25.7, 'POS 8841');
+    const r = receipt({ digits: '6650' });
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 1 });
+    const back = await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {});
+    expect(back.body.data).toMatchObject({ match: null, stage: 'needs', reason: 'pick' });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(404);
+  });
+
+  it('records Not this card, with another account or none, and rejects an unknown account', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const r = receipt({ digits: '6650' });
+    sqlite.prepare("UPDATE transactions SET category_id = (SELECT id FROM categories LIMIT 1) WHERE id = ?").run(t);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/not-this-card`, { accountId: 999999 })).status).toBe(400);
+    const moved = await call('editor', 'POST', `/api/receipts/${r}/not-this-card`, { accountId: janeVisa });
+    expect(moved.status).toBe(200);
+    expect(sqlite.prepare('SELECT account_id AS a, last_four AS d, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ a: janeVisa, d: '6650', how: 'picked' });
+    expect(sqlite.prepare('SELECT account_id AS a FROM receipt_card_refusals').all()).toEqual([{ a: johnVisa }]);
+    expect(sqlite.prepare('SELECT transaction_id AS t FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ t });
+  });
+
+  it('follows a corrected card number onto the match it taught', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'POS 1');
+    const r = receipt({ digits: '6650' });
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    await call('editor', 'PATCH', `/api/receipts/${r}`, { cardLastFour: '6651' });
+    expect(sqlite.prepare('SELECT last_four AS d, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ d: '6651', how: 'picked' });
+  });
+});
+
+describe('when a charge or a setting changes', () => {
+  it('attaches a waiting receipt when its charge arrives by import, and never fails the import', async () => {
+    const { commitImport } = await import('../src/services/importCommit.js');
+    const category = (sqlite.prepare('SELECT id FROM categories LIMIT 1').get() as { id: number }).id;
+    const r = receipt({ store: 'Sample Tacos', digits: null });
+    const rows = [{ date: '2026-12-19', description: 'TST* SAMPLE TACOS', categoryId: category, amount: 25.7 }];
+    expect(commitImport(sqlite, { accountId: johnVisa, transactions: rows })).toMatchObject({ ok: true, imported: 1 });
+    expect(sqlite.prepare('SELECT matched_by FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ matched_by: 'auto' });
+
+    // With matching broken, the import still commits.
+    sqlite.exec('ALTER TABLE receipts RENAME TO receipts_away');
+    try {
+      const again = commitImport(sqlite, { accountId: johnVisa, transactions: [{ ...rows[0], date: '2026-12-20' }] });
+      expect(again).toMatchObject({ ok: true, imported: 1 });
+    } finally {
+      sqlite.exec('ALTER TABLE receipts_away RENAME TO receipts');
+    }
+  });
+
+  it('stops attaching by itself while Match receipts automatically is off, and catches up when it is turned back on', async () => {
+    const { commitImport } = await import('../src/services/importCommit.js');
+    const category = (sqlite.prepare('SELECT id FROM categories LIMIT 1').get() as { id: number }).id;
+    const r = receipt({ digits: null });
+    expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: false })).body.data).toEqual({ matchAuto: false });
+    commitImport(sqlite, { accountId: johnVisa, transactions: [{ date: '2026-12-19', description: 'TST* SAMPLE TACOS', categoryId: category, amount: 25.7 }] });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect((await call('editor', 'GET', `/api/receipts/${r}/candidates`)).body.data).toHaveLength(1); // still offered to a person
+
+    expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: true })).body.data).toEqual({ matchAuto: true });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 1 });
+    expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: 'yes' })).status).toBe(400);
+  });
+
+  it('lists receipts by the group they belong in', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'POS 1');
+    const matched = receipt();
+    await call('editor', 'POST', `/api/receipts/${matched}/match`, { transactionId: t });
+    const reading = receipt({ readStatus: 'queued' });
+    const unreadable = receipt({ readStatus: 'unreadable' });
+    const stages = (await call('viewer', 'GET', '/api/receipts')).body.data as { id: number; stage: string; reason: string | null }[];
+    expect(Object.fromEntries(stages.map((s) => [s.id, [s.stage, s.reason]]))).toEqual({
+      [matched]: ['matched', null], [reading]: ['waiting', 'reading'], [unreadable]: ['needs', 'unreadable'],
+    });
+    expect(((await call('viewer', 'GET', '/api/receipts?stage=needs')).body.data as { id: number }[]).map((s) => s.id)).toEqual([unreadable]);
+  });
+});
