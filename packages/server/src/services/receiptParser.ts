@@ -178,12 +178,23 @@ function conflictingCards(lines: string[]): boolean {
   return brands.size > 1 || digits.size > 1;
 }
 
-/** Whether a line only restates the card a payment already names: every brand and number it carries is one the payment has, and a bare debit or credit label restates nothing. */
+/** The debit or credit label a line carries: a separately labelled one is a payment of its own even when its digits agree. */
+const kindsIn = (line: string): string[] =>
+  NOT_CARD_TENDER_RE.test(line) ? [] : [...new Set(line.toLowerCase().match(/\b(?:debit|credit)\b/g) ?? [])];
+
+/**
+ * Whether a line continues the card a payment already names. A brand or masked number the payment has
+ * not shown yet completes it (the digits wrap onto the next line); one it shows differently, or a
+ * debit or credit label it does not carry, is another payment, and a bare debit or credit label restates nothing.
+ */
 function repeatsCard(line: string, payment: CardPayment): boolean {
-  const had = identitiesIn(payment.lines.join('\n'));
+  const joined = payment.lines.join('\n');
+  const had = identitiesIn(joined);
   const ids = identitiesIn(line);
-  if (!ids.brands.length && !ids.digits.length) return !/\b(?:debit|credit)\b/i.test(line);
-  return ids.brands.every((b) => had.brands.includes(b)) && ids.digits.every((d) => had.digits.includes(d));
+  const hadKinds = kindsIn(joined);
+  return kindsIn(line).every((k) => hadKinds.includes(k))
+    && ids.brands.every((b) => !had.brands.length || had.brands.includes(b))
+    && ids.digits.every((d) => !had.digits.length || had.digits.includes(d));
 }
 
 /**
@@ -223,8 +234,8 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       // "PAID BY DEBIT ****1111 50.00" names its card, so it is that card's payment; "AMOUNT 30.00 VISA ****1111" repeats a brand but prices the tender above it.
       const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !namesOwnPayment(line);
       if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
-      // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a line naming anything the priced card does not is another payment.
-      if (generic && !nonBank && current && current.amount === amount && [...waiting, line].every((l) => repeatsCard(l, current as CardPayment))) {
+      // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a line naming a different brand, different digits or a debit/credit label the card lacks is another payment.
+      if (generic && !nonBank && current && current.amount === amount && !conflictingCards([...current.lines, ...waiting, line]) && [...waiting, line].every((l) => repeatsCard(l, current as CardPayment))) {
         current.lines.push(...waiting, line);
         waiting = [];
         continue;
