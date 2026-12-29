@@ -119,19 +119,34 @@ function tenderLines(lines: string[], totalAt: number): string[] {
 const isCardTenderLine = (line: string): boolean =>
   TENDER_RE.test(line) && !ITEM_LINE_RE.test(line) && !NOT_CARD_TENDER_RE.test(line);
 
+const BRAND_RE = /\b(visa|master\s*card|mastercard|mc|amex|american\s+express|discover)\b/i;
+/** A tip line is labelled as one; a product such as BEEF TIPS is not. */
+const TIP_LABEL_RE = /^\s*(?:(?:additional|add|server|driver|customer|card|cc)\s+)?(?:tips?|gratuity)\b(?!.*\b(?:appreciated|not\s+included|thank|suggest|guide|no\s+tip)\b)(?!.*%)/i;
+
+interface CardPayment { amount: number | null; lines: string[] }
+
 /**
- * Card payments in the tender block: a card line carrying an amount starts one, and the amountless
- * lines after it (masked digits, "APPROVED", a wallet word) belong to it until the next payment of
- * any kind.
+ * Card payments in the tender block. A card line carrying an amount starts one; so does a card
+ * line with a brand and no amount when another payment's brand came before it, and a generic
+ * "AMOUNT 30.00" line then gives it its amount. Amountless lines after a payment (masked digits,
+ * "APPROVED", a wallet word) belong to it until the next payment of any kind.
  */
-function cardPayments(lines: string[]): { amount: number; lines: string[] }[] {
-  const out: { amount: number; lines: string[] }[] = [];
-  let current: { amount: number; lines: string[] } | null = null;
+function cardPayments(lines: string[]): CardPayment[] {
+  const out: CardPayment[] = [];
+  let current: CardPayment | null = null;
   for (const line of lines) {
     const amounts = moneyIn(line);
     if (amounts.length) {
-      current = isCardTenderLine(line) && !/^\s*(sub)?total\b/i.test(line) ? { amount: amounts[amounts.length - 1], lines: [line] } : null;
-      if (current) out.push(current);
+      if (current && current.amount === null && /^\s*(amount|amt|charge|paid|sale)\b/i.test(line)) {
+        current.amount = amounts[amounts.length - 1];
+        current.lines.push(line);
+      } else {
+        current = isCardTenderLine(line) && !/^\s*(sub)?total\b/i.test(line) ? { amount: amounts[amounts.length - 1], lines: [line] } : null;
+        if (current) out.push(current);
+      }
+    } else if (BRAND_RE.test(line) && isCardTenderLine(line) && (!current || current.lines.some((l) => BRAND_RE.test(l)))) {
+      current = { amount: null, lines: [line] };
+      out.push(current);
     } else if (current && (TENDER_RE.test(line) || /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i.test(line)) && !NOT_CARD_TENDER_RE.test(line)) {
       current.lines.push(line);
     }
@@ -169,6 +184,7 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
     if (m) return { value: m[1], strong: true };
   }
   for (const line of lines) {
+    if (NOT_CARD_TENDER_RE.test(line)) continue;
     const m = line.match(/(?:\*{2,}|x{2,}|ending\s+in)\s*:?\s*(\d{4})\b/i);
     if (m) return { value: m[1], strong: false };
   }
@@ -230,12 +246,12 @@ export function parseReceiptText(text: string): ParsedReceipt {
   for (const [i, line] of lines.entries()) {
     const amounts = moneyIn(line);
     // A tip line with nothing written on it still says the receipt has one: the tip is 0 until a number is printed.
-    if (!amounts.length && /\btips?\b|\bgratuity\b/i.test(line) && out.tip === null && !/\bno\s+tip\b/i.test(line) && !/\btips?\b.*\b(suggest|guide|%)/i.test(line)) out.tip = 0;
+    if (!amounts.length && TIP_LABEL_RE.test(line) && out.tip === null) out.tip = 0;
     if (!amounts.length) continue;
     const last = amounts[amounts.length - 1];
     if (SUBTOTAL_RE.test(line)) {
       if (out.subtotal === null) { out.subtotal = last; subtotalAt = i; }
-    } else if (/\btips?\b|\bgratuity\b/i.test(line) && out.tip === null && !/\bno\s+tip\b/i.test(line)) {
+    } else if (TIP_LABEL_RE.test(line) && out.tip === null) {
       out.tip = last;
     } else if (/\btax\b/i.test(line) && !/taxable|exempt|before\s+tax/i.test(line)) {
       taxLines.push({ line, amount: last });

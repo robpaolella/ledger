@@ -13,7 +13,7 @@ import { applyFields, replaceItems, resetReading, type FieldValues, type ItemInp
 import { verifiedVision, visionConfig } from '../services/receiptAi.js';
 import {
   MATCH_AUTO_KEY, attachReceipt, matchReceiptsQuietly, autoMatchOn, confirmReceiptMatch, linkedCardClue, matchContext, pendingLooks, possibleDuplicateOf,
-  receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
+  learnedNote, receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
 } from '../services/receiptMatch.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
 
@@ -97,7 +97,8 @@ function detail(id: number) {
       transactionId: match.transaction_id, matchedBy: match.matched_by, confidence: match.confidence, createdAt: match.created_at,
       // An automatic match waits for "Looks right" or Undo whether or not it opened a Review item of its own.
       needsLook: match.matched_by === 'auto', reviewOpened: match.review_opened === 1,
-      clues: match.clues_json ? JSON.parse(match.clues_json) : null,
+      // What Undo will forget is read from the evidence that stands now, not from what attaching once said.
+      clues: match.clues_json ? { ...JSON.parse(match.clues_json), noted: learnedNote(sqlite, id) } : null,
       // The card line: the printed digits against the account, judged as they stood before this receipt taught anything.
       card: link ? { clue: link.clue, accountId: link.accountId, accountName: link.accountName, how: link.how } : null,
     } : null,

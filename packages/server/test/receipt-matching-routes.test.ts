@@ -145,7 +145,7 @@ describe('a person\'s pick', () => {
     const r = receipt({ digits: '6650' });
     await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
     await call('editor', 'PATCH', `/api/receipts/${r}`, { cardLastFour: '6651' });
-    expect(sqlite.prepare('SELECT last_four AS d, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ d: '6651', how: 'picked' });
+    expect(sqlite.prepare('SELECT last_four AS d, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ d: '6651', how: 'typed' });
   });
 });
 
@@ -283,4 +283,19 @@ describe('what the review of the first version found', () => {
     expect(confirmed.body.data).toMatchObject({ match: { card: { clue: 'new', accountId: null, accountName: null } } });
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
   });
+
+  it('never closes a Review item a person reopened and re-worded through the public Review update', async () => {
+    const t = categorized(johnVisa);
+    const r = receipt({ digits: null });
+    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
+    matchReceiptsQuietly(sqlite);
+    expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
+    const viewerId = (sqlite.prepare("SELECT id FROM users WHERE username = 'viewer'").get() as { id: number }).id;
+    const reopened = await call('editor', 'PATCH', `/api/reviews/${t}`, { status: 'open', note: 'Split with the roommate', assigneeId: viewerId });
+    expect(reopened.status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
+    expect(sqlite.prepare('SELECT status, note, assignee_id AS a FROM transaction_reviews WHERE transaction_id = ?').get(t))
+      .toEqual({ status: 'open', note: 'Split with the roommate', a: viewerId });
+  });
 });
+

@@ -113,13 +113,14 @@ router.get('/', (req: Request, res: Response) => {
   }
 });
 
-// GET /api/reviews/count → { open, assignedToMe, unassigned }
+// GET /api/reviews/count → { open, assignedToMe, unassigned, receiptLooks }
+// `receiptLooks` is separate from the three Review-item counts: it counts automatic receipt matches awaiting Looks right or Undo,
+// each of which may or may not have a Review item of its own.
 router.get('/count', (req: Request, res: Response) => {
   try {
     const open = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open'").get() as { n: number }).n;
     const assignedToMe = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open' AND assignee_id = ?").get(req.user!.userId) as { n: number }).n;
     const unassigned = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open' AND assignee_id IS NULL").get() as { n: number }).n;
-    // Automatic receipt matches still waiting for a look; they count even when no Review item of their own exists.
     const receiptLooks = (sqlite.prepare("SELECT COUNT(*) AS n FROM receipt_matches WHERE matched_by = 'auto'").get() as { n: number }).n;
     res.json({ data: { open, assignedToMe, unassigned, receiptLooks } });
   } catch (err) {

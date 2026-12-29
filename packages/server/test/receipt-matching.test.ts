@@ -8,7 +8,7 @@ vi.mock('../src/db/index.js', () => ({ get sqlite() { return handle.current; } }
 
 import {
   attachReceipt, confirmReceiptMatch, MATCH_AUTO_KEY, rejectCardLink, runReceiptMatching, stageOf, stripWalletPrefix, storesAgree,
-  suggestionsFor, unmatchReceipt, linkedCardClue, refreshEvidence, chargeAccountChanged, releaseReceiptLink,
+  suggestionsFor, unmatchReceipt, linkedCardClue, pendingLooks, refreshEvidence, chargeAccountChanged, releaseReceiptLink,
 } from '../src/services/receiptMatch.js';
 import { cardClue, loadCardBook, recordEvidence } from '../src/services/receiptCards.js';
 import { setConfig } from '../src/services/appConfig.js';
@@ -516,24 +516,51 @@ describe('what the review of the first version found', () => {
     db.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note) VALUES (?, 'open', 'manual', 'Check this one')").run(t);
     const r = receipt({ digits: '6650' });
     expect(run().matched).toBe(1);
-    expect(db.prepare('SELECT matched_by AS by, review_opened AS opened, clues_json AS clues FROM receipt_matches WHERE receipt_id = ?').get(r))
-      .toMatchObject({ by: 'auto', opened: 0, clues: expect.stringContaining('"noted":{"lastFour":"6650"') });
+    expect(db.prepare('SELECT matched_by AS by, review_opened AS opened FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ by: 'auto', opened: 0 });
+    expect(pendingLooks(db)).toMatchObject([{ receiptId: r, noted: { lastFour: '6650', accountName: 'Sample Checking' } }]);
     expect(openReview(t)).toEqual({ status: 'open', note: 'Check this one' });
     expect(unmatchReceipt(db, r)).toBe(true);
     expect(openReview(t)).toEqual({ status: 'open', note: 'Check this one' });
     expect(evidenceOf(r)).toBeUndefined();
   });
 
-  it('closes the Review item its own match opened on Undo, however its note was edited since', () => {
+  it('closes the Review item its own match opened, but not one a person has since reopened, reassigned or re-worded', () => {
+    const a = account('Sample Checking');
+    db.prepare("INSERT INTO users (id, username, role) VALUES (2, 'sample-member', 'member')").run();
+    const mine = (amount: number): { t: number; r: number } => {
+      const t = charge(a, '2026-12-19', amount, 'SAMPLE TACOS');
+      categorize(t);
+      const r = receipt({ digits: null, date: '2026-12-19', total: amount });
+      run();
+      expect(db.prepare('SELECT review_opened AS opened FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ opened: 1 });
+      return { t, r };
+    };
+    const untouched = mine(25.7);
+    unmatchReceipt(db, untouched.r);
+    expect(openReview(untouched.t)?.status).toBe('resolved');
+
+    // PATCH /reviews/:id resolves, reopens, then sets a new note and assignee, leaving reason and flagger as they were.
+    const edited = mine(31.4);
+    db.prepare("UPDATE transaction_reviews SET status = 'resolved' WHERE transaction_id = ?").run(edited.t);
+    db.prepare("UPDATE transaction_reviews SET status = 'open', note = 'Split this with the roommate', assignee_id = 2 WHERE transaction_id = ?").run(edited.t);
+    unmatchReceipt(db, edited.r);
+    expect(db.prepare('SELECT status, note, assignee_id AS a FROM transaction_reviews WHERE transaction_id = ?').get(edited.t))
+      .toEqual({ status: 'open', note: 'Split this with the roommate', a: 2 });
+  });
+
+  it('shows what Undo will forget from the evidence that stands, and rewrites its own Review note when that changes', () => {
     const a = account('Sample Checking');
     const t = charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
     categorize(t);
-    const r = receipt({ digits: null });
+    const r = receipt({ digits: '6650', date: '2026-12-19' });
     run();
-    expect(db.prepare('SELECT review_opened AS opened FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ opened: 1 });
-    db.prepare("UPDATE transaction_reviews SET note = 'edited by a person' WHERE transaction_id = ?").run(t);
+    expect(pendingLooks(db)[0].noted).toEqual({ lastFour: '6650', accountName: 'Sample Checking' });
+    expect(openReview(t)?.note).toContain('Noted ····6650 for Sample Checking');
+    rejectCardLink(db, r, { accountId: null });
+    expect(pendingLooks(db)[0].noted).toBeNull();
+    expect(openReview(t)?.note).not.toContain('Noted');
     unmatchReceipt(db, r);
-    expect(openReview(t)?.status).toBe('resolved');
+    expect(openReview(t)?.status).toBe('resolved'); // the rewritten note is still the match's own
   });
 
   it('keeps a person\'s card correction through later saves and rereads, and shows the corrected account', () => {
@@ -782,4 +809,66 @@ describe('what the review of the first version found', () => {
     resetReading(db, typed);
     expect((db.prepare('SELECT brand FROM receipt_card_evidence WHERE receipt_id = ?').get(typed) as { brand: string | null }).brand).toBeNull();
   });
+
+  it('does not carry a pick, confirmation or typed trust to digits that were never verified', () => {
+    const john = account("John's Visa", '4416');
+    const jane = account("Jane's Visa", '5521');
+    const t = charge(john, '2026-12-19', 25.7, 'POS 8841');
+    const r = receipt({ digits: '6650' });
+    attachReceipt(db, r, t, { by: 'manual' });
+    confirmReceiptMatch(db, r, 1);
+    expect(evidenceOf(r)?.how).toBe('confirmed');
+    db.prepare("UPDATE receipts SET card_last_four = '6651' WHERE id = ?").run(r); // an edit that is not a typed field
+    refreshEvidence(db, r);
+    expect(evidenceOf(r)).toEqual({ a: john, d: '6651', how: 'auto' });
+
+    // An explicit account stays, the new digits are only learned, and a refusal of them is not lifted.
+    rejectCardLink(db, r, { accountId: jane });
+    db.prepare("INSERT INTO receipt_card_refusals (account_id, last_four) VALUES (?, '7777')").run(jane);
+    db.prepare("UPDATE receipts SET card_last_four = '7777' WHERE id = ?").run(r);
+    resetReading(db, r);
+    db.prepare("UPDATE receipts SET card_last_four = '7777' WHERE id = ?").run(r); // the reread read different digits
+    refreshEvidence(db, r);
+    expect(evidenceOf(r)).toBeUndefined();
+    expect(db.prepare('SELECT account_id AS a, last_four AS d FROM receipt_card_refusals WHERE last_four = ?').get('7777')).toEqual({ a: jane, d: '7777' });
+  });
+
+  it('restores a confirmation after a real reset when the reread reads the same digits', () => {
+    const john = account("John's Visa", '4416');
+    const t = charge(john, '2026-12-19', 25.7, 'POS 8841');
+    const r = receipt({ digits: '6650' });
+    attachReceipt(db, r, t, { by: 'manual' });
+    confirmReceiptMatch(db, r, 1);
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'builtin')").run(r);
+    resetReading(db, r);
+    db.prepare("UPDATE receipts SET card_last_four = '6650' WHERE id = ?").run(r);
+    refreshEvidence(db, r);
+    expect(evidenceOf(r)).toEqual({ a: john, d: '6650', how: 'confirmed' });
+  });
+
+  it('suggests charges from the receipt total through 30% above it, not from the tender amount, and never a lower one', () => {
+    const a = account('Sample Checking');
+    const r = receipt({ store: 'Sample Grill', total: 100, cardCharge: 80, tip: 0, digits: null, date: '2026-12-19' });
+    const low = charge(a, '2026-12-19', 85, 'SAMPLE GRILL');
+    const floor = charge(a, '2026-12-19', 100, 'SAMPLE GRILL');
+    const top = charge(a, '2026-12-19', 130, 'SAMPLE GRILL');
+    charge(a, '2026-12-19', 130.5, 'OTHER PLACE');
+    const found = suggestionsFor(db, r);
+    expect(found.filter((c) => c.tipSuggestion).map((c) => c.transactionId).sort()).toEqual([floor, top].sort());
+    expect(found.find((c) => c.transactionId === low)?.tipSuggestion ?? false).toBe(false);
+    expect(run().matched).toBe(0);
+  });
+
+  it('lets a sale and a refund of the same amount, store and card each take their own charge', () => {
+    const a = account('Sample Checking', '6650');
+    const out = charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const back = charge(a, '2026-12-19', -25.7, 'SAMPLE TACOS');
+    const sale = receipt({ date: '2026-12-19' });
+    const refund = receipt({ date: '2026-12-19', refund: true });
+    expect(run().matched).toBe(2);
+    expect(matchOf(sale)?.t).toBe(out);
+    expect(matchOf(refund)?.t).toBe(back);
+    expect(stageOf(db, sale, { today: TODAY }).reason).not.toBe('possible_duplicate');
+  });
 });
+

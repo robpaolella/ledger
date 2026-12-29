@@ -147,4 +147,21 @@ describe('parseReceiptText tender', () => {
     expect(parseReceiptText(['SAMPLE GRILL', '12/19/2026', 'SUBTOTAL 20.00', 'TIP ________', 'TOTAL 20.00', 'VISA ****0099 20.00'].join('\n'))).toMatchObject({ tip: 0, cardCharge: 20 });
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'TOTAL 4.00', 'VISA ****0099 4.00'].join('\n')).tip).toBeNull();
   });
+
+  it('keeps a wrapped second card payment apart from the first', () => {
+    const r = parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'VISA 50.00', 'MASTERCARD ****2222', 'AMOUNT 30.00'].join('\n'));
+    expect(r).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null, cardBrand: null });
+  });
+
+  it('does not take digits from a masked gift card line', () => {
+    const r = parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'GIFT CARD ****1234 80.00'].join('\n'));
+    expect(r).toMatchObject({ tender: 'other', cardLastFour: null, cardCharge: null });
+  });
+
+  it('reads a tip line only when labelled as one, not a product named after tips', () => {
+    const r = parseReceiptText(['SAMPLE GRILL', '12/19/2026', 'BEEF TIPS 9.99 N', 'TOTAL 9.99', 'VISA ****0099 9.99'].join('\n'));
+    expect(r.tip).toBeNull();
+    expect(parseReceiptText(['SAMPLE GRILL', '12/19/2026', 'TOTAL 9.99', 'ADD TIP ______'].join('\n')).tip).toBe(0);
+  });
 });
+
