@@ -146,7 +146,8 @@ const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|ending(?:\\s+in)?|a
 const PAYMENT_WORD_RE = /^\s*(?:paid|payment)\b/i;
 function namesOwnPayment(line: string): boolean {
   if (!PAYMENT_WORD_RE.test(line)) return false;
-  const lead = line.slice(0, Math.max(0, line.search(new RegExp(MONEY))));
+  const at = line.search(new RegExp(MONEY));
+  const lead = at < 0 ? line : line.slice(0, at);
   return TENDER_RE.test(lead) || new RegExp(CARD_DIGITS_SRC, 'i').test(lead);
 }
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
@@ -184,17 +185,29 @@ const kindsIn = (line: string): string[] =>
 
 /**
  * Whether a line continues the card a payment already names. A brand or masked number the payment has
- * not shown yet completes it (the digits wrap onto the next line); one it shows differently, or a
- * debit or credit label it does not carry, is another payment, and a bare debit or credit label restates nothing.
+ * not shown yet completes it (the digits wrap onto the next line); one it shows differently, a line
+ * opening its own payment ("PAID BY CARD ...") or a debit or credit label it does not carry is another payment, and a bare debit or credit label restates nothing.
  */
 function repeatsCard(line: string, payment: CardPayment): boolean {
   const joined = payment.lines.join('\n');
   const had = identitiesIn(joined);
   const ids = identitiesIn(line);
   const hadKinds = kindsIn(joined);
-  return kindsIn(line).every((k) => hadKinds.includes(k))
+  // A credit or debit label the payment lacks is another tender, unless the payment names no label and the line repeats its digits ("CREDIT CARD ****1111" under "VISA ****1111").
+  const kindsOk = kindsIn(line).every((k) => hadKinds.includes(k))
+    || (!hadKinds.length && ids.digits.length > 0 && had.digits.length > 0 && ids.digits.every((d) => had.digits.includes(d)));
+  return !namesOwnPayment(line)
+    && kindsOk
     && ids.brands.every((b) => !had.brands.length || had.brands.includes(b))
     && ids.digits.every((d) => !had.digits.length || had.digits.includes(d));
+}
+
+/** A line that opens a payment of its own ("PAID BY CARD ****2222"), or labels debit where the payment says credit, is another tender even when its digits agree. */
+function separateTender(line: string, payment: CardPayment): boolean {
+  if (namesOwnPayment(line)) return true;
+  const had = kindsIn(payment.lines.join('\n'));
+  const kinds = kindsIn(line);
+  return had.length > 0 && kinds.length > 0 && !kinds.some((k) => had.includes(k));
 }
 
 /**
@@ -215,7 +228,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
   const settle = (): void => {
     if (!waiting.length) return;
     if (current) {
-      if (conflictingCards([...current.lines, ...waiting])) current.ambiguous = true;
+      if (conflictingCards([...current.lines, ...waiting]) || waiting.some((l) => separateTender(l, current as CardPayment))) current.ambiguous = true;
       current.lines.push(...waiting);
     } else if (!nonBank) {
       current = { amount: null, lines: [...waiting], ambiguous: conflictingCards(waiting) };
@@ -234,7 +247,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       // "PAID BY DEBIT ****1111 50.00" names its card, so it is that card's payment; "AMOUNT 30.00 VISA ****1111" repeats a brand but prices the tender above it.
       const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !namesOwnPayment(line);
       if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
-      // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a line naming a different brand, different digits or a debit/credit label the card lacks is another payment.
+      // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a line naming a different brand, different digits, a debit/credit label the card lacks or opening a payment of its own is another payment.
       if (generic && !nonBank && current && current.amount === amount && !conflictingCards([...current.lines, ...waiting, line]) && [...waiting, line].every((l) => repeatsCard(l, current as CardPayment))) {
         current.lines.push(...waiting, line);
         waiting = [];
@@ -303,7 +316,7 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
   }
   for (const line of lines) {
     if (NOT_CARD_TENDER_RE.test(line)) continue;
-    const m = line.match(/(?:\*{2,}|x{2,}|ending\s+in)\s*:?\s*(\d{4})\b/i);
+    const m = line.match(/(?:\*{2,}|(?<![a-z])x+|ending\s+in)\s*:?\s*(\d{4})\b(?![.,]\d)/i);
     if (m) return { value: m[1], strong: false };
   }
   return null;
