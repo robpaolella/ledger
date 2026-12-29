@@ -114,7 +114,7 @@ const CASH_TENDER_RE = new RegExp(`^\\s*${PAID_BY}cash\\b(?!\\s*back)`, 'i');
  * for what the card paid. Without a total line the whole text is searched.
  */
 function tenderLines(lines: string[], totalAt: number): string[] {
-  return totalAt >= 0 ? lines.slice(totalAt + 1) : lines;
+  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map(withoutLoyalty).filter(Boolean);
 }
 
 const isCardTenderLine = (line: string): boolean =>
@@ -126,8 +126,14 @@ const TIP_LABEL_RE = /^\s*(?:(?:additional|add|server|driver|customer|card|cc)\s
 interface CardPayment { amount: number | null; lines: string[]; ambiguous: boolean }
 
 const BRAND_WORDS: [CardBrand, RegExp][] = [['VISA', /\bvisa\b/i], ['MASTERCARD', /\bmaster\s*card\b|\bmc\b/i], ['AMEX', /\bamex\b|\bamerican\s+express\b/i], ['DISCOVER', /\bdiscover\b/i]];
-/** A loyalty, rewards or membership number printed beside the payment is an identifier, never a card. */
-const LOYALTY_RE = /\b(loyalty|rewards?|member(?:ship)?|club|points?|fuel\s*saver)\b/i;
+/**
+ * A loyalty, rewards or membership number printed beside the payment is an identifier, never a card.
+ * Only the label and its number are removed, so the payment on the same line keeps its amount and clues.
+ */
+const LOYALTY_ID_RE = /\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\s*saver)\b(?:\s+(?:account|acct|card|number|no\.?|id|#))*\s*:?\s*(?:[*#.]+\s*|(?<![a-z])x+\s*)?\d{3,}\b/gi;
+const withoutLoyalty = (line: string): string => line.replace(LOYALTY_ID_RE, ' ').replace(/\s+/g, ' ').trim();
+/** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. */
+const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|ending(?:\\s+in)?|acct|account|card)\\s*:?\\s*(\\d{4})\\b';
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
 const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(?=.*(?:\bcard\b|\bcredit\b|\bcertificate\b|\bmemo\b))/i;
 const isNonBankLabel = (line: string): boolean => NON_BANK_LABEL_RE.test(line) || CASH_TENDER_RE.test(line);
@@ -135,10 +141,10 @@ const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i;
 
 /** Every brand and every masked number a line names, not just the first. */
 function identitiesIn(line: string): { brands: CardBrand[]; digits: string[] } {
-  if (LOYALTY_RE.test(line) || NOT_CARD_TENDER_RE.test(line)) return { brands: [], digits: [] };
+  if (NOT_CARD_TENDER_RE.test(line)) return { brands: [], digits: [] };
   return {
     brands: BRAND_WORDS.filter(([, re]) => re.test(line)).map(([brand]) => brand),
-    digits: [...line.matchAll(/(?:\*+|x{2,}|\.{2,}|#|ending(?:\s+in)?|acct|account|card)\s*:?\s*(\d{4})\b/gi)].map((m) => m[1]),
+    digits: [...line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((m) => m[1]),
   };
 }
 
@@ -161,7 +167,7 @@ function conflictingCards(lines: string[]): boolean {
  * continue the payment before them. Whichever way a payment ends, all of its lines, the priced one
  * included, are checked: two card brands or two masked numbers leave who paid what for a person.
  * Lines after a gift card, store credit or cash payment belong to that payment and are dropped,
- * and a labelled loyalty or membership number is never part of any payment.
+ * and a labelled loyalty or membership number is cut from its line before any of this.
  */
 function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cash' | 'other' | null } {
   const out: CardPayment[] = [];
@@ -180,8 +186,9 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
     }
     waiting = [];
   };
-  for (const line of lines) {
-    if (LOYALTY_RE.test(line)) continue;
+  for (const raw of lines) {
+    const line = withoutLoyalty(raw);
+    if (!line) continue;
     const amounts = moneyIn(line);
     if (amounts.length) {
       const amount = amounts[amounts.length - 1];
@@ -247,12 +254,12 @@ function findBrandAndWallet(lines: string[]): { brand: CardBrand | null; wallet:
 function findLastFour(lines: string[]): { value: string; strong: boolean } | null {
   for (const line of lines) {
     if (!TENDER_RE.test(line) && !/\bcard\b|\baccount\b|\bacct\b/i.test(line)) continue;
-    if (NOT_CARD_TENDER_RE.test(line) || LOYALTY_RE.test(line)) continue;
-    const m = line.match(/(?:\*+|x+|\.{2,}|#|ending(?:\s+in)?|acct|account|card)\s*:?\s*(\d{4})\b/i);
+    if (NOT_CARD_TENDER_RE.test(line)) continue;
+    const m = line.match(new RegExp(CARD_DIGITS_SRC, 'i'));
     if (m) return { value: m[1], strong: true };
   }
   for (const line of lines) {
-    if (NOT_CARD_TENDER_RE.test(line) || LOYALTY_RE.test(line)) continue;
+    if (NOT_CARD_TENDER_RE.test(line)) continue;
     const m = line.match(/(?:\*{2,}|x{2,}|ending\s+in)\s*:?\s*(\d{4})\b/i);
     if (m) return { value: m[1], strong: false };
   }

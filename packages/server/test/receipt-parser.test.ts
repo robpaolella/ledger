@@ -221,5 +221,17 @@ describe('parseReceiptText tender', () => {
     expect(slip('VISA ****1111 80.00', 'LOYALTY ACCOUNT ****2222')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
     expect(slip('LOYALTY ACCOUNT ****2222', 'VISA ****1111 80.00')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
   });
+
+  it('cuts a loyalty number from a payment line without losing the payment, and compares single-X card numbers like extracted ones', () => {
+    const slip = (...tender: string[]) => parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', ...tender].join('\n'));
+    expect(slip('CASH 80.00 LOYALTY ACCOUNT ****2222')).toMatchObject({ tender: 'cash', cardCharge: null, cardLastFour: null });
+    expect(slip('CASH', 'AMOUNT 80.00 MEMBER ****2222')).toMatchObject({ tender: 'cash', cardCharge: null, cardLastFour: null });
+    expect(slip('VISA ****1111 80.00 LOYALTY ACCOUNT ****2222')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111', cardBrand: 'VISA' });
+    expect(slip('REWARDS NO 98765432', 'VISA X1111 80.00', 'APPLE PAY')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111', wallet: 'APPLE PAY' });
+    expect(slip('LOYALTY ACCOUNT ****2222')).toMatchObject({ tender: null, cardLastFour: null, cardBrand: null });
+    expect(slip('VISA X1111 50.00', 'CARD X2222')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(slip('VISA X1111', 'AMOUNT 30.00 CARD X2222')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(slip('VISA X1111 50.00', 'CARD X1111')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+  });
 });
 

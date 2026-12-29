@@ -437,13 +437,20 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
     expect(matchOf(rp)).toBeUndefined();
 
-    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70']]) {
+    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222']]) {
       const two = slip(...tender);
       const rt = receipt({ date: '2026-12-19', tender: two.tender, cardCharge: two.cardCharge, digits: two.cardLastFour });
       expect(run().matched).toBe(0);
       expect(matchOf(rt)).toBeUndefined();
       expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence WHERE receipt_id = ?').get(rt)).toEqual({ n: 0 });
     }
+
+    const inline = slip('VISA ****1111 25.70 LOYALTY ACCOUNT ****2222');
+    const ri = receipt({ date: '2026-12-19', tender: inline.tender, cardCharge: inline.cardCharge, digits: inline.cardLastFour });
+    expect(run().matched).toBe(1);
+    expect(matchOf(ri)).toBeDefined();
+    expect((db.prepare('SELECT last_four FROM receipt_card_evidence WHERE receipt_id = ?').all(ri) as { last_four: string }[]).map((e) => e.last_four)).toEqual(['1111']);
+    unmatchReceipt(db, ri);
 
     const loyal = slip('VISA ****1111 25.70', 'LOYALTY ACCOUNT ****2222');
     const rl = receipt({ date: '2026-12-19', tender: loyal.tender, cardCharge: loyal.cardCharge, digits: loyal.cardLastFour });
