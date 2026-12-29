@@ -119,38 +119,67 @@ function tenderLines(lines: string[], totalAt: number): string[] {
 const isCardTenderLine = (line: string): boolean =>
   TENDER_RE.test(line) && !ITEM_LINE_RE.test(line) && !NOT_CARD_TENDER_RE.test(line);
 
-const BRAND_RE = /\b(visa|master\s*card|mastercard|mc|amex|american\s+express|discover)\b/i;
 /** A tip line is labelled as one; a product such as BEEF TIPS is not. */
 const TIP_LABEL_RE = /^\s*(?:(?:additional|add|server|driver|customer|card|cc)\s+)?(?:tips?|gratuity)\b(?!.*\b(?:appreciated|not\s+included|thank|suggest|guide|no\s+tip)\b)(?!.*%)/i;
 
-interface CardPayment { amount: number | null; lines: string[] }
+interface CardPayment { amount: number | null; lines: string[]; ambiguous: boolean }
+
+const BRAND_WORDS: [CardBrand, RegExp][] = [['VISA', /\bvisa\b/i], ['MASTERCARD', /\bmaster\s*card\b|\bmc\b/i], ['AMEX', /\bamex\b|\bamerican\s+express\b/i], ['DISCOVER', /\bdiscover\b/i]];
+const brandOf = (lines: string[]): CardBrand | null => {
+  for (const line of lines) for (const [brand, re] of BRAND_WORDS) if (re.test(line)) return brand;
+  return null;
+};
+const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
+const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i;
 
 /**
- * Card payments in the tender block. A card line carrying an amount starts one; so does a card
- * line with a brand and no amount when another payment's brand came before it, and a generic
- * "AMOUNT 30.00" line then gives it its amount. Amountless lines after a payment (masked digits,
- * "APPROVED", a wallet word) belong to it until the next payment of any kind.
+ * Card payments in the tender block, each with the lines that belong to it. A card line carrying an
+ * amount starts one. Amountless lines after it (digits, a wallet word, another card's name) wait:
+ * a generic "AMOUNT 30.00" line next makes them a payment of their own, and otherwise they
+ * continue the payment before them, unless they name a different card brand, which leaves who paid
+ * what for a person. Lines after a gift card, store credit or cash payment belong to that payment
+ * and are dropped, so their digits are never read as a bank card's.
  */
 function cardPayments(lines: string[]): CardPayment[] {
   const out: CardPayment[] = [];
   let current: CardPayment | null = null;
+  let nonBank = false;
+  let waiting: string[] = [];
+  const settle = (): void => {
+    if (!waiting.length) return;
+    if (current) {
+      const before = brandOf(current.lines);
+      const extra = brandOf(waiting);
+      if (before && extra && before !== extra) current.ambiguous = true;
+      current.lines.push(...waiting);
+    } else if (!nonBank) {
+      current = { amount: null, lines: [...waiting], ambiguous: false };
+      out.push(current);
+    }
+    waiting = [];
+  };
   for (const line of lines) {
     const amounts = moneyIn(line);
     if (amounts.length) {
-      if (current && current.amount === null && /^\s*(amount|amt|charge|paid|sale)\b/i.test(line)) {
-        current.amount = amounts[amounts.length - 1];
-        current.lines.push(line);
-      } else {
-        current = isCardTenderLine(line) && !/^\s*(sub)?total\b/i.test(line) ? { amount: amounts[amounts.length - 1], lines: [line] } : null;
-        if (current) out.push(current);
+      const amount = amounts[amounts.length - 1];
+      if (waiting.length && GENERIC_AMOUNT_RE.test(line)) {
+        current = { amount, lines: [...waiting, line], ambiguous: false };
+        out.push(current);
+        waiting = [];
+        nonBank = false;
+        continue;
       }
-    } else if (BRAND_RE.test(line) && isCardTenderLine(line) && (!current || current.lines.some((l) => BRAND_RE.test(l)))) {
-      current = { amount: null, lines: [line] };
-      out.push(current);
-    } else if (current && (TENDER_RE.test(line) || /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i.test(line)) && !NOT_CARD_TENDER_RE.test(line)) {
-      current.lines.push(line);
+      settle();
+      nonBank = false;
+      current = null;
+      if (/^\s*(sub)?total\b/i.test(line)) continue;
+      if (isCardTenderLine(line)) { current = { amount, lines: [line], ambiguous: false }; out.push(current); }
+      else nonBank = NOT_CARD_TENDER_RE.test(line) || CASH_TENDER_RE.test(line);
+    } else if ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line))) {
+      if (!NOT_CARD_TENDER_RE.test(line)) waiting.push(line);
     }
   }
+  settle();
   return out;
 }
 
@@ -280,7 +309,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const paid = tenderLines(lines, totalAt);
   let brand: CardBrand | null = null;
   let wallet: Wallet | null = null;
-  if (payments.length === 1) {
+  if (payments.length === 1 && !payments[0].ambiguous) {
     const only = payments[0];
     out.cardCharge = only.amount;
     brand = findBrandAndWallet(only.lines).brand;
@@ -288,16 +317,20 @@ export function parseReceiptText(text: string): ParsedReceipt {
     const four = findLastFour(only.lines);
     if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
     out.tender = 'card';
-  } else if (payments.length > 1) {
+  } else if (payments.length > 1 || payments[0]?.ambiguous) {
     out.tender = 'split';
   } else {
-    // No card line carries an amount: digits or brand on their own still say a card paid.
-    const four = findLastFour(paid);
-    if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
-    ({ brand, wallet } = findBrandAndWallet(paid));
-    out.tender = four || brand || wallet ? 'card'
-      : paid.some((l) => CASH_TENDER_RE.test(l) && moneyIn(l).length) ? 'cash'
-        : paid.some((l) => NOT_CARD_TENDER_RE.test(l) && moneyIn(l).length) ? 'other' : null;
+    // No card line carries an amount: a cash or gift-card payment settles what paid it, otherwise digits or a brand on their own still say a card paid.
+    const cash = paid.some((l) => CASH_TENDER_RE.test(l) && moneyIn(l).length);
+    const other = paid.some((l) => NOT_CARD_TENDER_RE.test(l) && moneyIn(l).length);
+    if (cash || other) {
+      out.tender = cash ? 'cash' : 'other';
+    } else {
+      const four = findLastFour(paid);
+      if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
+      ({ brand, wallet } = findBrandAndWallet(paid));
+      out.tender = four || brand || wallet ? 'card' : null;
+    }
   }
   out.cardBrand = brand;
   out.wallet = wallet;

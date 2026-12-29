@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { sqlite } from '../db/index.js';
 import { requirePermission } from '../middleware/permissions.js';
+import { reviewTakenOver } from '../services/receiptMatch.js';
 import { flagReview, resolveReview, assignReview, setReviewNote, reopenReview, isUncategorized, isUncategorizedSql } from '../services/reviews.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
 
@@ -161,6 +162,7 @@ router.post('/flag', requirePermission('transactions.edit'), (req: Request, res:
     if (!txn) return res.status(404).json({ error: 'Transaction not found' });
     if (assigneeId != null && !sqlite.prepare('SELECT 1 FROM users WHERE id = ? AND is_active = 1').get(assigneeId)) return res.status(400).json({ error: 'assigneeId is not an active user' });
     sqlite.transaction(() => {
+      reviewTakenOver(sqlite, transactionId);
       // A user-created review with no explicit assignee goes to the creator.
       flagReview(sqlite, { txnId: transactionId, reason: 'manual', flaggedBy: req.user!.userId, assigneeId: assigneeId ?? req.user!.userId, note: note ?? null });
     })();
@@ -206,6 +208,7 @@ router.patch('/:transactionId', requirePermission('transactions.edit'), (req: Re
     if (status === 'resolved' && isUncategorized(sqlite, txnId)) return res.status(400).json({ error: NEEDS_CATEGORY_ONE });
 
     sqlite.transaction(() => {
+      reviewTakenOver(sqlite, txnId);
       if (status === 'resolved' && existing.status === 'open') recordConfirmation(txnId, req.user!.userId);
       if (status === 'resolved') resolveReview(sqlite, { txnId, resolvedBy: req.user!.userId });
       else if (status === 'open') reopenReview(sqlite, txnId);

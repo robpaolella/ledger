@@ -448,7 +448,7 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
     // Typing the details of a receipt the reader gave up on makes it usable.
     sqlite.prepare("UPDATE receipts SET read_status = 'typed', read_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND read_status = 'unreadable' AND total IS NOT NULL").run(id);
   })();
-  receiptChangedQuietly(sqlite, id);
+  receiptChangedQuietly(sqlite, id, { typedEdit: values.cardLastFour !== undefined });
   res.json({ data: detail(id) });
 });
 

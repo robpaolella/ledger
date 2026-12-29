@@ -163,5 +163,18 @@ describe('parseReceiptText tender', () => {
     expect(r.tip).toBeNull();
     expect(parseReceiptText(['SAMPLE GRILL', '12/19/2026', 'TOTAL 9.99', 'ADD TIP ______'].join('\n')).tip).toBe(0);
   });
+
+  it('groups a wrapped debit payment apart from the card before it, and keeps one payment whose digits wrap onto a second line', () => {
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'VISA 50.00', 'DEBIT ****2222', 'AMOUNT 30.00'].join('\n')))
+      .toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 50.00', 'VISA 50.00', 'VISA ****1111'].join('\n')))
+      .toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111', cardBrand: 'VISA' });
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 50.00', 'VISA 50.00', 'MASTERCARD ****2222'].join('\n')).tender).toBe('split');
+  });
+
+  it('keeps a card number printed under a gift card payment out of the bank card clues', () => {
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'GIFT CARD 80.00', 'CARD ****1234'].join('\n')))
+      .toMatchObject({ tender: 'other', cardLastFour: null, cardCharge: null });
+  });
 });
 

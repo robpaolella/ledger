@@ -41,8 +41,6 @@ export function migrateReceiptMatching(sqlite: Database.Database): void {
   addColumn(sqlite, 'receipt_matches', 'card_not_in_ledger', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(sqlite, 'receipt_matches', 'card_decision', 'TEXT');
   addColumn(sqlite, 'receipt_matches', 'card_decision_digits', 'TEXT');
-  addColumn(sqlite, 'receipt_matches', 'review_note', 'TEXT');
-  addColumn(sqlite, 'receipt_matches', 'review_assignee', 'INTEGER');
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS receipt_card_evidence (
       receipt_id INTEGER PRIMARY KEY REFERENCES receipts(id) ON DELETE CASCADE,

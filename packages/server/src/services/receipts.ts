@@ -1,5 +1,4 @@
 import type Database from 'better-sqlite3';
-import { syncReviewNote } from './receiptMatch.js';
 
 /** Data access shared by the receipt routes and the reader. */
 
@@ -109,7 +108,6 @@ export function resetReading(sqlite: Database.Database, receiptId: number): void
     sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ? AND last_four IS NOT (SELECT card_last_four FROM receipts WHERE id = ?)').run(receiptId, receiptId);
     // Digits a person typed stay; the brand beside them came from the discarded reading and goes with it.
     sqlite.prepare('UPDATE receipt_card_evidence SET brand = (SELECT card_brand FROM receipts WHERE id = ?) WHERE receipt_id = ?').run(receiptId, receiptId);
-    syncReviewNote(sqlite, receiptId);
     if (!hasTypedItems(sqlite, receiptId)) sqlite.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(receiptId);
     sqlite.prepare("UPDATE receipts SET read_status = 'queued', read_error = NULL, reader = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(receiptId);
   })();

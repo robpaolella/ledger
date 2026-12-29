@@ -165,9 +165,9 @@ function candidatesIn(rows: TxnRow[], r: ReceiptRow, ctx: MatchContext, auto: bo
     const texts = bankTexts(t);
     const card = cardClue(ctx.book, r.card_last_four, t.account_id);
     const store = storesAgree(r.store_name, texts);
-    const tipSuggestion = !auto && !exact && tipLine && !refund && size >= tipBase - AMOUNT_EPS && size <= tipBase * TIP_ALLOWANCE + AMOUNT_EPS;
+    const tipSuggestion = !auto && tipLine && !refund && size >= tipBase - AMOUNT_EPS && size <= tipBase * TIP_ALLOWANCE + AMOUNT_EPS;
     // A differing amount is only worth showing when the store or the card also fits.
-    const adjusted = !auto && !exact && !tipSuggestion && (store || card === 'match') && Math.abs(size - amount) <= amount * ADJUSTED_ALLOWANCE + AMOUNT_EPS;
+    const adjusted = !auto && !exact && !tipLine && (store || card === 'match') && Math.abs(size - amount) <= amount * ADJUSTED_ALLOWANCE + AMOUNT_EPS;
     if (!exact && !tipSuggestion && !adjusted) continue;
     const walletHint = !!r.wallet && texts.some(hasWalletMark);
     const brandHint = !!r.card_brand && (ctx.book.brands.get(t.account_id)?.has(r.card_brand) ?? false);
@@ -330,11 +330,12 @@ export function attachReceipt(
     const recorded = recordEvidence(sqlite, { receiptId, accountId: t.account_id, digits: r.card_last_four, brand: r.card_brand, how });
     rememberDecision(sqlite, receiptId, how, r.card_last_four);
     const noted = recorded && card === 'new';
-    if (opts.by === 'auto' && !sqlite.prepare("SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open'").get(txnId)) {
-      const assigneeId = defaultAssigneeForTxn(sqlite, txnId);
-      const note = reviewNote(sqlite, receiptId);
-      flagReview(sqlite, { txnId, reason: 'manual', assigneeId, note });
-      sqlite.prepare('UPDATE receipt_matches SET review_opened = 1, review_note = ?, review_assignee = ? WHERE receipt_id = ?').run(note, assigneeId, receiptId);
+    // A charge that already has a Review row, open or resolved, keeps it untouched: the match is then listed by pendingLooks alone.
+    if (opts.by === 'auto' && !sqlite.prepare('SELECT 1 FROM transaction_reviews WHERE transaction_id = ?').get(txnId)) {
+      const t2 = sqlite.prepare('SELECT amount FROM transactions WHERE id = ?').get(txnId) as { amount: number };
+      const note = `Receipt${r.store_name ? ` from ${r.store_name}` : ''} ($${dollars(Math.abs(t2.amount))}) matched by itself.`;
+      flagReview(sqlite, { txnId, reason: 'manual', assigneeId: defaultAssigneeForTxn(sqlite, txnId), note });
+      sqlite.prepare('UPDATE receipt_matches SET review_opened = 1 WHERE receipt_id = ?').run(receiptId);
     }
     return { ok: true, noted };
   })();
@@ -409,13 +410,12 @@ export function rejectCardLink(sqlite: Database.Database, receiptId: number, opt
     } else {
       rememberDecision(sqlite, receiptId, 'auto', null);
     }
-    syncReviewNote(sqlite, receiptId);
     return true;
   })();
 }
 
 /** The receipt's digits or brand changed (a correction or a reread): what its match taught follows. */
-export function refreshEvidence(sqlite: Database.Database, receiptId: number): void {
+export function refreshEvidence(sqlite: Database.Database, receiptId: number, opts: { typedEdit?: boolean } = {}): void {
   sqlite.transaction(() => {
     const row = sqlite.prepare(`
       SELECT ${cardAccountSql} AS account_id, rm.card_account_id AS explicit, rm.card_not_in_ledger AS none,
@@ -428,15 +428,14 @@ export function refreshEvidence(sqlite: Database.Database, receiptId: number): v
     const r = receiptRow(sqlite, receiptId);
     if (!row || !r) return;
     // "A card not in Ledger" teaches nothing, however the digits change.
-    if (row.none === 1) { sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(receiptId); syncReviewNote(sqlite, receiptId); return; }
+    if (row.none === 1) { sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(receiptId); return; }
     // Strength belongs to the digits it was about: evidence or a pick for other digits is not carried to these.
-    // A person's typed digits are theirs; an explicit account choice stays, but a number nobody verified is only learned.
+    // An explicit account choice stays, but a number nobody verified is only learned.
     const kept = row.how && row.seen_digits === r.card_last_four ? row.how : null;
     const decided = row.decision && row.decision_digits === r.card_last_four ? row.decision : null;
-    const typed = !!sqlite.prepare("SELECT 1 FROM receipt_fields WHERE receipt_id = ? AND name = 'cardLastFour' AND source = 'typed'").get(receiptId);
-    const how = kept ?? decided ?? (typed ? 'typed' : 'auto');
+    // Only the event of a person typing the digits is typing; a field that was typed earlier does not turn a later account move or save into one.
+    const how = opts.typedEdit ? 'typed' : kept ?? decided ?? 'auto';
     recordEvidence(sqlite, { receiptId, accountId: row.account_id, digits: r.card_last_four, brand: r.card_brand, how });
-    syncReviewNote(sqlite, receiptId);
   })();
 }
 
@@ -461,18 +460,21 @@ export function chargeAccountChanged(sqlite: Database.Database, txnId: number): 
 }
 
 /**
- * The Review item an automatic match opened, while it is still exactly as the match left it. A
- * person's later flag, reopening, assignee or note changes the row without changing who opened
- * it, so ownership is the reason, no flagger, and the note and assignee the match wrote.
+ * An automatic match owns the Review item it opened until a person touches that item: the Review
+ * routes call reviewTakenOver on a flag, reopen, note or assignee change, which ends ownership for
+ * good. Another rule re-flagging the row changes its reason, so ownership also needs reason
+ * 'manual' with no flagger.
  */
-function openedReview(sqlite: Database.Database, receiptId: number, txnId: number): { note: string | null } | null {
-  const row = sqlite.prepare(`
-    SELECT r.note FROM receipt_matches rm JOIN transaction_reviews r ON r.transaction_id = rm.transaction_id
+function openedReview(sqlite: Database.Database, receiptId: number, txnId: number): boolean {
+  return !!sqlite.prepare(`
+    SELECT 1 FROM receipt_matches rm JOIN transaction_reviews r ON r.transaction_id = rm.transaction_id
     WHERE rm.receipt_id = ? AND rm.transaction_id = ? AND rm.review_opened = 1
       AND r.status = 'open' AND r.reason = 'manual' AND r.flagged_by IS NULL
-      AND r.note IS rm.review_note AND r.assignee_id IS rm.review_assignee
-  `).get(receiptId, txnId) as { note: string | null } | undefined;
-  return row ?? null;
+  `).get(receiptId, txnId);
+}
+
+export function reviewTakenOver(sqlite: Database.Database, txnId: number): void {
+  sqlite.prepare('UPDATE receipt_matches SET review_opened = 0 WHERE transaction_id = ?').run(txnId);
 }
 
 function closeReceiptReview(sqlite: Database.Database, receiptId: number, txnId: number, userId: number | null): void {
@@ -486,24 +488,6 @@ export function learnedNote(sqlite: Database.Database, receiptId: number): { las
   `).get(receiptId) as { last_four: string; account_id: number; name: string } | undefined;
   if (!e || cardClue(loadCardBook(sqlite, receiptId), e.last_four, e.account_id) !== 'new') return null;
   return { lastFour: e.last_four, accountId: e.account_id, accountName: e.name };
-}
-
-function reviewNote(sqlite: Database.Database, receiptId: number): string {
-  const r = receiptRow(sqlite, receiptId)!;
-  const t = sqlite.prepare('SELECT t.amount FROM receipt_matches rm JOIN transactions t ON t.id = rm.transaction_id WHERE rm.receipt_id = ?').get(receiptId) as { amount: number };
-  const parts = [`Receipt${r.store_name ? ` from ${r.store_name}` : ''} ($${dollars(Math.abs(t.amount))}) matched by itself.`];
-  const learned = learnedNote(sqlite, receiptId);
-  if (learned) parts.push(`Noted ····${learned.lastFour} for ${learned.accountName}.`);
-  return parts.join(' ');
-}
-
-/** The note on the match's own Review item follows what the match still teaches; a note a person changed is left alone. */
-export function syncReviewNote(sqlite: Database.Database, receiptId: number): void {
-  const m = sqlite.prepare('SELECT transaction_id FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as { transaction_id: number } | undefined;
-  if (!m || !openedReview(sqlite, receiptId, m.transaction_id)) return;
-  const note = reviewNote(sqlite, receiptId);
-  sqlite.prepare('UPDATE transaction_reviews SET note = ? WHERE transaction_id = ?').run(note, m.transaction_id);
-  sqlite.prepare('UPDATE receipt_matches SET review_note = ? WHERE receipt_id = ?').run(note, receiptId);
 }
 
 /** Automatic matches still waiting for "Looks right" or Undo, whether or not a Review item of their own exists. */
@@ -574,9 +558,9 @@ export function matchReceiptsQuietly(sqlite: Database.Database): void {
  * A receipt was read, corrected or put back in the inbox: what a match taught follows its digits,
  * and a waiting receipt gets another look. Never throws.
  */
-export function receiptChangedQuietly(sqlite: Database.Database, receiptId: number): void {
+export function receiptChangedQuietly(sqlite: Database.Database, receiptId: number, opts: { typedEdit?: boolean } = {}): void {
   try {
-    refreshEvidence(sqlite, receiptId);
+    refreshEvidence(sqlite, receiptId, opts);
   } catch (err) {
     console.error(`[receipts] updating card evidence for receipt ${receiptId} failed:`, err instanceof Error ? err.message : err);
   }

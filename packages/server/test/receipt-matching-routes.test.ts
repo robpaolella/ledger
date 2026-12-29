@@ -297,5 +297,41 @@ describe('what the review of the first version found', () => {
     expect(sqlite.prepare('SELECT status, note, assignee_id AS a FROM transaction_reviews WHERE transaction_id = ?').get(t))
       .toEqual({ status: 'open', note: 'Split with the roommate', a: viewerId });
   });
+
+  it('never closes a Review item a person reopened with the status alone, or re-flagged', async () => {
+    const t = categorized(johnVisa);
+    const r = receipt({ digits: null });
+    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
+    matchReceiptsQuietly(sqlite);
+    expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
+    expect((await call('editor', 'PATCH', `/api/reviews/${t}`, { status: 'open' })).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
+    expect(sqlite.prepare('SELECT status FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'open' });
+  });
+
+  it('keeps a resolved household Review note when the charge is matched, and lists the match for a look', async () => {
+    const t = categorized(johnVisa);
+    sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note, flagged_by) VALUES (?, 'resolved', 'manual', 'Checked with the bank', 1)").run(t);
+    const r = receipt({ digits: null });
+    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
+    matchReceiptsQuietly(sqlite);
+    expect(sqlite.prepare('SELECT status, note FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'resolved', note: 'Checked with the bank' });
+    expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: r, reviewOpened: false }]);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
+    expect(sqlite.prepare('SELECT status, note FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'resolved', note: 'Checked with the bank' });
+  });
+
+  it('does not turn typed digits into fresh typing, or lift a refusal, when the charge moves accounts or is saved', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const r = receipt({ digits: null });
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect((await call('editor', 'PATCH', `/api/receipts/${r}`, { cardLastFour: '6650' })).status).toBe(200);
+    expect(sqlite.prepare('SELECT how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ how: 'typed' });
+    sqlite.prepare("INSERT INTO receipt_card_refusals (account_id, last_four) VALUES (?, '6650')").run(janeVisa);
+    expect((await call('editor', 'PUT', `/api/transactions/${t}`, { accountId: janeVisa })).status).toBe(200);
+    expect((await call('editor', 'PATCH', `/api/receipts/${r}`, { note: 'unrelated save' })).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals WHERE account_id = ?').get(janeVisa)).toEqual({ n: 1 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ n: 0 });
+  });
 });
 
