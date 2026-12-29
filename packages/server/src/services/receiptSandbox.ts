@@ -39,6 +39,11 @@ const ops = {
     return { text: data.text };
   },
   async pdf({ data, text }) {
+    // The PDF.js build in unpdf patches Iterator.prototype but names the global itself, which Node 20 lacks.
+    if (typeof globalThis.Iterator === 'undefined') {
+      const proto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+      globalThis.Iterator = Object.assign(function Iterator() {}, { prototype: proto });
+    }
     const { getResolvedPDFJS, extractText } = await import('unpdf');
     const { getDocument } = await getResolvedPDFJS();
     const task = getDocument({ data: new Uint8Array(data), useSystemFonts: true, useWasm: false });
