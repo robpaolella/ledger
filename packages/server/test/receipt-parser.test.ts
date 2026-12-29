@@ -366,6 +366,13 @@ describe('parseReceiptText tender', () => {
     expect(fixed('TACO 80.00 N', 'CASH 30.00', 'BALANCE DUE 50.00', 'VISA SERVICE CHARGE 2.00')).toMatchObject({ tender: 'cash', total: null });
     expect(fixed('TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['TACO']);
     expect(fixed('GIFT CARD 30.00 N', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['GIFT CARD']);
+    expect(fixed('TOTAL 50.00', 'VISA ****1111 50.00 2.00 CREDIT CARD SURCHARGE')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('BREAD 50.00 N', 'TOTAL 52.00 2.00 CREDIT CARD SURCHARGE', 'VISA ****1111')).toMatchObject({ total: 52, cardCharge: null, cardLastFour: '1111' });
+    expect(fixed('TACO 80.00 N', 'ENDING IN 1111', 'AMOUNT 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****2222 50.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(fixed('TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL 80.00')).toMatchObject({ total: 80, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL 80.00').items.map((i) => i.description)).toEqual(['TACO']);
+    expect(fixed('TACO 80.00 N', 'GIFT CARD ****1234 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TACO 80.00 N', 'GIFT CARD ****1234 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['TACO']);
     expect(fixed('TOTAL 80.00', 'VISA ****1111 50.00 PAYMENT PROCESSING FEE 2.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
     expect(fixed('TACO 80.00 N', 'PAID BY CARD 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****1111 50.00')).toMatchObject({ tender: 'split', cardCharge: null });
     expect(fixed('TACO 80.00 N', 'CARD 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****1111 50.00')).toMatchObject({ tender: 'split', cardCharge: null });

@@ -577,6 +577,34 @@ describe('what has to agree', () => {
     });
   });
 
+  it('keeps a card surcharge printed after its amount out of the payment, and a final grand total from hiding the printed payments', () => {
+    // LEDG-41: the amount the particular card paid, never a fee and never the grand total printed below the payments.
+    const a = account('Sample Checking');
+    const cases: [string[], number, number][] = [
+      [['TOTAL 50.00', 'VISA ****1111 50.00 2.00 CREDIT CARD SURCHARGE'], 2, 50],
+      [['TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL 80.00'], 80, 50],
+    ];
+    for (const [i, [rows, rival, amount]] of cases.entries()) {
+      const date = new Date(Date.UTC(2026, 10, 2 + i * 7)).toISOString().slice(0, 10);
+      charge(a, date, rival, 'SAMPLE TACOS');
+      const paid = charge(a, date, amount, 'SAMPLE TACOS');
+      const parsed = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/${date.slice(0, 4)}`, ...rows].join('\n'));
+      expect(parsed).toMatchObject({ tender: 'card', cardCharge: amount, cardLastFour: '1111' });
+      const r = receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
+      expect(run().matched).toBe(1);
+      expect(matchOf(r)?.t).toBe(paid);
+      expect(evidenceOf(r)).toMatchObject({ a, d: '1111' });
+    }
+    const date = '2026-12-19';
+    charge(a, date, 2, 'SAMPLE TACOS');
+    const total = charge(a, date, 52, 'SAMPLE TACOS');
+    const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'BREAD 50.00 N', 'TOTAL 52.00 2.00 CREDIT CARD SURCHARGE', 'VISA ****1111'].join('\n'));
+    expect(parsed).toMatchObject({ total: 52, cardCharge: null });
+    const r = receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
+    run();
+    expect(matchOf(r)?.t).toBe(total);
+  });
+
   it('keeps a printed payment when a closing balance follows it, with no purchase total invented from the partial payment', () => {
     // LEDG-41: the particular card's printed payment, with the purchase total read apart from it; a due row after the payments closes the bill.
     const a = account('Sample Checking');
@@ -614,6 +642,7 @@ describe('what has to agree', () => {
       ['TACO 80.00 N', 'TOTAL 80.00', 'VISA ****1111 50.00 DEBIT CARD 30.00 SERVICE CHARGE 2.00'],
       ['TACO 80.00 N', 'TOTAL 80.00', 'PAID BY VISA ****1111 50.00 PAYMENT WITH CARD 30.00 SERVICE CHARGE 2.00'],
       ['TACO 80.00 N', 'CARD ****1111', 'AMOUNT 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****2222 50.00'],
+      ['TACO 80.00 N', 'ENDING IN 1111', 'AMOUNT 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****2222 50.00'],
       ['TACO 80.00 N', 'PAID BY CARD 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****1111 50.00'],
       ['TACO 80.00 N', 'CARD 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****1111 50.00'],
     ]) {

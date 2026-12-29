@@ -193,11 +193,14 @@ function withoutTrailingFee(line: string): string {
   const clause = /\b(?:includes?|incl\.?|including|plus)\b|(?<!\b(?:paid|payment|tendered?)\s+)\bwith\b|\+|\((?![^)]*\d{4})/i.exec(lead.slice(identityEnd(lead).digits));
   const kept = clause ? identityEnd(lead).digits + clause.index : lead.length;
   const cut = line.slice(0, priceEnd + kept).trim();
-  if (![...cut.matchAll(MONEY_G)].some((m) => (m.index ?? 0) >= priceEnd)) return cut;
+  const later = [...cut.matchAll(MONEY_G)].filter((m) => (m.index ?? 0) >= priceEnd);
+  if (!later.length) return cut;
+  // Only the text between the first price and the last one can name another payment; a label printed after the last price belongs to that price's fee ("50.00 2.00 CREDIT CARD SURCHARGE").
+  const between = line.slice(priceEnd, later[later.length - 1].index);
   // With no connector to say where the note starts, a later price cannot be told from the payment's, but the card identity before it can: keep every card the row names and drop the prices after the last one.
   // A debit, credit or payment label between the prices opens a second payment: both prices stay, and the row is read as two.
-  if (/\b(?:debit|credit|paid|payment)\b/i.test(line.slice(priceEnd, priceEnd + kept))) return cut;
-  const ids = identityEnd(line.slice(priceEnd, priceEnd + kept)).any;
+  if (/\b(?:debit|credit|paid|payment)\b/i.test(between)) return cut;
+  const ids = identityEnd(between).any;
   return ids > 0 ? line.slice(0, priceEnd + ids).trim() : cut.slice(0, priceEnd);
 }
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
@@ -362,7 +365,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       cashHeading = CASH_TENDER_RE.test(line);
       pendingPrice = !cashHeading;
       sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other';
-    } else if (namesOwnPayment(line) || ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line) || isMaskedCardLine(line)))) {
+    } else if (namesOwnPayment(line) || ((TENDER_RE.test(line) || CONTINUATION_RE.test(line) || isMaskedCardLine(line)) && (current || nonBank || waiting.length || isCardTenderLine(line) || isMaskedCardLine(line)))) {
       // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with an unpriced or still-open one, and opens a bank payment once the cash above has its price.
       if (nonBank && !cashPriced && !TENDER_RE.test(line) && !namesOwnPayment(line)) {
         for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
@@ -499,6 +502,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
     return before.some(bankRow) ? 'straddle' : 'opening';
   };
   let dueIsTender = false;
+  const paymentRow = (i: number): boolean => !!cleaned[i] && !isFeeRow(cleaned[i]) && !DUE_ROW_RE.test(cleaned[i]) && (namesOwnPayment(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]));
   // A closing due row is no purchase total, so it does not end the items either: they stop where the payments begin.
   if (out.total !== null && DUE_ROW_RE.test(cleaned[totalAt]) && dueLayout(totalAt) !== 'opening') { out.total = null; totalAt = -1; tenderAfter = -1; dueIsTender = true; }
   if (out.total === null) {
@@ -514,6 +518,11 @@ export function parseReceiptText(text: string): ParsedReceipt {
     }
   } else {
     confidence.total = 0.85;
+  }
+  // A grand total printed after the payments ("PAID BY VISA 50.00 / CASH 30.00 / TOTAL 80.00") keeps those payments as the tender: the scan starts at the first one, not below the total.
+  if (out.total !== null && totalAt > 0 && !DUE_ROW_RE.test(cleaned[totalAt])) {
+    const first = cleaned.findIndex((_, i) => i < totalAt && paymentRow(i));
+    if (first >= 0) tenderAfter = first - 1;
   }
   if (out.subtotal !== null) confidence.subtotal = 0.85;
   if (out.tip !== null) confidence.tip = 0.7;
@@ -564,8 +573,10 @@ export function parseReceiptText(text: string): ParsedReceipt {
   out.isRefund = /\b(refund(?:ed)?\s+(?:total|amount|to)|merchandise\s+return|return\s+receipt|sale\s+return)\b/i.test(text);
 
   // With no subtotal or total the items end where a named payment or a due row begins, so a payment line is never an item.
-  const paymentAt = lines.findIndex((l) => namesOwnPayment(l) || CASH_TENDER_RE.test(l) || DUE_ROW_RE.test(l));
-  const stop = subtotalAt >= 0 ? subtotalAt : totalAt >= 0 ? totalAt : paymentAt >= 0 ? paymentAt : lines.length;
+  // A gift or store-credit row that prints a card number is a payment, unlike a purchased "GIFT CARD 30.00 N".
+  const paymentAt = lines.findIndex((l) => namesOwnPayment(l) || CASH_TENDER_RE.test(l) || DUE_ROW_RE.test(l)
+    || (NOT_CARD_TENDER_RE.test(l) && !ITEM_LINE_RE.test(l) && new RegExp(CARD_DIGITS_SRC, 'i').test(l)));
+  const stop = subtotalAt >= 0 ? subtotalAt : totalAt >= 0 && (paymentAt < 0 || totalAt < paymentAt) ? totalAt : paymentAt >= 0 ? paymentAt : lines.length;
   out.items = parseItems(lines, stop);
   if (out.items.length) {
     const sum = cents(out.items.reduce((s, i) => s + i.amount, 0));
