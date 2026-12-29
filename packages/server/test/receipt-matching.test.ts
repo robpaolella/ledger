@@ -437,7 +437,7 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
     expect(matchOf(rp)).toBeUndefined();
 
-    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234']]) {
+    for (const tender of [['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 25.70'], ['PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], ['VISA ****1111', 'AMOUNT 25.70 CARD ****2222'], ['VISA ****1111 50.00 MASTERCARD ****2222 25.70'], ['VISA X1111 25.70', 'CARD X2222'], ['CASH 25.70 LOYALTY ACCOUNT ****2222'], ['CARD X1111 10.00', 'CARD X2222 25.70'], ['CASH 25.70 REF #1234'], ['GIFT CARD 25.70', 'AMOUNT 25.70 CARD ****1234']]) {
       const two = slip(...tender);
       const rt = receipt({ date: '2026-12-19', tender: two.tender, cardCharge: two.cardCharge, digits: two.cardLastFour });
       expect(run().matched).toBe(0);

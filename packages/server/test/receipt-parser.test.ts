@@ -250,6 +250,12 @@ describe('parseReceiptText tender', () => {
     expect(slip('CASH 80.00 REF #1234')).toMatchObject({ tender: 'cash', cardCharge: null, cardLastFour: null });
     expect(slip('VISA ****1111 80.00 REF #1234')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
     expect(slip('GIFT CARD 30.00', 'PAID BY CARD X1111 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(slip('GIFT CARD 80.00', 'AMOUNT 80.00 CARD ****1234')).toMatchObject({ tender: 'other', cardCharge: null, cardLastFour: null });
+    expect(slip('VISA ****1111', 'AMOUNT 80.00 CARD ****1111')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
+    expect(slip('MEMBER XXXX 2222')).toMatchObject({ tender: null, cardLastFour: null });
+    expect(slip('VISA ****1111 80.00 MEMBER XXXX 2222')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
+    expect(slip('VISA ****1111 AUTH 123456 80.00')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
+    expect(slip('VISA ****1111 AUTH 123456 1250.00')).toMatchObject({ tender: 'card', cardCharge: 1250, cardLastFour: '1111' });
   });
 
 });
