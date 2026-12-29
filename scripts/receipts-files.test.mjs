@@ -398,30 +398,35 @@ test('a restore that died with the database set aside is not taken over: it name
   assert.equal(fs.existsSync(path.join(data, 'ledger.db')), false);
 });
 
-test('three restores started together on a dead lock leave one finished restore, no half swap and no lock', async () => {
+test('a restore that took over a dead lock holds the name: two more restores are refused meanwhile, with the database untouched, and it then finishes alone', async () => {
   const dir = scratch(); scripts(dir);
   const data = path.join(dir, 'packages/server/data');
   const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
   fs.mkdirSync(path.join(dir, 'backups'));
   const good = liveDb(path.join(dir, 'backups/ledger-1.db'), ['restored']); good.close();
   fs.writeFileSync(path.join(data, 'ledger.db.restore-lock'), '999999');
-  const results = await Promise.all([0, 1, 2].map(() => new Promise(resolve => {
-    const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
-    let output = '';
-    child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  const marker = path.join(dir, 'staged.marker');
+  const before = fs.readFileSync(path.join(data, 'ledger.db'));
+  const start = (extra) => {
+    const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env: { ...env, ...extra }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const result = { output: '' };
+    child.stdout.on('data', c => { result.output += c; }); child.stderr.on('data', c => { result.output += c; });
     child.stdin.end('y\n');
-    child.on('exit', code => resolve({ code, output }));
-  })));
-  for (const r of results) if (r.code !== 0) assert.match(r.output, /another restore is running/, r.output);
-  // Competing lock attempts can briefly block each other, so all three may be refused; that is safe
-  // and the restore is simply run again. What must hold is that at most one finishes and none half-swaps.
-  const finished = results.filter(r => r.code === 0).length;
-  assert.ok(finished <= 1, results.map(r => r.output).join('\n'));
-  assert.deepEqual(values(path.join(data, 'ledger.db')), [finished ? 'restored' : 'current']);
-  if (!finished) {
-    const again = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
-    assert.equal(again.status, 0, again.stderr + again.stdout);
-  }
+    result.exited = new Promise(resolve => child.on('exit', resolve));
+    return result;
+  };
+  const first = start({ LEDGER_BACKUP_TOOLS_PAUSE: marker });
+  for (let i = 0; i < 500 && !fs.existsSync(marker); i++) await new Promise(r => setTimeout(r, 20));
+  try {
+    assert.equal(fs.existsSync(marker), true, first.output);
+    for (const other of [start({}), start({})]) {
+      assert.notEqual(await other.exited, 0, other.output);
+      assert.match(other.output, /another restore is running/, other.output);
+    }
+    assert.equal(fs.existsSync(path.join(data, 'ledger.db.restore-lock')), true);
+    assert.deepEqual(fs.readFileSync(path.join(data, 'ledger.db')), before);
+  } finally { fs.writeFileSync(`${marker}.go`, ''); }
+  assert.equal(await first.exited, 0, first.output);
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
   assert.equal(fs.existsSync(path.join(data, 'ledger.db.restore-lock')), false);
 });
