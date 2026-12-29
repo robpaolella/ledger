@@ -178,7 +178,11 @@ function withoutTrailingFee(line: string): string {
   const prices = [...line.matchAll(MONEY_G)].filter((m) => (m.index ?? 0) + m[0].length <= fee);
   if (fee < 0 || !prices.length) return line;
   const last = prices[prices.length - 1];
-  return line.slice(0, (last.index ?? 0) + last[0].length).trim();
+  const priceEnd = (last.index ?? 0) + last[0].length;
+  // Digits printed between the price and the fee clause belong to the payment; only the clause itself goes.
+  const lead = line.slice(priceEnd, fee);
+  const clause = [...lead.matchAll(/\b(?:includes?|incl\.?|including|plus|with)\b|[+(]/gi)].pop();
+  return line.slice(0, clause ? priceEnd + (clause.index ?? 0) : fee).trim();
 }
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
 
@@ -274,7 +278,11 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       const labelled = NOT_CARD_TENDER_RE.test(line) || CASH_TENDER_RE.test(line);
       // "PAID BY DEBIT ****1111 50.00" names its card, so it is that card's payment; "AMOUNT 30.00 VISA ****1111" repeats a brand but prices the tender above it.
       const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !namesOwnPayment(line);
-      if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
+      if (nonBank && generic) {
+        for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
+        waiting = [];
+        continue;
+      } // the amount of the gift or cash payment above it
       // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a line naming a different brand, different digits, a debit/credit label the card lacks or opening a payment of its own is another payment.
       if (generic && !nonBank && current && current.amount === amount && !conflictingCards([...current.lines, ...waiting, line]) && [...waiting, line].every((l) => repeatsCard(l, current as CardPayment))) {
         current.lines.push(...waiting, line);
@@ -419,7 +427,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   let totalAt = -1;
   const taxLines: { line: string; amount: number }[] = [];
   for (const [i, line] of lines.entries()) {
-    const amounts = moneyIn(line);
+    const amounts = moneyIn(withoutTrailingFee(line));
     // A tip line with nothing written on it still says the receipt has one: the tip is 0 until a number is printed.
     if (!amounts.length && TIP_LABEL_RE.test(line) && out.tip === null) out.tip = 0;
     if (!amounts.length) continue;
@@ -435,8 +443,8 @@ export function parseReceiptText(text: string): ParsedReceipt {
     }
   }
   if (out.total === null) {
-    const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(l) && moneyIn(l).length);
-    if (due) { const amounts = moneyIn(due); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; }
+    const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(l) && moneyIn(withoutTrailingFee(l)).length);
+    if (due) { const amounts = moneyIn(withoutTrailingFee(due)); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; }
   } else {
     confidence.total = 0.85;
   }
