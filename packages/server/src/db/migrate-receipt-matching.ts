@@ -17,7 +17,10 @@ import Database from 'better-sqlite3';
  *  - receipt_matches.review_opened: the automatic match opened the Review item itself (so Undo and
  *    Looks right close that item and never one somebody else opened); card_account_id: a person's
  *    "this number belongs to that account" correction, kept apart from the charge's account so later
- *    saves and rereads do not undo it.
+ *    saves and rereads do not undo it; card_not_in_ledger: the person said the card is on no account
+ *    here (a correction too, so it is kept apart from "no correction"); card_decision and
+ *    card_decision_digits: the strength of a person's pick, confirmation or typing and the digits
+ *    it was about, so a reread that reads the same digits again can restore it.
  *  - receipt_match_rejections: a receipt/charge pair someone undid; automatic matching never links
  *    it again, while a person's own pick still can.
  *  - A trigger deletes a receipt's evidence whenever its match row goes (unmatch, Undo, Change
@@ -35,6 +38,9 @@ export function migrateReceiptMatching(sqlite: Database.Database): void {
   addColumn(sqlite, 'receipts', 'tender', 'TEXT');
   addColumn(sqlite, 'receipt_matches', 'review_opened', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(sqlite, 'receipt_matches', 'card_account_id', 'INTEGER');
+  addColumn(sqlite, 'receipt_matches', 'card_not_in_ledger', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(sqlite, 'receipt_matches', 'card_decision', 'TEXT');
+  addColumn(sqlite, 'receipt_matches', 'card_decision_digits', 'TEXT');
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS receipt_card_evidence (
       receipt_id INTEGER PRIMARY KEY REFERENCES receipts(id) ON DELETE CASCADE,

@@ -13,7 +13,8 @@ export interface ParsedItem {
   taxed: boolean | null;
 }
 
-export type Tender = 'card' | 'cash';
+/** card: one card payment; cash: cash only; other: gift card or store credit only; split: several card payments, which one is whose is left to a person. */
+export type Tender = 'card' | 'cash' | 'other' | 'split';
 export type CardBrand = 'VISA' | 'MASTERCARD' | 'AMEX' | 'DISCOVER';
 export type Wallet = 'APPLE PAY' | 'GOOGLE PAY' | 'SAMSUNG PAY';
 
@@ -32,7 +33,7 @@ export interface ParsedReceipt {
   cardBrand: CardBrand | null;
   /** APPLE PAY, GOOGLE PAY or SAMSUNG PAY when a tender line says the phone paid. */
   wallet: Wallet | null;
-  /** 'card' when a card tender line is printed, 'cash' when only cash was tendered, null when the payment is unreadable. */
+  /** How the receipt was paid, null when the payment is unreadable. */
   tender: Tender | null;
   isRefund: boolean;
   items: ParsedItem[];
@@ -117,6 +118,26 @@ function tenderLines(lines: string[], totalAt: number): string[] {
 
 const isCardTenderLine = (line: string): boolean =>
   TENDER_RE.test(line) && !ITEM_LINE_RE.test(line) && !NOT_CARD_TENDER_RE.test(line);
+
+/**
+ * Card payments in the tender block: a card line carrying an amount starts one, and the amountless
+ * lines after it (masked digits, "APPROVED", a wallet word) belong to it until the next payment of
+ * any kind.
+ */
+function cardPayments(lines: string[]): { amount: number; lines: string[] }[] {
+  const out: { amount: number; lines: string[] }[] = [];
+  let current: { amount: number; lines: string[] } | null = null;
+  for (const line of lines) {
+    const amounts = moneyIn(line);
+    if (amounts.length) {
+      current = isCardTenderLine(line) && !/^\s*(sub)?total\b/i.test(line) ? { amount: amounts[amounts.length - 1], lines: [line] } : null;
+      if (current) out.push(current);
+    } else if (current && (TENDER_RE.test(line) || /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i.test(line)) && !NOT_CARD_TENDER_RE.test(line)) {
+      current.lines.push(line);
+    }
+  }
+  return out;
+}
 
 /** Brand and wallet are read only from lines that look like tender lines, so a product named "Discover" is not a card. */
 function findBrandAndWallet(lines: string[]): { brand: CardBrand | null; wallet: Wallet | null } {
@@ -206,9 +227,10 @@ export function parseReceiptText(text: string): ParsedReceipt {
   let subtotalAt = -1;
   let totalAt = -1;
   const taxLines: { line: string; amount: number }[] = [];
-  const tenderAmounts: { at: number; amount: number }[] = [];
   for (const [i, line] of lines.entries()) {
     const amounts = moneyIn(line);
+    // A tip line with nothing written on it still says the receipt has one: the tip is 0 until a number is printed.
+    if (!amounts.length && /\btips?\b|\bgratuity\b/i.test(line) && out.tip === null && !/\bno\s+tip\b/i.test(line) && !/\btips?\b.*\b(suggest|guide|%)/i.test(line)) out.tip = 0;
     if (!amounts.length) continue;
     const last = amounts[amounts.length - 1];
     if (SUBTOTAL_RE.test(line)) {
@@ -219,22 +241,14 @@ export function parseReceiptText(text: string): ParsedReceipt {
       taxLines.push({ line, amount: last });
     } else if (TOTAL_RE.test(line) && !NOT_TOTAL_RE.test(line) && totalAt < 0) {
       out.total = last; totalAt = i;
-    } else if (isCardTenderLine(line) && !/^\s*(sub)?total\b/i.test(line)) {
-      tenderAmounts.push({ at: i, amount: last });
     }
   }
-  // The card's own line comes after the total; a tender word above it is a product.
-  const charge = tenderAmounts.find((t) => totalAt < 0 || t.at > totalAt);
-  if (charge) out.cardCharge = charge.amount;
   if (out.total === null) {
     const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(l) && moneyIn(l).length);
     if (due) { const amounts = moneyIn(due); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; }
   } else {
     confidence.total = 0.85;
   }
-  if (out.total === null && out.cardCharge !== null) { out.total = out.cardCharge; confidence.total = 0.5; }
-  if (out.cardCharge !== null) confidence.cardCharge = out.total === out.cardCharge ? 0.95 : 0.7;
-  if (out.total !== null && out.total === out.cardCharge) confidence.total = 0.95;
   if (out.subtotal !== null) confidence.subtotal = 0.85;
   if (out.tip !== null) confidence.tip = 0.7;
 
@@ -244,14 +258,37 @@ export function parseReceiptText(text: string): ParsedReceipt {
     confidence.tax = 0.8;
   }
 
+  // Amount, digits and hints are read together, one card payment at a time. Several card payments
+  // (or a card payment that cannot be told apart) leave all of them for a person.
+  const payments = cardPayments(tenderLines(lines, totalAt));
   const paid = tenderLines(lines, totalAt);
-  const four = findLastFour(paid);
-  if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
-
-  const { brand, wallet } = findBrandAndWallet(paid);
+  let brand: CardBrand | null = null;
+  let wallet: Wallet | null = null;
+  if (payments.length === 1) {
+    const only = payments[0];
+    out.cardCharge = only.amount;
+    brand = findBrandAndWallet(only.lines).brand;
+    wallet = findBrandAndWallet(only.lines).wallet;
+    const four = findLastFour(only.lines);
+    if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
+    out.tender = 'card';
+  } else if (payments.length > 1) {
+    out.tender = 'split';
+  } else {
+    // No card line carries an amount: digits or brand on their own still say a card paid.
+    const four = findLastFour(paid);
+    if (four) { out.cardLastFour = four.value; confidence.cardLastFour = four.strong ? 0.9 : 0.6; }
+    ({ brand, wallet } = findBrandAndWallet(paid));
+    out.tender = four || brand || wallet ? 'card'
+      : paid.some((l) => CASH_TENDER_RE.test(l) && moneyIn(l).length) ? 'cash'
+        : paid.some((l) => NOT_CARD_TENDER_RE.test(l) && moneyIn(l).length) ? 'other' : null;
+  }
   out.cardBrand = brand;
   out.wallet = wallet;
-  out.tender = paid.some(isCardTenderLine) || out.cardLastFour !== null ? 'card' : paid.some((l) => CASH_TENDER_RE.test(l) && moneyIn(l).length) ? 'cash' : null;
+  // The card's amount is set before the total fallback and its confidence below.
+  if (out.total === null && out.cardCharge !== null) { out.total = out.cardCharge; confidence.total = 0.5; }
+  if (out.cardCharge !== null) confidence.cardCharge = out.total === out.cardCharge ? 0.95 : 0.7;
+  if (out.total !== null && out.total === out.cardCharge) confidence.total = 0.95;
   if (brand) confidence.cardBrand = 0.7;
   if (wallet) confidence.wallet = 0.8;
 

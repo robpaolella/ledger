@@ -12,7 +12,7 @@ import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
 import { applyFields, replaceItems, resetReading, type FieldValues, type ItemInput } from '../services/receipts.js';
 import { verifiedVision, visionConfig } from '../services/receiptAi.js';
 import {
-  MATCH_AUTO_KEY, attachReceipt, matchReceiptsQuietly, autoMatchOn, confirmReceiptMatch, linkedCardClue, matchContext, possibleDuplicateOf,
+  MATCH_AUTO_KEY, attachReceipt, matchReceiptsQuietly, autoMatchOn, confirmReceiptMatch, linkedCardClue, matchContext, pendingLooks, possibleDuplicateOf,
   receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
 } from '../services/receiptMatch.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
@@ -265,6 +265,11 @@ router.put('/reader', requireRole('admin'), (req: Request, res: Response) => {
   res.json({ data: { builtIn: true, visionModel: getConfig(sqlite, 'receipts.vision_model') || null, pending: pendingReads() } });
 });
 
+
+// GET /api/receipts/looks — automatic matches still waiting for "Looks right" or Undo, for Review (each undoes with POST /:id/unmatch)
+router.get('/looks', (_req: Request, res: Response) => {
+  res.json({ data: pendingLooks(sqlite) });
+});
 
 // GET /api/receipts/settings — Settings > Receipts (anyone signed in can read)
 router.get('/settings', (_req: Request, res: Response) => {

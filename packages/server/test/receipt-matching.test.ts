@@ -642,14 +642,35 @@ describe('what the review of the first version found', () => {
     expect(suggestionsFor(db, hotel).map((c) => c.transactionId)).not.toContain(far);
   });
 
-  it('does not attach an exact charge by itself while the receipt has a tip line and no card tender line', () => {
+  it('never attaches by itself while the receipt has a tip line, however it is filled in, and suggests the charge from the total up', () => {
     const a = account('Sample Checking');
-    const t = charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
-    const open = receipt({ tip: 0, digits: null });
+    const exact = charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const tipped = charge(a, '2026-12-19', 31.0, 'SAMPLE TACOS');
+    for (const fields of [{ tip: 0 }, { tip: 0, cardCharge: 25.7 }, { tip: 4 }]) {
+      const r = receipt({ digits: null, ...fields });
+      expect(run().matched, JSON.stringify(fields)).toBe(0);
+      expect(suggestionsFor(db, r).map((c) => c.transactionId)).toEqual([exact, tipped]);
+      expect(stageOf(db, r, { today: TODAY })).toEqual({ stage: 'needs', reason: 'pick' });
+      db.prepare('DELETE FROM receipts WHERE id = ?').run(r);
+    }
+  });
+
+  it('shows an adjusted amount only when the store or the card also fits', () => {
+    const a = account('Sample Checking');
+    charge(a, '2026-12-19', 90.0, 'UNRELATED MERCHANT');
+    const hotel = receipt({ store: 'Sample Hotel', total: 100.0, digits: null });
+    expect(suggestionsFor(db, hotel)).toEqual([]);
+    expect(stageOf(db, hotel, { today: TODAY })).toEqual({ stage: 'waiting', reason: 'waiting_for_bank' });
+  });
+
+  it('leaves a receipt paid by several cards, or by gift card only, for a person', () => {
+    const a = account('Sample Checking');
+    charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const split = receipt({ digits: null, tender: 'split' });
+    const gift = receipt({ digits: null, tender: 'other', date: '2026-12-18', store: 'Sample Tacos' });
     expect(run().matched).toBe(0);
-    db.prepare('UPDATE receipts SET card_charge = 25.7 WHERE id = ?').run(open);
-    expect(run().matched).toBe(1);
-    expect(matchOf(open)?.t).toBe(t);
+    expect(stageOf(db, split, { today: TODAY })).toEqual({ stage: 'needs', reason: 'split_tender' });
+    expect(stageOf(db, gift, { today: TODAY })).toEqual({ stage: 'needs', reason: 'not_card' });
   });
 
   it('flags a second photo of an already matched purchase instead of linking it to a lookalike charge', () => {
@@ -676,5 +697,89 @@ describe('what the review of the first version found', () => {
     const fresh = receipt({ date: '2026-10-21', digits: null }); // 60 days: still looked for
     expect(run().matched).toBe(1);
     expect(matchOf(fresh)?.t).toBe(t);
+  });
+
+  it('flags two photos of one purchase before any charge posts, and once one charge arrives, but not two different cards', () => {
+    const a = account('Sample Checking');
+    const first = receipt({ digits: null });
+    const second = receipt({ digits: null, store: 'SAMPLE TACOS' });
+    expect(stageOf(db, first, { today: TODAY })).toEqual({ stage: 'needs', reason: 'possible_duplicate' });
+    charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    expect(run().matched).toBe(0); // the tie rule holds both back
+    expect(stageOf(db, second, { today: TODAY })).toEqual({ stage: 'needs', reason: 'possible_duplicate' });
+
+    // The same store, day and amount on a clearly different card is a different purchase.
+    db.prepare('DELETE FROM receipts').run();
+    const mine = receipt({ digits: '1111' });
+    const yours = receipt({ digits: '2222' });
+    expect(stageOf(db, mine, { today: TODAY }).reason).not.toBe('possible_duplicate');
+    expect(stageOf(db, yours, { today: TODAY }).reason).not.toBe('possible_duplicate');
+  });
+
+  it('lets a different card\'s receipt attach even though a lookalike one already took a charge', () => {
+    const a = account('Sample Checking');
+    charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const mine = receipt({ digits: '1111' });
+    run();
+    expect(matchOf(mine)).toBeDefined();
+    const yours = receipt({ digits: '2222' });
+    const t2 = charge(a, '2026-12-20', 25.7, 'SAMPLE TACOS');
+    expect(run().matched).toBe(1);
+    expect(matchOf(yours)?.t).toBe(t2);
+  });
+
+  it('does not let a same-store receipt from outside the date window rival a charge', () => {
+    const a = account('Sample Checking');
+    const t = charge(a, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    receipt({ date: '2026-11-25', digits: null }); // still inside the 60-day look-back, 24 days before the charge
+    const mine = receipt({ date: '2026-12-18', digits: null });
+    expect(run().matched).toBe(1);
+    expect(matchOf(mine)?.t).toBe(t);
+    const inWindow = charge(a, '2026-12-22', 8.0, 'SAMPLE TACOS');
+    const near = receipt({ date: '2026-12-21', total: 8.0, digits: null });
+    const rival = receipt({ date: '2026-12-20', total: 8.0, digits: null });
+    expect(run().matched).toBe(0); // both are in the window of that charge: a tie
+    expect([near, rival, inWindow].every((n) => n > 0)).toBe(true);
+  });
+
+  it('keeps "a card not in Ledger" through Looks right and rereads, and teaches no account', () => {
+    const john = account("John's Visa", '4416');
+    charge(john, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const r = receipt({ digits: '6650' });
+    run();
+    rejectCardLink(db, r, { accountId: null });
+    expect(linkedCardClue(db, r)).toEqual({ clue: 'new', accountId: null, accountName: null, how: null });
+    expect(confirmReceiptMatch(db, r, 1)).toBe(true);
+    expect(evidenceOf(r)).toBeUndefined();
+    db.prepare("UPDATE receipts SET card_last_four = '7777' WHERE id = ?").run(r);
+    refreshEvidence(db, r);
+    expect(evidenceOf(r)).toBeUndefined();
+    expect(db.prepare('SELECT account_id AS a FROM receipt_card_refusals').all()).toEqual([{ a: john }]);
+  });
+
+  it('restores a pick or confirmation when a reread reads the same digits, and a hint-free typed brand after a reread', () => {
+    const john = account("John's Visa", '4416');
+    const t = charge(john, '2026-12-19', 25.7, 'POS 8841');
+    const r = receipt({ digits: '6650', brand: 'VISA' });
+    attachReceipt(db, r, t, { by: 'manual' });
+    expect(clue('6650', john)).toBe('match');
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'builtin')").run(r);
+    resetReading(db, r);
+    expect(clue('6650', john)).toBe('new');
+    db.prepare("UPDATE receipts SET card_last_four = '6650' WHERE id = ?").run(r); // the reread read the same digits
+    refreshEvidence(db, r);
+    expect(evidenceOf(r)).toEqual({ a: john, d: '6650', how: 'picked' });
+    db.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(r); // discarded again, then read differently
+    db.prepare("UPDATE receipts SET card_last_four = '9999' WHERE id = ?").run(r); // different digits do not inherit the pick
+    refreshEvidence(db, r);
+    expect(evidenceOf(r)?.how).toBe('auto');
+
+    const typed = receipt({ digits: '4416', typedDigits: true, brand: 'VISA', date: '2026-12-10', total: 8.0 });
+    const t2 = charge(john, '2026-12-10', 8.0, 'POS 1');
+    attachReceipt(db, typed, t2, { by: 'manual' });
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardBrand', 'builtin')").run(typed);
+    db.prepare("UPDATE receipts SET card_brand = NULL WHERE id = ?").run(typed);
+    resetReading(db, typed);
+    expect((db.prepare('SELECT brand FROM receipt_card_evidence WHERE receipt_id = ?').get(typed) as { brand: string | null }).brand).toBeNull();
   });
 });

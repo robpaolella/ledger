@@ -119,7 +119,9 @@ router.get('/count', (req: Request, res: Response) => {
     const open = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open'").get() as { n: number }).n;
     const assignedToMe = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open' AND assignee_id = ?").get(req.user!.userId) as { n: number }).n;
     const unassigned = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open' AND assignee_id IS NULL").get() as { n: number }).n;
-    res.json({ data: { open, assignedToMe, unassigned } });
+    // Automatic receipt matches still waiting for a look; they count even when no Review item of their own exists.
+    const receiptLooks = (sqlite.prepare("SELECT COUNT(*) AS n FROM receipt_matches WHERE matched_by = 'auto'").get() as { n: number }).n;
+    res.json({ data: { open, assignedToMe, unassigned, receiptLooks } });
   } catch (err) {
     console.error('GET /reviews/count error:', err);
     res.status(500).json({ error: 'Failed to count reviews' });

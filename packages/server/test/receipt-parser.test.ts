@@ -131,4 +131,20 @@ describe('parseReceiptText tender', () => {
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 4.00', 'CASH 5.00', 'CHANGE 1.00'].join('\n'))).toMatchObject({ tender: 'cash', cardCharge: null, cardLastFour: null });
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 4.00'].join('\n')).tender).toBeNull();
   });
+
+  it('keeps amount, digits and brand together for the one card that paid, whatever else was tendered', () => {
+    const r = parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'GIFT CARD 30.00', 'MASTERCARD ****2222 50.00'].join('\n'));
+    expect(r).toMatchObject({ cardCharge: 50, cardBrand: 'MASTERCARD', cardLastFour: '2222', tender: 'card' });
+  });
+
+  it('leaves several card payments to a person rather than pairing one amount with another card\'s digits', () => {
+    const r = parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'VISA 50.00', 'MASTERCARD ****2222 30.00'].join('\n'));
+    expect(r).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null, cardBrand: null });
+  });
+
+  it('calls a gift-card-only payment something other than a card, and sees a blank tip line', () => {
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 4.00', 'GIFT CARD 4.00'].join('\n')).tender).toBe('other');
+    expect(parseReceiptText(['SAMPLE GRILL', '12/19/2026', 'SUBTOTAL 20.00', 'TIP ________', 'TOTAL 20.00', 'VISA ****0099 20.00'].join('\n'))).toMatchObject({ tip: 0, cardCharge: 20 });
+    expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'TOTAL 4.00', 'VISA ****0099 4.00'].join('\n')).tip).toBeNull();
+  });
 });

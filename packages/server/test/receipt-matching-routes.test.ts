@@ -63,6 +63,7 @@ beforeAll(async () => {
   app.use(express.json());
   app.use('/api', authenticate);
   app.use('/api/receipts', (await import('../src/routes/receipts.js')).default);
+  app.use('/api/reviews', (await import('../src/routes/reviews.js')).default);
   app.use('/api/transactions', (await import('../src/routes/transactions.js')).default);
   app.use((await import('../src/middleware/errorHandler.js')).errorHandler);
   server = app.listen(0);
@@ -238,5 +239,48 @@ describe('what the review of the first version found', () => {
     matchReceiptsQuietly(sqlite);
     const detail = await call('viewer', 'GET', `/api/receipts/${r}`);
     expect(detail.body.data).toMatchObject({ match: { matchedBy: 'auto', needsLook: true, reviewOpened: false } });
+  });
+
+  const categorized = (accountId: number, amount = 25.7): number => {
+    const t = charge(accountId, '2026-12-19', amount, 'SAMPLE TACOS');
+    sqlite.prepare('UPDATE transactions SET category_id = (SELECT id FROM categories LIMIT 1) WHERE id = ?').run(t);
+    return t;
+  };
+
+  it('lists an automatic match for Review and counts it even after the charge\'s other Review item is resolved', async () => {
+    const t = categorized(johnVisa);
+    sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note) VALUES (?, 'open', 'manual', 'Check this one')").run(t);
+    const r = receipt({ digits: null });
+    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
+    matchReceiptsQuietly(sqlite);
+    expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
+    expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: r, transactionId: t, storeName: 'Sample Tacos', reviewOpened: false }]);
+    expect((await call('viewer', 'GET', '/api/reviews/count')).body.data).toMatchObject({ open: 0, receiptLooks: 1 });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
+    expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toEqual([]);
+  });
+
+  it('never closes a Review item a person flagged after the match opened its own', async () => {
+    const t = categorized(johnVisa);
+    const r = receipt({ digits: null });
+    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
+    matchReceiptsQuietly(sqlite);
+    expect(sqlite.prepare('SELECT review_opened AS o FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ o: 1 });
+    const flagged = await call('editor', 'POST', '/api/reviews/flag', { transactionId: t, note: 'is this the right category?' });
+    expect(flagged.status).toBe(201);
+    await call('editor', 'POST', `/api/receipts/${r}/confirm`, {});
+    await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {});
+    expect(sqlite.prepare('SELECT status, note, assignee_id IS NOT NULL AS assigned FROM transaction_reviews WHERE transaction_id = ?').get(t))
+      .toEqual({ status: 'open', note: 'is this the right category?', assigned: 1 });
+  });
+
+  it('keeps "a card not in Ledger" in the detail, through Looks right', async () => {
+    const t = categorized(johnVisa);
+    const r = receipt({ digits: '6650' });
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    await call('editor', 'POST', `/api/receipts/${r}/not-this-card`, { accountId: null });
+    const confirmed = await call('editor', 'POST', `/api/receipts/${r}/confirm`, {});
+    expect(confirmed.body.data).toMatchObject({ match: { card: { clue: 'new', accountId: null, accountName: null } } });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
   });
 });
