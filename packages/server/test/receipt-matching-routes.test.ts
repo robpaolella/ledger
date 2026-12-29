@@ -333,5 +333,21 @@ describe('what the review of the first version found', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals WHERE account_id = ?').get(janeVisa)).toEqual({ n: 1 });
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ n: 0 });
   });
+
+  it('shows in the receipt detail and /looks only what the match still teaches, across a second receipt confirming the number', async () => {
+    const t = categorized(johnVisa);
+    const first = receipt({ digits: '6650', date: '2026-12-19' });
+    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
+    matchReceiptsQuietly(sqlite);
+    const noted = { lastFour: '6650', accountId: johnVisa, accountName: "John's Visa" };
+    expect((await call('viewer', 'GET', `/api/receipts/${first}`)).body.data).toMatchObject({ match: { clues: { noted } } });
+    expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: first, noted: { lastFour: '6650', accountName: "John's Visa" } }]);
+    const t2 = charge(johnVisa, '2026-12-10', 8, 'POS 2');
+    const second = receipt({ digits: '6650', date: '2026-12-10', total: 8 });
+    await call('editor', 'POST', `/api/receipts/${second}/match`, { transactionId: t2 });
+    expect((await call('viewer', 'GET', `/api/receipts/${first}`)).body.data).toMatchObject({ match: { clues: { noted: null } } });
+    expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: first, noted: null }]);
+    expect(sqlite.prepare('SELECT status FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'open' });
+  });
 });
 
