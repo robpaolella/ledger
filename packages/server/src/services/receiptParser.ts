@@ -114,7 +114,7 @@ const CASH_TENDER_RE = new RegExp(`^\\s*${PAID_BY}cash\\b(?!\\s*back)`, 'i');
  * for what the card paid. Without a total line the whole text is searched.
  */
 function tenderLines(lines: string[], totalAt: number): string[] {
-  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map(withoutLabelledIds).filter(Boolean);
+  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map(withoutLabelledIds).filter((l) => l && !isFeeRow(l));
 }
 
 const isCardTenderLine = (line: string): boolean =>
@@ -163,8 +163,15 @@ const isMaskedCardLine = (line: string): boolean =>
 const isNonBankLabel = (line: string): boolean => NON_BANK_LABEL_RE.test(line) || CASH_TENDER_RE.test(line);
 /** A priced row that says only CARD ("CARD 50.00"): a payment, unlike "CARD PROCESSING FEE 2.00". */
 const isBareCardRow = (line: string): boolean => /^\s*card\s*:?\s*(?=-?\$?\s?\d)/i.test(line);
-/** A fee or surcharge row is neither a payment nor the end of one, whatever card words it carries. */
+/**
+ * A fee or surcharge row is neither a payment nor the end of one, whatever card or payment words it carries,
+ * and never a source of digits. Only the text before its amount counts, so "CASH 80.00 INCLUDES SERVICE CHARGE" is still cash.
+ */
 const FEE_ROW_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
+function isFeeRow(line: string): boolean {
+  const at = line.search(new RegExp(MONEY));
+  return FEE_ROW_RE.test(at < 0 ? line : line.slice(0, at)) && !CASH_TENDER_RE.test(line) && !NOT_CARD_TENDER_RE.test(line);
+}
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
 
 /** Every brand and every masked number a line names, not just the first. */
@@ -237,6 +244,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
   let nonBank = false;
   let sawNonBank: 'cash' | 'other' | null = null;
   let waiting: string[] = [];
+  const giftDigits = new Set<string>();
   const settle = (): void => {
     if (!waiting.length) return;
     if (current) {
@@ -251,7 +259,6 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
   for (const raw of lines) {
     const line = withoutLabelledIds(raw);
     if (!line) continue;
-    if (FEE_ROW_RE.test(line) && !GENERIC_AMOUNT_RE.test(line) && !namesOwnPayment(line)) continue;
     const amounts = moneyIn(line);
     if (amounts.length) {
       const amount = amounts[amounts.length - 1];
@@ -282,7 +289,9 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
         continue;
       }
       // A bare "CARD 30.00" under a gift or cash payment is that payment's own detail, not a bank payment.
-      if (nonBank && !labelled && isBareCardRow(line) && !isCardTenderLine(line) && !isMaskedCardLine(line) && !namesOwnPayment(line)) continue;
+      if (nonBank && !labelled && !isCardTenderLine(line) && !namesOwnPayment(line) && (isBareCardRow(line) || isMaskedCardLine(line))
+        && identitiesIn(line).digits.every((d) => giftDigits.has(d))) continue;
+      if (labelled) for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
       settle();
       nonBank = false;
       current = null;
@@ -291,6 +300,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       else if (labelled) { nonBank = true; sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
     } else if (isNonBankLabel(line)) {
       // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.
+      for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
       settle();
       current = null;
       nonBank = true;
