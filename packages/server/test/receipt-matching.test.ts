@@ -568,7 +568,7 @@ describe('what has to agree', () => {
     const paid = charge(a, '2026-12-19', 52, 'SAMPLE TACOS');
     const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 50.00 N', 'TOTAL 52.00 INCLUDES SERVICE CHARGE 2.00', 'VISA ****1111'].join('\n'));
     expect(parsed).toMatchObject({ total: 52, cardCharge: null, cardLastFour: '1111' });
-    const r = receipt({ date: '2026-12-19', total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
+    const r = receipt({ date: '2026-12-19', total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour ?? undefined });
     expect(run().matched).toBe(1);
     expect(matchOf(r)?.t).toBe(paid);
   });
