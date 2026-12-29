@@ -766,7 +766,8 @@ describe('what the review of the first version found', () => {
     const near = receipt({ date: '2026-12-21', total: 8.0, digits: null });
     const rival = receipt({ date: '2026-12-20', total: 8.0, digits: null });
     expect(run().matched).toBe(0); // both are in the window of that charge: a tie
-    expect([near, rival, inWindow].every((n) => n > 0)).toBe(true);
+    expect([matchOf(near), matchOf(rival)]).toEqual([undefined, undefined]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches WHERE transaction_id = ?').get(inWindow)).toEqual({ n: 0 });
   });
 
   it('keeps "a card not in Ledger" through Looks right and rereads, and teaches no account', () => {
