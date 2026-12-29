@@ -111,7 +111,7 @@ const CASH_TENDER_RE = new RegExp(`^\\s*${PAID_BY}cash\\b(?!\\s*back)`, 'i');
 /**
  * The lines from the first tender after the total on: brand, digits, wallet and the charged amount
  * all come from there, so a product line such as "VISA GIFT CARD" above the total cannot stand in
- * for what the card paid. Without a total line the whole text is searched.
+ * for what the card paid. Without a total or amount-due line the whole text is searched.
  */
 function tenderLines(lines: string[], totalAt: number): string[] {
   return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map((l) => withoutTrailingFee(withoutLabelledIds(l))).filter((l) => l && !isFeeRow(l));
@@ -181,8 +181,10 @@ function withoutTrailingFee(line: string): string {
   const priceEnd = (last.index ?? 0) + last[0].length;
   // Digits printed between the price and the fee clause belong to the payment, a parenthesized mask included; only the clause itself goes.
   const lead = line.slice(priceEnd, fee);
-  const clause = [...lead.matchAll(/\b(?:includes?|incl\.?|including|plus|with)\b|\+|\((?![^)]*\d{4})/gi)].pop();
-  return line.slice(0, clause ? priceEnd + (clause.index ?? 0) : fee).trim();
+  const digitsEnd = Math.max(0, ...[...lead.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((d) => (d.index ?? 0) + d[0].length));
+  // The note opens at its first connector, and a connector before the card's digits ("WITH CARD (****1111)") is part of the payment, not the note.
+  const clause = /\b(?:includes?|incl\.?|including|plus|with)\b|\+|\((?![^)]*\d{4})/i.exec(lead.slice(digitsEnd));
+  return line.slice(0, clause ? priceEnd + digitsEnd + clause.index : fee).trim();
 }
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
 
@@ -328,7 +330,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       settle();
       current = null;
       nonBank = true;
-      pendingPrice = true;
+      pendingPrice = !CASH_TENDER_RE.test(line);
       sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other';
     } else if (namesOwnPayment(line) || ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line)))) {
       // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with that payment.
@@ -452,9 +454,10 @@ export function parseReceiptText(text: string): ParsedReceipt {
       out.total = last; totalAt = i;
     }
   }
+  let tenderAfter = totalAt;
   if (out.total === null) {
     const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(withoutTrailingFee(l)) && !isFeeRow(withoutTrailingFee(l)) && moneyIn(withoutTrailingFee(l)).length);
-    if (due) { const amounts = moneyIn(withoutTrailingFee(due)); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; }
+    if (due) { const amounts = moneyIn(withoutTrailingFee(due)); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; tenderAfter = lines.indexOf(due); }
   } else {
     confidence.total = 0.85;
   }
@@ -469,8 +472,8 @@ export function parseReceiptText(text: string): ParsedReceipt {
 
   // Amount, digits and hints are read together, one card payment at a time. Several card payments
   // (or a card payment that cannot be told apart) leave all of them for a person.
-  const { payments, nonBank } = cardPayments(tenderLines(lines, totalAt));
-  const paid = tenderLines(lines, totalAt);
+  const { payments, nonBank } = cardPayments(tenderLines(lines, tenderAfter));
+  const paid = tenderLines(lines, tenderAfter);
   let brand: CardBrand | null = null;
   let wallet: Wallet | null = null;
   if (payments.length === 1 && !payments[0].ambiguous) {
