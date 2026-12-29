@@ -174,7 +174,8 @@ function candidatesIn(rows: TxnRow[], r: ReceiptRow, ctx: MatchContext, auto: bo
     const brandHint = !!r.card_brand && (ctx.book.brands.get(t.account_id)?.has(r.card_brand) ?? false);
     out.push({
       transactionId: t.id, accountId: t.account_id, date: t.date, amount: t.amount, tipSuggestion, adjusted, card, store, walletHint, brandHint,
-      eligible: exact && !notAuto && card !== 'conflict' && (card === 'match' || store),
+      // A credit is a refund only at the store that issued it; the same account's unrelated credit is never enough.
+      eligible: exact && !notAuto && card !== 'conflict' && (refund ? store : card === 'match' || store),
     });
   }
   return out;

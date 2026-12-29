@@ -185,5 +185,12 @@ describe('parseReceiptText tender', () => {
     expect(parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', 'GIFT CARD 30.00', 'VISA ****1111 50.00'].join('\n')))
       .toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
   });
+
+  it('keeps an amount printed on a later line with its own gift or bank payment', () => {
+    const slip = (...tender: string[]) => parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', ...tender].join('\n'));
+    expect(slip('GIFT CARD', 'CARD ****1234', 'AMOUNT 80.00')).toMatchObject({ tender: 'other', cardLastFour: null, cardCharge: null });
+    expect(slip('VISA ****1111', 'GIFT CARD', 'AMOUNT 30.00')).toMatchObject({ tender: 'split', cardLastFour: null, cardCharge: null });
+    expect(slip('GIFT CARD 30.00', 'DEBIT ****1111', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+  });
 });
 

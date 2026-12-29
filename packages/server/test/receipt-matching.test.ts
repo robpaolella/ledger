@@ -410,6 +410,18 @@ describe('what has to agree', () => {
     expect(matchOf(r)?.t).toBe(back);
   });
 
+  it('keeps an unrelated credit on the same card out of a refund, while a credit at the store attaches and the credit stays a manual pick', () => {
+    const a = account('Sample Checking', '6650');
+    const unrelated = charge(a, '2026-12-19', -25.7, 'PAYROLL ADJUSTMENT');
+    const r = receipt({ refund: true });
+    expect(run().matched).toBe(0);
+    expect(matchOf(r)).toBeUndefined();
+    expect(suggestionsFor(db, r).map((c) => c.transactionId)).toEqual([unrelated]);
+    const genuine = charge(a, '2026-12-19', -25.7, 'SAMPLE TACOS');
+    expect(run().matched).toBe(1);
+    expect(matchOf(r)?.t).toBe(genuine);
+  });
+
   it('stops looking 60 days after the purchase and leaves the receipt in Needs you after 14', () => {
     const a = account('Sample Checking');
     charge(a, '2026-10-05', 25.7, 'SAMPLE TACOS');

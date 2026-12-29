@@ -13,7 +13,7 @@ export interface ParsedItem {
   taxed: boolean | null;
 }
 
-/** card: one card payment; cash: cash only; other: gift card or store credit only; split: several card payments, which one is whose is left to a person. */
+/** card: one bank card payment; cash: cash only; other: gift card or store credit only; split: several payments, or a bank card beside a gift or cash payment without its own amount, which one is whose is left to a person. */
 export type Tender = 'card' | 'cash' | 'other' | 'split';
 export type CardBrand = 'VISA' | 'MASTERCARD' | 'AMEX' | 'DISCOVER';
 export type Wallet = 'APPLE PAY' | 'GOOGLE PAY' | 'SAMSUNG PAY';
@@ -130,6 +130,7 @@ const brandOf = (lines: string[]): CardBrand | null => {
   return null;
 };
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
+const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(?=.*(?:\bcard\b|\bcredit\b|\bcertificate\b|\bmemo\b))|^\s*cash\b(?!\s*back)/i;
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i;
 
 /**
@@ -144,7 +145,7 @@ function cardPayments(lines: string[]): CardPayment[] {
   const out: CardPayment[] = [];
   let current: CardPayment | null = null;
   let nonBank = false;
-  let sawNonBankAmount = false;
+  let sawNonBank = false;
   let waiting: string[] = [];
   const settle = (): void => {
     if (!waiting.length) return;
@@ -176,14 +177,22 @@ function cardPayments(lines: string[]): CardPayment[] {
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
       if (isCardTenderLine(line)) { current = { amount, lines: [line], ambiguous: false }; out.push(current); }
-      else { nonBank = NOT_CARD_TENDER_RE.test(line) || CASH_TENDER_RE.test(line); sawNonBankAmount ||= nonBank; }
+      else { nonBank = NOT_CARD_TENDER_RE.test(line) || CASH_TENDER_RE.test(line); sawNonBank ||= nonBank; }
+    } else if (NON_BANK_LABEL_RE.test(line)) {
+      // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.
+      settle();
+      current = null;
+      nonBank = true;
+      sawNonBank = true;
     } else if ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line))) {
-      if (!NOT_CARD_TENDER_RE.test(line)) waiting.push(line);
+      // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with that payment.
+      if (nonBank && TENDER_RE.test(line)) nonBank = false;
+      waiting.push(line);
     }
   }
   settle();
   // A card line with no amount of its own beside a gift or cash payment cannot be said to have paid the grand total.
-  if (sawNonBankAmount) for (const p of out) if (p.amount === null) p.ambiguous = true;
+  if (sawNonBank) for (const p of out) if (p.amount === null) p.ambiguous = true;
   return out;
 }
 
@@ -326,7 +335,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   } else {
     // No card line carries an amount: a cash or gift-card payment settles what paid it, otherwise digits or a brand on their own still say a card paid.
     const cash = paid.some((l) => CASH_TENDER_RE.test(l) && moneyIn(l).length);
-    const other = paid.some((l) => NOT_CARD_TENDER_RE.test(l) && moneyIn(l).length);
+    const other = paid.some((l) => NOT_CARD_TENDER_RE.test(l) && (moneyIn(l).length || NON_BANK_LABEL_RE.test(l)));
     if (cash || other) {
       out.tender = cash ? 'cash' : 'other';
     } else {
