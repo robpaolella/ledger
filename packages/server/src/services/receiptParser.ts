@@ -105,7 +105,7 @@ const ITEM_LINE_RE = /\d\.\d{2}\s*-?\s+[A-Za-z]$|\s[A-Za-z]\s+-?\$?\d+\.\d{2}$|^
 
 /** A gift card or store credit is a payment, not the card that paid the rest. */
 const NOT_CARD_TENDER_RE = /\bgift\b|store\s*credit|\bcredit\s+memo\b/i;
-const PAID_BY = '(?:(?:paid|payment|tendered?)\\s+(?:by|with|via)\\s+)?';
+const PAID_BY = '(?:(?:paid|payment|tendered?)\\s+(?:(?:by|with|via)\\s+)?)?';
 const CASH_TENDER_RE = new RegExp(`^\\s*${PAID_BY}cash\\b(?!\\s*back)`, 'i');
 
 /**
@@ -215,10 +215,11 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       // "PAID BY DEBIT ****1111 50.00" names its card, so it is that card's payment; "AMOUNT 30.00 VISA ****1111" repeats a brand but prices the tender above it.
       const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !namesOwnPayment(line);
       if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
-      // The same amount printed again for the card just priced is that payment, not a second one; a different card still conflicts.
-      if (generic && !waiting.length && !nonBank && current && current.amount === amount) {
-        if (conflictingCards([...current.lines, line])) current.ambiguous = true;
-        current.lines.push(line);
+      // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a different card still conflicts.
+      if (generic && !nonBank && current && current.amount === amount) {
+        if (conflictingCards([...current.lines, ...waiting, line])) current.ambiguous = true;
+        current.lines.push(...waiting, line);
+        waiting = [];
         continue;
       }
       if (waiting.length && generic) {
