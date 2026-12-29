@@ -163,6 +163,8 @@ const isMaskedCardLine = (line: string): boolean =>
 const isNonBankLabel = (line: string): boolean => NON_BANK_LABEL_RE.test(line) || CASH_TENDER_RE.test(line);
 /** A priced row that says only CARD ("CARD 50.00"): a payment, unlike "CARD PROCESSING FEE 2.00". */
 const isBareCardRow = (line: string): boolean => /^\s*card\s*:?\s*(?=-?\$?\s?\d)/i.test(line);
+/** A fee or surcharge row is neither a payment nor the end of one, whatever card words it carries. */
+const FEE_ROW_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
 
 /** Every brand and every masked number a line names, not just the first. */
@@ -249,6 +251,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
   for (const raw of lines) {
     const line = withoutLabelledIds(raw);
     if (!line) continue;
+    if (FEE_ROW_RE.test(line) && !GENERIC_AMOUNT_RE.test(line) && !namesOwnPayment(line)) continue;
     const amounts = moneyIn(line);
     if (amounts.length) {
       const amount = amounts[amounts.length - 1];
@@ -278,13 +281,13 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
         waiting = [];
         continue;
       }
-      // A fee on a card-named row ("CARD PROCESSING FEE 2.00") is not the payment, and does not end the heading above it.
-      if (!generic && !labelled && !nonBank && !current && waiting.length && /^\s*card\b/i.test(line) && !isBareCardRow(line) && !isMaskedCardLine(line)) continue;
+      // A bare "CARD 30.00" under a gift or cash payment is that payment's own detail, not a bank payment.
+      if (nonBank && !labelled && isBareCardRow(line) && !isCardTenderLine(line) && !isMaskedCardLine(line) && !namesOwnPayment(line)) continue;
       settle();
       nonBank = false;
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
-      if (isCardTenderLine(line) || isMaskedCardLine(line) || namesOwnPayment(line) || isBareCardRow(line)) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
+      if (!labelled && (isCardTenderLine(line) || isMaskedCardLine(line) || namesOwnPayment(line) || isBareCardRow(line))) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
       else if (labelled) { nonBank = true; sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
     } else if (isNonBankLabel(line)) {
       // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.
