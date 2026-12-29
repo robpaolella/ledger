@@ -20,6 +20,7 @@ import { approveAllText } from '../lib/approveAll';
 import { getCategoryEmoji, useCategoryEmojis } from '../lib/categoryMeta';
 import { useToast } from '../context/ToastContext';
 import { useAuth } from '../context/AuthContext';
+import RefundSection from '../components/RefundSection';
 
 interface Txn {
   id: number; date: string; description: string; amount: number;
@@ -44,7 +45,7 @@ interface Category { id: number; group_name: string; sub_name: string; display_n
 type DateFilter = 'all' | '7' | '30' | 'month' | 'older';
 
 const DATE_DEFS: [DateFilter, string][] = [['all', 'All dates'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['month', 'This month'], ['older', 'Older than 30 days']];
-const REASON_LABEL: Record<string, string> = { auto_uncategorized: 'Uncategorized merchant', auto_low_confidence: 'Low-confidence category', manual: 'Marked to review' };
+const REASON_LABEL: Record<string, string> = { auto_uncategorized: 'Uncategorized merchant', auto_low_confidence: 'Low-confidence category', manual: 'Marked to review', possible_refund: 'Possible refund' };
 const AV_COLOR: Record<string, string> = {
   A: '--c-orange', J: '--c-violet', M: '--c-amber', C: '--c-blue', H: '--c-amber', D: '--c-violet',
   N: '--c-teal', L: '--c-teal', S: '--c-amber', W: '--c-blue', V: '--c-blue', B: '--c-violet',
@@ -216,7 +217,7 @@ export default function ReviewsPage() {
 
   const shown = rows.filter((r) => passDate(r.transaction.date) && passUser(r) && passSearch(r));
   const anyFilter = period !== null || dateFilter !== 'all' || selUsers.size > 0 || q !== '';
-  const approveText = approveAllText(shown.map((r) => ({ categorized: !r.needsCategory })));
+  const approveText = approveAllText(shown.map((r) => ({ categorized: !r.needsCategory, asking: r.reason === 'possible_refund' })));
   const shownTotal = shown.reduce((s, r) => s + Math.abs(r.transaction.amount), 0);
   const userCount = useMemo(() => { const m = new Map<number, number>(); for (const r of rows) { const k = r.assignee?.id ?? UNASSIGNED; m.set(k, (m.get(k) ?? 0) + 1); } return m; }, [rows]);
   const unassignedCount = userCount.get(UNASSIGNED) ?? 0;
@@ -606,11 +607,15 @@ export default function ReviewsPage() {
                 onBlur={() => { if (canEdit && (d.note ?? '') !== detailNote) { saveTxnNote(d, detailNote).then(() => refetchDetail(d.id)); } }}
                 placeholder="Add a note…" className="w-full min-h-[64px] resize-y p-3 rounded-[11px] bg-surface-2 border border-line text-content text-sm outline-none mb-5" />
 
+              <RefundSection txnId={d.id} creditAmount={d.amount} canEdit={canEdit} refreshKey={`${d.category?.id ?? 0}:${d.review?.status ?? ''}`}
+                onChanged={async () => { notifyChanged(); load({ silent: true }); await refetchDetail(d.id); }}
+                onOpenTransaction={(id) => openPanel(id)} />
+
               {canEdit && (
                 <div className="rounded-[12px] border p-3 mb-5" style={{ borderColor: d.needsReview ? 'color-mix(in srgb, var(--warning) 45%, var(--line))' : 'var(--line)', background: d.needsReview ? 'color-mix(in srgb, var(--warning) 8%, transparent)' : 'transparent' }}>
                   <div className="flex items-center justify-between gap-2 mb-3">
                     <span className="text-[13px] font-semibold" style={{ color: d.needsReview ? 'var(--warning)' : 'var(--text-2)' }}>{d.needsReview ? (REASON_LABEL[d.review?.reason ?? ''] ?? 'Marked to review') : 'No review needed'}</span>
-                    {d.needsReview && <button onClick={(e) => { reviewedFrom.current = e.currentTarget.closest<HTMLElement>('[role=dialog]'); resolve([d.id]); }} className="h-8 max-md:h-11 px-3 rounded-lg bg-primary text-on-primary font-bold text-[13px] shrink-0">Mark reviewed</button>}
+                    {d.needsReview && d.review?.reason !== 'possible_refund' && <button onClick={(e) => { reviewedFrom.current = e.currentTarget.closest<HTMLElement>('[role=dialog]'); resolve([d.id]); }} className="h-8 max-md:h-11 px-3 rounded-lg bg-primary text-on-primary font-bold text-[13px] shrink-0">Mark reviewed</button>}
                   </div>
                   {d.needsReview && (
                     <>

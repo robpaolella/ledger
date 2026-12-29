@@ -44,7 +44,7 @@ export function uncategorizedTotals(
   `).get(...(owner ? [start, end, owner] : [start, end])) as UncategorizedTotals;
 }
 
-export type ReviewReason = 'auto_uncategorized' | 'auto_low_confidence' | 'manual';
+export type ReviewReason = 'auto_uncategorized' | 'auto_low_confidence' | 'manual' | 'possible_refund';
 
 /**
  * ONE aggregate notification per user ("N transactions assigned to you need

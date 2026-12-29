@@ -7,6 +7,7 @@ import { convertToLedgerSign } from './signConversion.js';
 import { detectDuplicates } from './duplicateDetector.js';
 import { detectTransfers } from './transferDetector.js';
 import { linkTransfers } from './transferLinker.js';
+import { pairNewCredits } from './refundPairing.js';
 import { WINDOW_DAYS } from './transferMatch.js';
 import { buildCategorizer, REVIEW_THRESHOLD, type CategorizeResult } from './categorize.js';
 import { llmConfig, llmCategorizeBatch, mergeLlmResult, type LlmTxnInput } from './llmCategorize.js';
@@ -423,6 +424,7 @@ export function commitSync(payload: CommitPayload): CommitResult {
     }
   }
 
+  const newCreditIds: number[] = [];
   const commitTxn = sqlite.transaction(() => {
     // Insert transactions
     if (txns && txns.length > 0) {
@@ -463,6 +465,7 @@ export function commitSync(payload: CommitPayload): CommitResult {
         // commit race on the same simplefinId; only the winner counts/flag.
         if (result.changes === 0) continue;
         const newTxnId = Number(result.lastInsertRowid);
+        if (t.amount < 0) newCreditIds.push(newTxnId);
         if (hasSplits) {
           for (const s of t.splits!) {
             insertSplit.run(newTxnId, s.categoryId, s.amount);
@@ -565,6 +568,9 @@ export function commitSync(payload: CommitPayload): CommitResult {
     } catch (err) {
       console.error('[transfers] linking failed:', err instanceof Error ? err.message : err);
     }
+    // After transfers, so a credit that is one side of a transfer is never read as a refund.
+    const refunds = pairNewCredits(sqlite, newCreditIds);
+    if (refunds.paired + refunds.asked > 0) console.log(`[refunds] paired ${refunds.paired}, asked about ${refunds.asked}`);
   }
 
   return { transactionsImported: txnCount, balancesUpdated: balanceCount, holdingsUpdated: holdingsCount };

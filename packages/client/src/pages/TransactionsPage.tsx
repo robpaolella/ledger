@@ -14,7 +14,8 @@ import CurrencyInput from '../components/CurrencyInput';
 import Calendar from '../components/Calendar';
 import Popover from '../components/Popover';
 import PermissionGate from '../components/PermissionGate';
-import { NeedsReviewBadge, NEEDS_REVIEW_HINT } from '../components/badges';
+import { NeedsReviewBadge, NEEDS_REVIEW_HINT, RefundTag, type RefundTagKind } from '../components/badges';
+import RefundSection from '../components/RefundSection';
 import { accountShortName } from '../lib/accounts';
 import { SegmentedControl, VendorAvatar } from '../components/primitives';
 import InlineNotification from '../components/InlineNotification';
@@ -26,7 +27,7 @@ import { ListRow, CategoryTag, GroupHeader } from '../components/ListRow';
 import SplitEditor from '../components/SplitEditor';
 import type { SplitRow } from '../components/SplitEditor';
 import FilterPopover from '../components/FilterPopover';
-import { filtersFromParams, hasUrlFilters, isActiveSort, sortButtonLabel, SORT_OPTIONS, type FilterDraft } from '../components/filterModel';
+import { filtersFromParams, hasUrlFilters, isActiveSort, sortButtonLabel, SORT_OPTIONS, type FilterDraft, type RefundFilter } from '../components/filterModel';
 import DateRangePopover from '../components/DateRangePopover';
 import NoticeStrip, { NoticeChevron } from '../components/NoticeStrip';
 import ManualImportModal from '../components/ManualImportModal';
@@ -96,6 +97,7 @@ interface Transaction {
   category: TransactionCategory | null;
   splits: TransactionSplit[] | null;
   needsReview?: boolean;
+  refundTag?: RefundTagKind | null;
   confidence?: number | null;
   review?: {
     status: string;
@@ -664,6 +666,8 @@ export default function TransactionsPage() {
   const [amountMin, setAmountMin] = useState('');
   const [amountMax, setAmountMax] = useState('');
   const [filterNeedsReview, setFilterNeedsReview] = useState(false);
+  const [filterRefunds, setFilterRefunds] = useState<RefundFilter[]>([]);
+  const [refundCounts, setRefundCounts] = useState<Record<RefundFilter, number> | null>(null);
 
   const [datePreset, setDatePreset] = useState('all');
   const [customStart, setCustomStart] = useState('');
@@ -865,6 +869,7 @@ export default function TransactionsPage() {
       else if (amountValue) params.set('amountValue', amountValue);
     }
     if (filterNeedsReview) params.set('needsReview', '1');
+    if (filterRefunds.length > 0) params.set('refunds', filterRefunds.join(','));
     params.set('sortBy', sortBy);
     params.set('sortOrder', sortOrder);
 
@@ -879,7 +884,7 @@ export default function TransactionsPage() {
       // One message, the Try again card: rows left over from another filter set would pass as current.
       setListStatus('error');
     }
-  }, [getDateRange, debouncedSearch, filterAccount, filterType, filterCategory, filterMerchant, amountOp, amountValue, amountMin, amountMax, filterNeedsReview, limit, sortBy, sortOrder]);
+  }, [getDateRange, debouncedSearch, filterAccount, filterType, filterCategory, filterMerchant, amountOp, amountValue, amountMin, amountMax, filterNeedsReview, filterRefunds, limit, sortBy, sortOrder]);
 
   useEffect(() => {
     const el = pageHeaderRef.current;
@@ -920,6 +925,13 @@ export default function TransactionsPage() {
     } catch { /* non-critical */ }
   }, []);
 
+  const loadRefundCounts = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ data: Record<RefundFilter, number> }>('/refunds/counts');
+      setRefundCounts(res.data);
+    } catch { /* non-critical — the section lists its choices without counts */ }
+  }, []);
+
   const loadUsers = useCallback(async () => {
     try {
       // GET /users `data` is the basic dropdown list: { id, username, display_name }.
@@ -951,16 +963,18 @@ export default function TransactionsPage() {
   };
 
   // Date / Filters overlays — edits are staged in a draft, committed on Apply.
-  const openFilterPopover = () => { setFilterDraft({ account: [...filterAccount], type: filterType, category: [...filterCategory], merchant: [...filterMerchant], op: amountOp, val: amountValue, min: amountMin, max: amountMax, needsReview: filterNeedsReview }); setFilterTab('Categories'); setFilterSearch(''); setSortOpen(false); setFilterOpen(true); };
+  const openFilterPopover = () => { setFilterDraft({ account: [...filterAccount], type: filterType, category: [...filterCategory], merchant: [...filterMerchant], op: amountOp, val: amountValue, min: amountMin, max: amountMax, needsReview: filterNeedsReview, refunds: [...filterRefunds] }); void loadRefundCounts(); setFilterTab('Categories'); setFilterSearch(''); setSortOpen(false); setFilterOpen(true); };
   const applyFilters = () => {
     setFilterAccount(filterDraft.account); setFilterType(filterDraft.type); setFilterCategory(filterDraft.category); setFilterMerchant(filterDraft.merchant);
     setAmountOp(filterDraft.op); setAmountValue(filterDraft.val); setAmountMin(filterDraft.min); setAmountMax(filterDraft.max);
     setFilterNeedsReview(!!filterDraft.needsReview);
+    setFilterRefunds(filterDraft.refunds ?? []);
     setFilterOpen(false);
   };
   const clearDate = () => { setDatePreset('all'); setCustomStart(''); setCustomEnd(''); };
   const clearFilters = () => {
-    setFilterDraft({ account: [], type: 'All', category: [], merchant: [], op: '', val: '', min: '', max: '', needsReview: false });
+    setFilterDraft({ account: [], type: 'All', category: [], merchant: [], op: '', val: '', min: '', max: '', needsReview: false, refunds: [] });
+    setFilterRefunds([]);
     setFilterAccount([]); setFilterType('All'); setFilterCategory([]); setFilterMerchant([]);
     setAmountOp(''); setAmountValue(''); setAmountMin(''); setAmountMax(''); setFilterNeedsReview(false);
   };
@@ -1255,7 +1269,7 @@ export default function TransactionsPage() {
 
   useEffect(() => { loadMeta(); }, [loadMeta]);
   useEffect(() => { loadUsers(); }, [loadUsers]);
-  useEffect(() => { setLimit(PAGE); }, [datePreset, customStart, customEnd, debouncedSearch, filterAccount, filterType, filterCategory, filterMerchant, amountOp, amountValue, amountMin, amountMax, filterNeedsReview]);
+  useEffect(() => { setLimit(PAGE); }, [datePreset, customStart, customEnd, debouncedSearch, filterAccount, filterType, filterCategory, filterMerchant, amountOp, amountValue, amountMin, amountMax, filterNeedsReview, filterRefunds]);
   useEffect(() => { loadTransactions(); }, [loadTransactions]);
   useEffect(() => { loadReviewCount(); }, [loadReviewCount, transactions]);
   useEffect(() => { detailSplitIdRef.current = detailSplitId; }, [detailSplitId]);
@@ -1489,7 +1503,7 @@ export default function TransactionsPage() {
     : datePreset === 'custom'
       ? (customStart && customEnd ? `${shortDate(customStart)} – ${shortDate(customEnd)}` : customStart ? `From ${shortDate(customStart)}` : customEnd ? `Until ${shortDate(customEnd)}` : 'Custom')
       : (DATE_PRESETS.find((p) => p.value === datePreset)?.label ?? 'Date');
-  const filterCount = filterAccount.length + (filterType !== 'All' ? 1 : 0) + filterCategory.length + filterMerchant.length + (amountOp ? 1 : 0) + (filterNeedsReview ? 1 : 0);
+  const filterCount = filterAccount.length + (filterType !== 'All' ? 1 : 0) + filterCategory.length + filterMerchant.length + (amountOp ? 1 : 0) + (filterNeedsReview ? 1 : 0) + filterRefunds.length;
   const anyActive = search !== '' || datePreset !== 'all' || filterCount > 0;
   const groupedAll = Array.from(
     categories.reduce((m, c) => { if (!m.has(c.group_name)) m.set(c.group_name, []); m.get(c.group_name)!.push(c); return m; }, new Map<string, Category[]>()).entries()
@@ -1673,6 +1687,7 @@ export default function TransactionsPage() {
           <div className={`group flex items-center gap-2 h-9 px-2 rounded-[8px] border transition-colors text-[13px] text-content-2 ${categoryEditing ? 'border-primary' : isSplit ? 'border-transparent' : 'border-transparent hover:border-line-strong'}`}>
             <span className="text-[15px] leading-none">{emoji}</span>
             <span className="truncate flex-1">{isSplit ? `Split (${t.splits!.length})` : (t.category?.subName ?? 'Uncategorized')}</span>
+            {t.refundTag && !isSplit && <RefundTag kind={t.refundTag} />}
             {t.needsReview && !isSplit && (
               canEdit && !bulkMode
                 ? <NeedsReviewBadge onClick={() => { setEditCell(null); setReviewPopId((id) => (id === t.id ? null : t.id)); }} />
@@ -1750,6 +1765,7 @@ export default function TransactionsPage() {
                 search={filterSearch} setSearch={setFilterSearch} tab={filterTab} setTab={setFilterTab}
                 onClear={clearFilters} onCancel={() => setFilterOpen(false)} onApply={applyFilters}
                 showNeedsReview
+                refundCounts={refundCounts ?? { need: 0, paired: 0, unpaired: 0 }}
               />
             );
   const nudgeEl = (<>
@@ -2069,7 +2085,7 @@ export default function TransactionsPage() {
                         </span>
                       )}
                     </>}
-                    subtitle={catName ? <CategoryTag color={catGroup ? getCategoryColorHex(catGroup) : undefined}>{catName}</CategoryTag> : <span className="text-content-3">Uncategorized</span>}
+                    subtitle={<>{catName ? <CategoryTag color={catGroup ? getCategoryColorHex(catGroup) : undefined}>{catName}</CategoryTag> : <span className="text-content-3">Uncategorized</span>}{t.refundTag && !split && <RefundTag kind={t.refundTag} />}</>}
                     amount={<Money amount={split ? split.amount : t.amount} transfer={isTransfer} />}
                     meta={accountShortName(t.account)}
                   />
@@ -2454,6 +2470,10 @@ export default function TransactionsPage() {
                       )}
                     </div>
 
+                    <RefundSection txnId={detail.id} creditAmount={detail.amount} canEdit={canEdit} refreshKey={`${detail.category?.id ?? 0}:${detail.date}`}
+                      onChanged={async () => { await refreshDetail(detail.id); loadTransactions(); loadReviewCount(); loadRefundCounts(); window.dispatchEvent(new CustomEvent('reviews-changed')); }}
+                      onOpenTransaction={(id) => { const row = transactions.find((x) => x.id === id); if (row) openDetail(row); else { setDetailSplitId(null); detailSplitIdRef.current = null; void refreshDetail(id); } }} />
+
                     {detail.transfer && (
                       <div className="mb-8">
                         <div className={labelCls}>Transfer</div>
@@ -2492,10 +2512,11 @@ export default function TransactionsPage() {
                             <div className="flex items-center justify-between gap-2 mb-3">
                               <span className="text-[13px] font-semibold" style={{ color: 'var(--warning)' }}>
                                 {detail.review?.reason === 'auto_uncategorized' ? 'Uncategorized on import'
+                                  : detail.review?.reason === 'possible_refund' ? 'Possible refund'
                                   : detail.review?.reason === 'auto_low_confidence' ? 'Low-confidence auto-category'
                                   : 'Marked to review'}
                               </span>
-                              <button onClick={markReviewed} className="h-8 max-md:h-11 px-3 rounded-lg bg-primary text-on-primary font-bold text-[13px] shrink-0">Mark reviewed</button>
+                              {detail.review?.reason !== 'possible_refund' && <button onClick={markReviewed} className="h-8 max-md:h-11 px-3 rounded-lg bg-primary text-on-primary font-bold text-[13px] shrink-0">Mark reviewed</button>}
                             </div>
                             <div className="text-[12px] font-semibold text-content-3 mb-1">Assign to</div>
                             <select value={detail.review?.assignee?.id ?? ''} onChange={(e) => patchReview({ assigneeId: e.target.value ? parseInt(e.target.value, 10) : null })}

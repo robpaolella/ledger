@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCategoryEmoji, useCategoryEmojis } from '../lib/categoryMeta';
 import { VendorAvatar } from './primitives';
-import { type FilterDraft, filterDraftCount, filterSectionCount, isSearchableSection, visibleFilterSections, type FilterSection } from './filterModel';
+import { type FilterDraft, REFUND_FILTERS, filterDraftCount, filterSectionCount, isSearchableSection, visibleFilterSections, type FilterSection } from './filterModel';
 import Popover from './Popover';
 import BottomSheet from './BottomSheet';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -44,7 +44,7 @@ const RemoveBtn = ({ onClick }: { onClick: () => void }) => (
  */
 export default function FilterPopover({
   draft, setDraft, categoryGroups, accounts, merchants, categories,
-  search, setSearch, tab, setTab, onClear, onCancel, onApply, showNeedsReview = false, sections,
+  search, setSearch, tab, setTab, onClear, onCancel, onApply, showNeedsReview = false, refundCounts, sections,
 }: {
   draft: FilterDraft;
   setDraft: React.Dispatch<React.SetStateAction<FilterDraft>>;
@@ -56,12 +56,13 @@ export default function FilterPopover({
   tab: string; setTab: (t: string) => void;
   onClear: () => void; onCancel: () => void; onApply: () => void;
   showNeedsReview?: boolean; // Transactions opts in to the "Needs review" dimension
+  refundCounts?: Record<'need' | 'paired' | 'unpaired', number>; // Transactions opts in to the Refunds section
   sections?: FilterSection[]; // show only these sections (default: all); `tab` must be one of them
 }) {
   const isMobile = useIsMobile();
   useCategoryEmojis(); // re-render when stored category emojis load/change
   // Reports has nothing under "Other" — only Transactions offers the needs-review flag.
-  const NAV = visibleFilterSections(sections, showNeedsReview);
+  const NAV = visibleFilterSections(sections, showNeedsReview, !!refundCounts);
   // Phone type picker: a dropdown under the search box.
   const [menuOpen, setMenuOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -234,6 +235,24 @@ export default function FilterPopover({
                 ))
               )
             )}
+            {tab === 'Refunds' && refundCounts && (
+              <div className="py-2">
+                {REFUND_FILTERS.map((f) => {
+                  const on = !!draft.refunds?.includes(f.key);
+                  return (
+                    <CheckRow key={f.key} on={on} onToggle={() => setDraft((d) => ({ ...d, refunds: on ? (d.refunds ?? []).filter((k) => k !== f.key) : [...(d.refunds ?? []), f.key] }))}
+                      className="flex items-start gap-3 px-1 py-2 rounded-lg hover:bg-surface-2 text-[15px]">
+                      <span className="pt-0.5"><Chk on={on} /></span>
+                      <span className="flex-1 min-w-0">
+                        <span className="block">{f.label}</span>
+                        <span className="block text-[13px] text-content-3 leading-snug">{f.hint}</span>
+                      </span>
+                      <span className="text-content-3 text-[13px] tabular-nums shrink-0">{refundCounts[f.key]}</span>
+                    </CheckRow>
+                  );
+                })}
+              </div>
+            )}
             {tab === 'Other' && showNeedsReview && (
               <div className="py-2">
                 <button type="button" role="checkbox" aria-checked={!!draft.needsReview} onClick={() => setDraft((d) => ({ ...d, needsReview: !d.needsReview }))} className={`flex items-center gap-3 w-full text-left px-1 py-2 rounded-lg hover:bg-surface-2 text-[15px] ${FOCUS}`}>
@@ -303,6 +322,14 @@ export default function FilterPopover({
                   <div>
                     <div className="flex items-center justify-between mb-1.5"><span className="text-[13px] font-semibold text-content-3">Type</span><button onClick={() => setDraft((d) => ({ ...d, type: 'All' }))} className="text-[13px] font-semibold text-primary">Clear</button></div>
                     <div className="flex items-center gap-2 py-1.5 text-sm"><span className="flex-1 truncate">{draft.type === 'Expense' ? 'Debits only' : 'Credits only'}</span><RemoveBtn onClick={() => setDraft((d) => ({ ...d, type: 'All' }))} /></div>
+                  </div>
+                )}
+                {!!draft.refunds?.length && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5"><span className="text-[13px] font-semibold text-content-3">Refunds</span><button onClick={() => setDraft((d) => ({ ...d, refunds: [] }))} className="text-[13px] font-semibold text-primary">Clear</button></div>
+                    {REFUND_FILTERS.filter((f) => draft.refunds?.includes(f.key)).map((f) => (
+                      <div key={f.key} className="flex items-center gap-2 py-1.5 text-sm"><span className="flex-1 truncate">{f.label}</span><RemoveBtn onClick={() => setDraft((d) => ({ ...d, refunds: (d.refunds ?? []).filter((k) => k !== f.key) }))} /></div>
+                    ))}
                   </div>
                 )}
                 {draft.needsReview && (

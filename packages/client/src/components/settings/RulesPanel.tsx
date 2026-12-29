@@ -5,6 +5,7 @@ import { getCategoryEmoji, useCategoryEmojis } from '../../lib/categoryMeta';
 import ConfirmDeleteButton from '../ConfirmDeleteButton';
 import { VendorAvatar } from '../primitives';
 import Spinner from '../Spinner';
+import RefundPairingCard from './RefundPairingCard';
 import { Card, CardHeader, LoadError, PanelHeader, btnRow, ICON } from './ui';
 
 interface Rule {
@@ -92,6 +93,8 @@ export default function RulesPanel() {
   return (
     <div className="flex flex-col gap-[22px]">
       {header}
+
+      <RefundPairingCard />
 
       <Card>
         <CardHeader title="Always categorize" meta={plural(rules.length, 'rule', 'rules')} />

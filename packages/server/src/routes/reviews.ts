@@ -3,6 +3,7 @@ import { sqlite } from '../db/index.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { flagReview, resolveReview, assignReview, setReviewNote, reopenReview, isUncategorized, isUncategorizedSql } from '../services/reviews.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
+import { POSSIBLE_REFUND_REASON } from '../services/refundPairing.js';
 
 /** Resolving a review on a categorized txn = confirming its category — a
  *  positive learning signal. Skipped for big bulk resolves (queue-clearing). */
@@ -14,6 +15,13 @@ function recordConfirmation(txnId: number, userId: number): void {
 }
 
 const router = Router();
+
+const ASK_REFUND_FIRST = 'Answer the refund question first: pair the credit with its purchase, or choose None of these.';
+
+/** A "Possible refund" question closes only when it is answered, never by Approve all or Mark reviewed. */
+const asksAboutRefund = (txnId: number): boolean => !!sqlite.prepare(
+  "SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open' AND reason = ?",
+).get(txnId, POSSIBLE_REFUND_REASON);
 
 const NEEDS_CATEGORY_ONE = 'Choose a category for this transaction before marking it reviewed.';
 const NEEDS_CATEGORY_MANY = 'Choose a category for these transactions before marking them reviewed.';
@@ -175,9 +183,13 @@ router.post('/resolve', requirePermission('transactions.edit'), (req: Request, r
     const ids = transactionIds && Array.isArray(transactionIds) ? transactionIds : (transactionId ? [transactionId] : []);
     if (ids.length === 0) return res.status(400).json({ error: 'transactionId or transactionIds required' });
     // Uncategorized ones stay open; the rest resolve. Refuse if nothing can.
-    const ready = ids.filter((id) => !isUncategorized(sqlite, id));
-    const needsCategory = ids.length - ready.length;
-    if (ready.length === 0) return res.status(400).json({ error: ids.length === 1 ? NEEDS_CATEGORY_ONE : NEEDS_CATEGORY_MANY });
+    const asking = ids.filter(asksAboutRefund);
+    const ready = ids.filter((id) => !isUncategorized(sqlite, id) && !asking.includes(id));
+    const needsCategory = ids.filter((id) => isUncategorized(sqlite, id) && !asking.includes(id)).length;
+    if (ready.length === 0) {
+      if (ids.every((id) => asking.includes(id))) return res.status(400).json({ error: ASK_REFUND_FIRST });
+      return res.status(400).json({ error: ids.length === 1 ? NEEDS_CATEGORY_ONE : NEEDS_CATEGORY_MANY });
+    }
     sqlite.transaction(() => {
       for (const id of ready) {
         if (ids.length <= 20) recordConfirmation(id, req.user!.userId);
@@ -200,6 +212,7 @@ router.patch('/:transactionId', requirePermission('transactions.edit'), (req: Re
     const { assigneeId, note, status } = req.body as { assigneeId?: number | null; note?: string | null; status?: string };
     if (assigneeId != null && !sqlite.prepare('SELECT 1 FROM users WHERE id = ? AND is_active = 1').get(assigneeId)) return res.status(400).json({ error: 'assigneeId is not an active user' });
     if (status !== undefined && status !== 'open' && status !== 'resolved') return res.status(400).json({ error: 'status must be open or resolved' });
+    if (status === 'resolved' && asksAboutRefund(txnId)) return res.status(400).json({ error: ASK_REFUND_FIRST });
     if (status === 'resolved' && isUncategorized(sqlite, txnId)) return res.status(400).json({ error: NEEDS_CATEGORY_ONE });
 
     sqlite.transaction(() => {

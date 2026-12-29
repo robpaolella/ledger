@@ -146,3 +146,16 @@ export function ReimbursementBadge() {
     </span>
   );
 }
+
+/* ------ RefundTag (a credit paired with its purchase, and the purchase it undid) ------ */
+export type RefundTagKind = 'refund' | 'refunded' | 'partly';
+const REFUND_TAG_LABEL: Record<RefundTagKind, string> = { refund: 'Refund', refunded: 'Refunded', partly: 'Partly refunded' };
+const REFUND_TAG_HINT: Record<RefundTagKind, string> = {
+  refund: 'Paired with the purchase it refunds',
+  refunded: 'Fully refunded by a paired credit',
+  partly: 'Partly refunded by a paired credit',
+};
+
+export function RefundTag({ kind }: { kind: RefundTagKind }) {
+  return <span className={TAG} style={tint('var(--positive)')} title={REFUND_TAG_HINT[kind]}>{REFUND_TAG_LABEL[kind]}</span>;
+}

@@ -11,6 +11,7 @@ import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
 import { validateSplits, saveSplits, resolveLegMerchantId } from '../services/splits.js';
 import { isValidYmd, likeEscape, clampInt } from '../utils/validate.js';
+import { pairNewCredits, refundFilterSql, refundTags } from '../services/refundPairing.js';
 
 const router = Router();
 
@@ -129,7 +130,7 @@ router.get('/', (req: Request, res: Response) => {
       merchantId, merchantIds,
       type, owner, search,
       amountOp, amountValue, amountMin, amountMax,
-      needsReview,
+      needsReview, refunds,
       limit: limitStr, offset: offsetStr,
       sortBy = 'date', sortOrder = 'desc',
       thenBy, thenOrder,
@@ -265,6 +266,9 @@ router.get('/', (req: Request, res: Response) => {
     }
 
     if (needsReview === '1') conditions.push(eq(transactions.needs_review, 1));
+    // Refunds filter: need (a question waits), paired, unpaired. Several values add up.
+    const refundKinds = (refunds ?? '').split(',').filter((k): k is 'need' | 'paired' | 'unpaired' => k === 'need' || k === 'paired' || k === 'unpaired');
+    if (refundKinds.length) conditions.push(sql.raw(`(${refundKinds.map((k) => refundFilterSql(k, 'transactions')).join(' OR ')})`));
 
     const where = conditions.length > 0 ? and(...conditions) : undefined;
 
@@ -342,6 +346,7 @@ router.get('/', (req: Request, res: Response) => {
     const splitsMap = getSplitsForTransactions(rows.map(r => r.id));
     const acctInstMap = getInstitutionLogos(rows.map((r) => r.account_institution_id));
     const transferMap = getTransferLinks(rows.map((r) => r.id));
+    const refundTagMap = refundTags(sqlite, rows.map((r) => r.id));
 
     const data = rows.map((r) => {
       const owners = ownerMap.get(r.account_id) || [];
@@ -350,6 +355,7 @@ router.get('/', (req: Request, res: Response) => {
       const link = transferMap.get(r.id);
       return {
         id: r.id,
+        refundTag: refundTagMap.get(r.id) ?? null,
         transfer: link ? {
           linkId: link.linkId,
           confidence: link.confidence,
@@ -565,6 +571,7 @@ router.post('/', requirePermission('transactions.create'), (req: Request, res: R
         return id;
       })();
       checkBudgetExceededForMonths(sqlite, [date.slice(0, 7)]);
+      if (parsedAmount < 0) pairNewCredits(sqlite, [txnId]);
       res.status(201).json({ data: { id: txnId } });
     } else {
       const result = db.insert(transactions).values({
@@ -578,6 +585,7 @@ router.post('/', requirePermission('transactions.create'), (req: Request, res: R
       }).run();
 
       checkBudgetExceededForMonths(sqlite, [date.slice(0, 7)]);
+      if (parsedAmount < 0) pairNewCredits(sqlite, [Number(result.lastInsertRowid)]);
       res.status(201).json({ data: { id: result.lastInsertRowid } });
     }
   } catch (err) {

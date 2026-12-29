@@ -30,6 +30,7 @@ import importRoutes from './routes/import.js';
 import simplefinRoutes from './routes/simplefin.js';
 import llmRoutes from './routes/llm.js';
 import amazonRoutes from './routes/amazon.js';
+import refundRoutes from './routes/refunds.js';
 import benchmarkRoutes from './routes/benchmarks.js';
 import setupRoutes from './routes/setup.js';
 import twofaRoutes from './routes/twofa.js';
@@ -94,6 +95,7 @@ app.use('/api/import', importRoutes);
 app.use('/api/simplefin', simplefinRoutes);
 app.use('/api/llm', llmRoutes);
 app.use('/api/amazon', amazonRoutes);
+app.use('/api/refunds', refundRoutes);
 app.use('/api/benchmarks', benchmarkRoutes);
 
 // Uploaded images (account avatars, merchant logos) — public (referenced by <img>),

@@ -50,3 +50,17 @@ describe('which types have a search box', () => {
     expect(FILTER_SECTIONS.filter(isSearchableSection)).toEqual(['Categories', 'Merchants', 'Accounts']);
   });
 });
+
+describe('Refunds filter (refund pairing design: Need you / Paired / Not paired)', () => {
+  it('lists Refunds last, only where the page opts in', () => {
+    expect(visibleFilterSections(undefined, true, true)).toEqual(['Categories', 'Merchants', 'Accounts', 'Amount', 'Other', 'Refunds']);
+    expect(visibleFilterSections(undefined, true)).not.toContain('Refunds');
+  });
+
+  it('counts each picked refund state once, in the section and in the total', () => {
+    const draft: FilterDraft = { ...EMPTY_FILTER, refunds: ['need', 'paired'] };
+    expect(filterSectionCount('Refunds', draft)).toBe(2);
+    expect(filterDraftCount(draft)).toBe(2);
+    expect(filterSectionCount('Refunds', EMPTY_FILTER)).toBe(0);
+  });
+});

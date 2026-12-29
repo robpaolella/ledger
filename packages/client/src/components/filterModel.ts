@@ -7,19 +7,31 @@ export interface FilterDraft {
   op: string;           // '' | 'gt' | 'lt' | 'eq' | 'bt'
   val: string; min: string; max: string;
   needsReview?: boolean; // only surfaced where the host opts in (Transactions)
+  refunds?: RefundFilter[]; // only surfaced where the host opts in (Transactions)
 }
+
+/** Refund states the Refunds filter lists: a credit waiting on an answer, a pair, a credit with no purchase. */
+export type RefundFilter = 'need' | 'paired' | 'unpaired';
+export const REFUND_FILTERS: { key: RefundFilter; label: string; hint: string }[] = [
+  { key: 'need', label: 'Need you', hint: 'Credits Ledger could not pair with certainty. Answer in Review.' },
+  { key: 'paired', label: 'Paired', hint: 'Refunds tied to the purchase they undo, and those purchases.' },
+  { key: 'unpaired', label: 'Not paired', hint: 'Credits with no matching purchase, or ones you said are not refunds.' },
+];
 
 export const EMPTY_FILTER: FilterDraft = { account: [], type: 'All', category: [], merchant: [], op: '', val: '', min: '', max: '', needsReview: false };
 
 export const filterDraftCount = (d: FilterDraft) =>
-  d.category.filter((c) => c.startsWith('sub:')).length + d.merchant.length + d.account.length + (d.op ? 1 : 0) + (d.type !== 'All' ? 1 : 0) + (d.needsReview ? 1 : 0);
+  d.category.filter((c) => c.startsWith('sub:')).length + d.merchant.length + d.account.length + (d.op ? 1 : 0) + (d.type !== 'All' ? 1 : 0) + (d.needsReview ? 1 : 0) + (d.refunds?.length ?? 0);
 
 export const FILTER_SECTIONS = ['Categories', 'Merchants', 'Accounts', 'Amount', 'Other'] as const;
-export type FilterSection = (typeof FILTER_SECTIONS)[number];
+/** "Refunds" sits beside the five, offered only by a host that opts in. */
+export type FilterSection = (typeof FILTER_SECTIONS)[number] | 'Refunds';
 
 /** The filter types a page lists: its own `sections`, else all but "Other", which only Transactions-style hosts offer. */
-export const visibleFilterSections = (sections: FilterSection[] | undefined, showNeedsReview: boolean): FilterSection[] =>
-  FILTER_SECTIONS.filter((n) => (sections ? sections.includes(n) : n !== 'Other' || showNeedsReview));
+export const visibleFilterSections = (sections: FilterSection[] | undefined, showNeedsReview: boolean, showRefunds = false): FilterSection[] => {
+  const base: FilterSection[] = FILTER_SECTIONS.filter((n) => (sections ? sections.includes(n) : n !== 'Other' || showNeedsReview));
+  return showRefunds ? [...base, 'Refunds'] : base;
+};
 
 /** Filters chosen under one type. Summed over every type this equals `filterDraftCount`. */
 export const filterSectionCount = (s: FilterSection, d: FilterDraft): number => {
@@ -29,6 +41,7 @@ export const filterSectionCount = (s: FilterSection, d: FilterDraft): number => 
     case 'Accounts': return d.account.length;
     case 'Amount': return (d.op ? 1 : 0) + (d.type !== 'All' ? 1 : 0);
     case 'Other': return d.needsReview ? 1 : 0;
+    case 'Refunds': return d.refunds?.length ?? 0;
   }
 };
 
