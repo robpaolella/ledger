@@ -131,11 +131,13 @@ describe('answering', () => {
     expect(sqlite.prepare('SELECT status FROM transaction_reviews WHERE transaction_id = ?').get(id.nfRefund)).toEqual({ status: 'resolved' });
   });
 
-  it('Unlink restores the earlier category, keeps the pair declined and offers the others again', async () => {
+  it('Unlink restores the earlier category and keeps the pair declined', async () => {
     const res = await api('DELETE', `/refunds/${id.bbRefund}`);
     expect(res.status).toBe(200);
     expect(sqlite.prepare('SELECT category_id FROM transactions WHERE id = ?').get(id.bbRefund)).toEqual({ category_id: null });
-    expect((await api('GET', `/refunds/${id.bbRefund}`)).body.data.state).toBe('unpaired');
+    const after = (await api('GET', `/refunds/${id.bbRefund}`)).body.data;
+    expect(after.state).toBe('unpaired');
+    expect(after.reason).toMatch(/You unlinked this credit from/);
     expect((await api('DELETE', `/refunds/${id.bbRefund}`)).status).toBe(404);
   });
 
@@ -150,13 +152,21 @@ describe('answering', () => {
   });
 
   it('the picker lists purchases that fit, same seller first, and filters by search', async () => {
-    const all = (await api('GET', `/refunds/${id.nfRefund}/purchases`)).body.data as { id: number; sameSeller: boolean }[];
+    txn('nfLate', '2026-12-20', 'NETFLIX.COM', -15.49, null);
+    const all = (await api('GET', `/refunds/${id.nfLate}/purchases`)).body.data as { id: number; sameSeller: boolean }[];
     expect(all.map((p) => p.id).slice(0, 3)).toEqual([id.nf3, id.nf2, id.nf1]);
     expect(all.find((p) => p.id === id.bb)?.sameSeller).toBe(false);
-    const hit = (await api('GET', `/refunds/${id.nfRefund}/purchases?q=best`)).body.data as { id: number }[];
+    const hit = (await api('GET', `/refunds/${id.nfLate}/purchases?q=best`)).body.data as { id: number }[];
     expect(hit.map((p) => p.id)).toEqual([id.bb]);
-    const byAmount = (await api('GET', `/refunds/${id.nfRefund}/purchases?q=129.99`)).body.data as { id: number }[];
+    const byAmount = (await api('GET', `/refunds/${id.nfLate}/purchases?q=129.99`)).body.data as { id: number }[];
     expect(byAmount.map((p) => p.id)).toEqual([id.bb]);
+  });
+
+  it('the picker does not offer a purchase the credit was unlinked from or answered None of these about', async () => {
+    const forBestBuy = (await api('GET', `/refunds/${id.bbRefund}/purchases`)).body.data as { id: number }[];
+    expect(forBestBuy.map((p) => p.id)).not.toContain(id.bb);
+    const forNetflix = (await api('GET', `/refunds/${id.nfRefund}/purchases`)).body.data as { id: number }[];
+    expect(forNetflix.map((p) => p.id)).toEqual([id.bb]);
   });
 
   it('refuses a refund larger than its purchase', async () => {

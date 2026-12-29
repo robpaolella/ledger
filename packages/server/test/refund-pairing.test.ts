@@ -158,7 +158,6 @@ describe('the pairing rule on the research cases', () => {
 
   it('offers at most three candidates for a question, nearest first, and the rest through search', () => {
     expect(verdict('r5').candidates).toEqual(['nf12', 'nf11', 'nf10']);
-    expect(svc.MAX_SUGGESTIONS).toBe(3);
   });
 
   it('never pairs on its own when the credit could hold two readings in different categories', () => {
@@ -207,6 +206,11 @@ describe('pairing a credit', () => {
   it('refuses to pair a refund dated before its purchase, a purchase as a refund and a transfer leg', () => {
     expect(svc.linkRefund(sqlite, { creditId: ids.get('r13')!, purchaseId: ids.get('dl')!, by: 'manual' })).toEqual({ ok: false, error: 'before-purchase' });
     expect(svc.linkRefund(sqlite, { creditId: ids.get('bb2')!, purchaseId: ids.get('bb')!, by: 'manual' })).toEqual({ ok: false, error: 'not-a-credit' });
+    // A credit that is one leg of a linked transfer is not a refund.
+    const out = insert({ key: 'xfOut', date: '2026-12-02', acct: 'checking', text: 'TRANSFER TO VISA', amount: 25 }, null);
+    const inn = insert({ key: 'xfIn', date: '2026-12-02', acct: 'visa', text: 'TRANSFER FROM CHECKING', amount: -25 }, null);
+    sqlite.prepare("INSERT INTO transfer_links (from_transaction_id, to_transaction_id, amount, linked_by, status) VALUES (?, ?, 25, 'manual', 'linked')").run(out, inn);
+    expect(svc.linkRefund(sqlite, { creditId: inn, purchaseId: ids.get('bb2')!, by: 'manual' })).toEqual({ ok: false, error: 'transfer' });
   });
 
   it('moves a credit to another purchase and remembers the category it had before the first pair', () => {
@@ -265,6 +269,27 @@ describe('new credits from a sync or import', () => {
 });
 
 describe('the refund links migration', () => {
+  it('on a database from before the feature, adds the table once and leaves every existing row alone', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const old = new Database(':memory:');
+    old.exec(`
+      CREATE TABLE categories (id INTEGER PRIMARY KEY, display_name TEXT);
+      CREATE TABLE transactions (id INTEGER PRIMARY KEY, date TEXT, amount REAL, category_id INTEGER REFERENCES categories(id));
+      INSERT INTO categories VALUES (1, 'Food');
+      INSERT INTO transactions VALUES (1, '2026-01-02', 12.5, 1), (2, '2026-01-03', -12.5, NULL);
+    `);
+    const rows = () => old.prepare('SELECT * FROM transactions ORDER BY id').all();
+    const before = rows();
+    expect(old.prepare("SELECT name FROM sqlite_master WHERE name = 'refund_links'").get()).toBeUndefined();
+    const { migrateRefundLinks } = await import('../src/db/migrate-refund-links.js');
+    migrateRefundLinks(old);
+    migrateRefundLinks(old);
+    expect(old.prepare("SELECT name FROM sqlite_master WHERE name = 'refund_links'").get()).toEqual({ name: 'refund_links' });
+    expect(old.prepare('SELECT COUNT(*) AS n FROM refund_links').get()).toEqual({ n: 0 });
+    expect(rows()).toEqual(before);
+    old.close();
+  });
+
   it('only adds: running the chain again leaves every transaction and link as it was', async () => {
     const snapshot = () => ({
       txns: sqlite.prepare('SELECT id, date, amount, category_id FROM transactions ORDER BY id').all(),

@@ -14,7 +14,8 @@ import Database from 'better-sqlite3';
  * suggested again. A declined row with a NULL purchase means "none of the
  * suggestions was right" for that credit, which stops Ledger asking again.
  * `category_before` is the credit's category before pairing copied one onto it
- * (NULL when it had none), which Unlink restores. Idempotent.
+ * (NULL when it had none), which Unlink restores while the credit still has
+ * `category_copied`, the category pairing gave it. Idempotent.
  */
 export function migrateRefundLinks(sqlite: Database.Database): void {
   sqlite.exec(`
@@ -26,7 +27,7 @@ export function migrateRefundLinks(sqlite: Database.Database): void {
       linked_by TEXT NOT NULL DEFAULT 'auto',   -- auto | manual
       status TEXT NOT NULL DEFAULT 'linked',    -- linked | declined
       category_before INTEGER REFERENCES categories(id) ON DELETE SET NULL,
-      category_copied INTEGER NOT NULL DEFAULT 0, -- 1 when pairing changed the credit's category
+      category_copied INTEGER REFERENCES categories(id) ON DELETE SET NULL, -- the category pairing gave the credit; NULL when it changed nothing
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       unlinked_at TEXT
     );

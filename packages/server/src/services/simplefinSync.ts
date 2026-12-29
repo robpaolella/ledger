@@ -7,7 +7,7 @@ import { convertToLedgerSign } from './signConversion.js';
 import { detectDuplicates } from './duplicateDetector.js';
 import { detectTransfers } from './transferDetector.js';
 import { linkTransfers } from './transferLinker.js';
-import { pairNewCredits } from './refundPairing.js';
+import { pairNewCredits, reconcileRefundLinks } from './refundPairing.js';
 import { WINDOW_DAYS } from './transferMatch.js';
 import { buildCategorizer, REVIEW_THRESHOLD, type CategorizeResult } from './categorize.js';
 import { llmConfig, llmCategorizeBatch, mergeLlmResult, type LlmTxnInput } from './llmCategorize.js';
@@ -553,10 +553,7 @@ export function commitSync(payload: CommitPayload): CommitResult {
 
   commitTxn();
 
-  // Fresh spending may push categories over budget — sweep the touched months.
-  // (Internally per-month try/catch: an alert failure never fails the commit.)
   if (txns && txns.length > 0) {
-    checkBudgetExceededForMonths(sqlite, txns.map((t) => t.date.slice(0, 7)));
     // Pair the two legs of any transfer that just landed, so it shows as one row.
     // Never fail the commit over it — the rows are already safely stored.
     try {
@@ -565,12 +562,17 @@ export function commitSync(payload: CommitPayload): CommitResult {
         .toISOString().slice(0, 10);
       const linked = linkTransfers(sqlite, { since }).linked;
       if (linked > 0) console.log(`[transfers] linked ${linked} transfer pair(s)`);
+      // A transfer link can claim a row an earlier refund pair used.
+      reconcileRefundLinks(sqlite);
     } catch (err) {
       console.error('[transfers] linking failed:', err instanceof Error ? err.message : err);
     }
     // After transfers, so a credit that is one side of a transfer is never read as a refund.
     const refunds = pairNewCredits(sqlite, newCreditIds);
     if (refunds.paired + refunds.asked > 0) console.log(`[refunds] paired ${refunds.paired}, asked about ${refunds.asked}`);
+    // Fresh spending may push categories over budget — sweep the touched months, now that refunds have their final categories.
+    // (Internally per-month try/catch: an alert failure never fails the commit.)
+    checkBudgetExceededForMonths(sqlite, txns.map((t) => t.date.slice(0, 7)));
   }
 
   return { transactionsImported: txnCount, balancesUpdated: balanceCount, holdingsUpdated: holdingsCount };

@@ -98,6 +98,8 @@ interface Transaction {
   splits: TransactionSplit[] | null;
   needsReview?: boolean;
   refundTag?: RefundTagKind | null;
+  /** An open "Possible refund" question: answered in the panel's Refund section, never by Mark reviewed. */
+  refundQuestion?: boolean;
   confidence?: number | null;
   review?: {
     status: string;
@@ -1632,6 +1634,7 @@ export default function TransactionsPage() {
           <div className="flex-1 min-w-0 flex items-center gap-2 text-[13px] text-content-2 px-2">
             <span className="text-[15px] leading-none">{getCategoryEmoji(split.subName, split.groupName)}</span>
             <span className="truncate">{split.subName}</span>
+            {t.refundTag && split.id === t.splits![0].id && <RefundTag kind={t.refundTag} />}
           </div>
           <div className="flex-1 min-w-0 flex items-center gap-2 text-[13px] text-content-3"><VendorAvatar name={t.account.name} src={t.account.logoUrl || undefined} color={t.account.color || 'var(--c-blue)'} size={18} /><span className="truncate">{accountLabel(t.account)}</span></div>
           <Money amount={split.amount} transfer={split.type === 'transfer'} className="w-[128px] shrink-0 text-right font-bold text-[15px]" />
@@ -1698,15 +1701,24 @@ export default function TransactionsPage() {
           {reviewPopId === t.id && (
             <div onClick={(e) => e.stopPropagation()} className="absolute top-9 right-0 z-[60] w-[248px] bg-elevated border border-line-strong rounded-[12px] shadow-md p-3">
               <div className="text-[13px] font-bold text-content">To review</div>
-              <p className="text-[12px] text-content-3 leading-snug mt-1 mb-2.5">{NEEDS_REVIEW_HINT}</p>
-              <button onClick={() => { setReviewPopId(null); void markReviewedById(t.id); }}
-                className="w-full h-9 rounded-[10px] bg-primary text-on-primary font-bold text-[13px] border-none cursor-pointer">
-                Mark reviewed
-              </button>
-              <button onClick={() => { setReviewPopId(null); openDetail(t); }}
-                className="w-full h-8 mt-1.5 rounded-[10px] bg-transparent text-content-2 font-semibold text-[12px] border-none cursor-pointer hover:bg-surface-2">
-                Open details
-              </button>
+              <p className="text-[12px] text-content-3 leading-snug mt-1 mb-2.5">{t.refundQuestion ? 'This credit might refund a purchase. Pair it, or choose None of these, in its Refund section.' : NEEDS_REVIEW_HINT}</p>
+              {t.refundQuestion ? (
+                <button onClick={() => { setReviewPopId(null); openDetail(t); }}
+                  className="w-full h-9 rounded-[10px] bg-primary text-on-primary font-bold text-[13px] border-none cursor-pointer">
+                  Answer refund question
+                </button>
+              ) : (
+                <>
+                  <button onClick={() => { setReviewPopId(null); void markReviewedById(t.id); }}
+                    className="w-full h-9 rounded-[10px] bg-primary text-on-primary font-bold text-[13px] border-none cursor-pointer">
+                    Mark reviewed
+                  </button>
+                  <button onClick={() => { setReviewPopId(null); openDetail(t); }}
+                    className="w-full h-8 mt-1.5 rounded-[10px] bg-transparent text-content-2 font-semibold text-[12px] border-none cursor-pointer hover:bg-surface-2">
+                    Open details
+                  </button>
+                </>
+              )}
             </div>
           )}
           {categoryEditing && (
@@ -2085,7 +2097,7 @@ export default function TransactionsPage() {
                         </span>
                       )}
                     </>}
-                    subtitle={<>{catName ? <CategoryTag color={catGroup ? getCategoryColorHex(catGroup) : undefined}>{catName}</CategoryTag> : <span className="text-content-3">Uncategorized</span>}{t.refundTag && !split && <RefundTag kind={t.refundTag} />}</>}
+                    subtitle={<>{catName ? <CategoryTag color={catGroup ? getCategoryColorHex(catGroup) : undefined}>{catName}</CategoryTag> : <span className="text-content-3">Uncategorized</span>}{t.refundTag && (!split || split.id === t.splits?.[0]?.id) && <RefundTag kind={t.refundTag} />}</>}
                     amount={<Money amount={split ? split.amount : t.amount} transfer={isTransfer} />}
                     meta={accountShortName(t.account)}
                   />

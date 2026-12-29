@@ -146,11 +146,11 @@ export function commitImport(sqlite: Database.Database, input: ImportCommitInput
     return { ok: false, status: 500, error: IMPORT_FAILED_MESSAGE };
   }
 
-  // Imported spending may push categories over budget (internally try/catch).
-  checkBudgetExceededForMonths(sqlite, txns.map((t) => t.date.slice(0, 7)));
-
   // Credits that refund an earlier purchase are paired or asked about once they are safely stored.
   pairNewCredits(sqlite, creditIds);
+
+  // Imported spending may push categories over budget (internally try/catch); the credits' final categories count.
+  checkBudgetExceededForMonths(sqlite, txns.map((t) => t.date.slice(0, 7)));
 
   return { ok: true, imported: count };
 }

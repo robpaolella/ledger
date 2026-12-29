@@ -2,11 +2,12 @@ import { Router, Request, Response } from 'express';
 import { sqlite } from '../db/index.js';
 import { requirePermission, requireRole } from '../middleware/permissions.js';
 import {
-  assessCredit, linkRefund, unlinkRefund, dismissCredit, refundCounts,
+  assessCredit, linkRefund, unlinkRefund, dismissCredit, refundCounts, categoryToCopy,
   autoPairEnabled, setAutoPair, sellerNamesAgree, POSSIBLE_REFUND_REASON, MAX_SUGGESTIONS, WINDOW_DAYS,
   type LinkError,
 } from '../services/refundPairing.js';
 import { likeEscape } from '../utils/validate.js';
+import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 
 const router = Router();
 
@@ -46,9 +47,19 @@ const ERRORS: Record<LinkError, string> = {
   'not-a-purchase': 'A refund can only be paired with a purchase (money out).',
   'too-large': 'That purchase is not big enough to hold this refund beside the ones already paired with it.',
   'before-purchase': 'A refund cannot come before the purchase it refunds.',
-  'declined-credit': 'This credit was marked as not a refund.',
   transfer: 'This credit is one side of a transfer.',
   'not-found': 'Transaction not found',
+};
+
+const monthOf = (id: number): string[] => {
+  const row = sqlite.prepare('SELECT date FROM transactions WHERE id = ?').get(id) as { date: string } | undefined;
+  return row ? [row.date.slice(0, 7)] : [];
+};
+
+const categoryDto = (id: number | null) => {
+  if (id == null) return null;
+  const c = sqlite.prepare('SELECT id, display_name, sub_name FROM categories WHERE id = ?').get(id) as { id: number; display_name: string; sub_name: string } | undefined;
+  return c ? { id: c.id, displayName: c.display_name ?? '', subName: c.sub_name ?? '' } : null;
 };
 
 const txnId = (req: Request): number => parseInt(req.params.id as string, 10);
@@ -104,29 +115,41 @@ router.get('/:id', (req: Request, res: Response) => {
     const link = sqlite.prepare(`
       SELECT purchase_transaction_id AS purchaseId, linked_by AS linkedBy, category_copied AS copied
       FROM refund_links WHERE status = 'linked' AND refund_transaction_id = ?
-    `).get(id) as { purchaseId: number; linkedBy: string; copied: number } | undefined;
+    `).get(id) as { purchaseId: number; linkedBy: string; copied: number | null } | undefined;
     if (link) {
       const purchase = purchaseDtos([link.purchaseId]).get(link.purchaseId)!;
-      return res.json({ data: { role: 'credit', state: 'paired', purchase, linkedBy: link.linkedBy, categoryCopied: link.copied === 1 ? purchase.category : null } });
+      return res.json({ data: { role: 'credit', state: 'paired', purchase, linkedBy: link.linkedBy, categoryCopied: categoryDto(link.copied) } });
     }
 
-    if (txn.ctype === 'transfer' || txn.ctype === 'income') return res.json({ data: { role: 'none' } });
+    // An income-coded credit can still be paired by hand (a misfiled refund); only a transfer cannot.
+    const joinedTransfer = !!sqlite.prepare("SELECT 1 FROM transfer_links WHERE status = 'linked' AND (from_transaction_id = ? OR to_transaction_id = ?)").get(id, id);
+    if (txn.ctype === 'transfer' || joinedTransfer) return res.json({ data: { role: 'none' } });
     const asked = !!sqlite.prepare(
       "SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open' AND reason = ?",
     ).get(id, POSSIBLE_REFUND_REASON);
     const verdict = assessCredit(sqlite, id);
     const dismissed = !!sqlite.prepare('SELECT 1 FROM refund_links WHERE refund_transaction_id = ? AND purchase_transaction_id IS NULL').get(id);
-    if (asked && verdict && verdict.candidates.length > 0 && verdict.tier !== 'excluded') {
-      const shown = verdict.candidates.slice(0, MAX_SUGGESTIONS);
+    // An open question stays answerable even when its candidates have since gone: the picker can still pair it.
+    if (asked) {
+      const shown = (verdict?.tier === 'excluded' ? [] : verdict?.candidates ?? []).slice(0, MAX_SUGGESTIONS);
       const dtos = purchaseDtos(shown.map((c) => c.id));
       const note = (sqlite.prepare('SELECT note FROM transaction_reviews WHERE transaction_id = ?').get(id) as { note: string | null } | undefined)?.note ?? null;
       return res.json({ data: {
         role: 'credit', state: 'question', reason: note,
-        candidates: shown.map((c) => ({ ...dtos.get(c.id)!, sameAccount: c.sameAccount, days: c.days, exact: c.exact })),
-        more: verdict.candidates.length - shown.length,
+        candidates: shown.map((c) => ({
+          ...dtos.get(c.id)!, sameAccount: c.sameAccount, days: c.days, exact: c.exact,
+          proposedCategory: categoryDto(categoryToCopy(sqlite, c.id, txn.amount)),
+        })),
+        more: Math.max(0, (verdict?.candidates.length ?? 0) - shown.length),
       } });
     }
+    const unlinked = sqlite.prepare(`
+      SELECT COALESCE(m.name, t.description) AS name FROM refund_links rl JOIN transactions t ON t.id = rl.purchase_transaction_id
+      LEFT JOIN merchants m ON m.id = t.merchant_id
+      WHERE rl.refund_transaction_id = ? AND rl.status = 'declined' AND rl.unlinked_at IS NOT NULL ORDER BY rl.unlinked_at DESC LIMIT 1
+    `).get(id) as { name: string } | undefined;
     const reason = dismissed ? 'You chose None of these for this credit.'
+      : unlinked ? `You unlinked this credit from ${unlinked.name}; Ledger will not suggest it again.`
       : verdict?.tier === 'excluded' ? 'This looks like a transfer or a payment from a person, not a store refund.'
       : 'No purchase from the same seller fits this amount.';
     return res.json({ data: { role: 'credit', state: 'unpaired', reason } });
@@ -153,9 +176,11 @@ router.get('/:id/purchases', (req: Request, res: Response) => {
       FROM transactions t LEFT JOIN merchants m ON m.id = t.merchant_id LEFT JOIN categories c ON c.id = t.category_id
       WHERE t.amount > 0 AND t.date >= ? AND t.date <= ? AND t.id != ?
         AND (c.type IS NULL OR c.type NOT IN ('transfer', 'income'))
+        AND NOT EXISTS (SELECT 1 FROM transfer_links tl WHERE tl.status = 'linked' AND (tl.from_transaction_id = t.id OR tl.to_transaction_id = t.id))
+        AND NOT EXISTS (SELECT 1 FROM refund_links rd WHERE rd.refund_transaction_id = ? AND rd.purchase_transaction_id = t.id)
         ${q ? `AND (t.description LIKE ? ESCAPE '\\' OR m.name LIKE ? ESCAPE '\\' OR t.date LIKE ? ESCAPE '\\' OR printf('%.2f', t.amount) LIKE ? ESCAPE '\\')` : ''}
       ORDER BY t.date DESC, t.id DESC LIMIT 300
-    `).all(...[id, from, credit.date, id, ...(q ? [needle, needle, needle, needle] : [])]) as
+    `).all(...[id, from, credit.date, id, id, ...(q ? [needle, needle, needle, needle] : [])]) as
       { id: number; description: string; date: string; amount: number; merchant: string | null; room: number }[];
     const fitting = rows.filter((r) => r.room >= size - 0.005);
     const sameSeller = (r: { description: string; merchant: string | null }) =>
@@ -177,6 +202,7 @@ router.post('/:id/pair', requirePermission('transactions.edit'), (req: Request, 
     if (!Number.isInteger(purchaseId)) return res.status(400).json({ error: 'purchaseId is required' });
     const result = linkRefund(sqlite, { creditId: txnId(req), purchaseId: purchaseId!, by: 'manual', userId: req.user!.userId });
     if (!result.ok) return res.status(result.error === 'not-found' ? 404 : 400).json({ error: ERRORS[result.error] });
+    checkBudgetExceededForMonths(sqlite, monthOf(txnId(req)));
     res.status(201).json({ data: result });
   } catch (err) {
     console.error('POST /refunds/:id/pair error:', err);
@@ -189,6 +215,7 @@ router.delete('/:id', requirePermission('transactions.edit'), (req: Request, res
   try {
     const out = unlinkRefund(sqlite, { creditId: txnId(req) });
     if (!out) return res.status(404).json({ error: 'This credit is not paired with a purchase' });
+    checkBudgetExceededForMonths(sqlite, monthOf(txnId(req)));
     res.json({ data: out });
   } catch (err) {
     console.error('DELETE /refunds/:id error:', err);
@@ -213,6 +240,7 @@ router.post('/:id/dismiss', requirePermission('transactions.edit'), (req: Reques
       }
       dismissCredit(sqlite, id, req.user!.userId);
     })();
+    checkBudgetExceededForMonths(sqlite, monthOf(id));
     res.json({ data: { id } });
   } catch (err) {
     console.error('POST /refunds/:id/dismiss error:', err);
