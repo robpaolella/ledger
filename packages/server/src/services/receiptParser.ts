@@ -179,9 +179,9 @@ function withoutTrailingFee(line: string): string {
   if (fee < 0 || !prices.length) return line;
   const last = prices[prices.length - 1];
   const priceEnd = (last.index ?? 0) + last[0].length;
-  // Digits printed between the price and the fee clause belong to the payment; only the clause itself goes.
+  // Digits printed between the price and the fee clause belong to the payment, a parenthesized mask included; only the clause itself goes.
   const lead = line.slice(priceEnd, fee);
-  const clause = [...lead.matchAll(/\b(?:includes?|incl\.?|including|plus|with)\b|[+(]/gi)].pop();
+  const clause = [...lead.matchAll(/\b(?:includes?|incl\.?|including|plus|with)\b|\+|\((?![^)]*\d{4})/gi)].pop();
   return line.slice(0, clause ? priceEnd + (clause.index ?? 0) : fee).trim();
 }
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|(?<![a-z])x+\s?\d{4}\b(?![.,]\d)/i;
@@ -254,6 +254,8 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
   const out: CardPayment[] = [];
   let current: CardPayment | null = null;
   let nonBank = false;
+  // An amountless gift or cash heading owns the first priced masked detail after it, whose mask it has not printed yet.
+  let pendingPrice = false;
   let sawNonBank: 'cash' | 'other' | null = null;
   let waiting: string[] = [];
   const giftDigits = new Set<string>();
@@ -281,6 +283,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       if (nonBank && generic) {
         for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
         waiting = [];
+        pendingPrice = false;
         continue;
       } // the amount of the gift or cash payment above it
       // The same amount printed again for the card just priced is that payment, not a second one, with any digits that wrapped before it; a line naming a different brand, different digits, a debit/credit label the card lacks or opening a payment of its own is another payment.
@@ -306,10 +309,15 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       }
       // A bare "CARD 30.00" under a gift or cash payment is that payment's own detail, not a bank payment.
       if (nonBank && !labelled && !isCardTenderLine(line) && !namesOwnPayment(line) && (isBareCardRow(line) || isMaskedCardLine(line))
-        && identitiesIn(line).digits.every((d) => giftDigits.has(d))) continue;
+        && (pendingPrice || identitiesIn(line).digits.every((d) => giftDigits.has(d)))) {
+        for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
+        pendingPrice = false;
+        continue;
+      }
       if (labelled) for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
       settle();
       nonBank = false;
+      pendingPrice = false;
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
       if (!labelled && (isCardTenderLine(line) || isMaskedCardLine(line) || namesOwnPayment(line) || isBareCardRow(line))) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
@@ -320,6 +328,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       settle();
       current = null;
       nonBank = true;
+      pendingPrice = true;
       sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other';
     } else if (namesOwnPayment(line) || ((TENDER_RE.test(line) || CONTINUATION_RE.test(line)) && (current || nonBank || waiting.length || isCardTenderLine(line)))) {
       // A line naming a bank card ends the gift or cash payment above it; a bare "CARD ****1234" stays with that payment.
@@ -427,23 +436,24 @@ export function parseReceiptText(text: string): ParsedReceipt {
   let totalAt = -1;
   const taxLines: { line: string; amount: number }[] = [];
   for (const [i, line] of lines.entries()) {
-    const amounts = moneyIn(withoutTrailingFee(line));
+    const clean = withoutTrailingFee(line);
+    const amounts = moneyIn(clean);
     // A tip line with nothing written on it still says the receipt has one: the tip is 0 until a number is printed.
     if (!amounts.length && TIP_LABEL_RE.test(line) && out.tip === null) out.tip = 0;
     if (!amounts.length) continue;
     const last = amounts[amounts.length - 1];
-    if (SUBTOTAL_RE.test(line)) {
+    if (SUBTOTAL_RE.test(clean)) {
       if (out.subtotal === null) { out.subtotal = last; subtotalAt = i; }
-    } else if (TIP_LABEL_RE.test(line) && out.tip === null) {
+    } else if (TIP_LABEL_RE.test(clean) && out.tip === null) {
       out.tip = last;
-    } else if (/\btax\b/i.test(line) && !/taxable|exempt|before\s+tax/i.test(line)) {
+    } else if (/\btax\b/i.test(clean) && !/taxable|exempt|before\s+tax/i.test(clean)) {
       taxLines.push({ line, amount: last });
-    } else if (TOTAL_RE.test(line) && !NOT_TOTAL_RE.test(line) && totalAt < 0) {
+    } else if (TOTAL_RE.test(clean) && !NOT_TOTAL_RE.test(clean) && !isFeeRow(clean) && totalAt < 0) {
       out.total = last; totalAt = i;
     }
   }
   if (out.total === null) {
-    const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(l) && moneyIn(withoutTrailingFee(l)).length);
+    const due = lines.find((l) => /\b(balance|amount)\s+due\b/i.test(withoutTrailingFee(l)) && !isFeeRow(withoutTrailingFee(l)) && moneyIn(withoutTrailingFee(l)).length);
     if (due) { const amounts = moneyIn(withoutTrailingFee(due)); out.total = amounts[amounts.length - 1]; confidence.total = 0.6; }
   } else {
     confidence.total = 0.85;
