@@ -302,7 +302,7 @@ describe('receipt matching when a bank save brings a charge', () => {
   const waitingReceipt = () => Number(db.prepare(`
     INSERT INTO receipts (state, read_status, store_name, purchase_date, total) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1)
   `).run().lastInsertRowid);
-  const payload = { transactions: [{ simplefinId: 'sf-hw-1', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', amount: 33.1 }] };
+  const payload = { transactions: [{ simplefinId: 'sf-hw-1', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] };
 
   it('attaches the waiting receipt when the charge is first saved, even though the charge opens its own Review item', async () => {
     const receipt = waitingReceipt();
@@ -364,7 +364,7 @@ describe('API', () => {
       INSERT INTO receipts (state, read_status, store_name, purchase_date, total) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1)
     `).run().lastInsertRowid);
     await withServer(async (call) => {
-      const res = await call('syncer', 'POST', '/commit', { transactions: [{ simplefinId: 'sf-hw-2', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', amount: 33.1 }] });
+      const res = await call('syncer', 'POST', '/commit', { transactions: [{ simplefinId: 'sf-hw-2', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] });
       expect(res.status).toBe(200);
     });
     expect(db.prepare('SELECT receipt_id FROM receipt_matches').all()).toEqual([{ receipt_id: receipt }]);
