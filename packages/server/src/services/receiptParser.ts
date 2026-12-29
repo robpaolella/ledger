@@ -126,36 +126,43 @@ const TIP_LABEL_RE = /^\s*(?:(?:additional|add|server|driver|customer|card|cc)\s
 interface CardPayment { amount: number | null; lines: string[]; ambiguous: boolean }
 
 const BRAND_WORDS: [CardBrand, RegExp][] = [['VISA', /\bvisa\b/i], ['MASTERCARD', /\bmaster\s*card\b|\bmc\b/i], ['AMEX', /\bamex\b|\bamerican\s+express\b/i], ['DISCOVER', /\bdiscover\b/i]];
-const brandOf = (lines: string[]): CardBrand | null => {
-  for (const line of lines) for (const [brand, re] of BRAND_WORDS) if (re.test(line)) return brand;
-  return null;
-};
+/** A loyalty, rewards or membership number printed beside the payment is an identifier, never a card. */
+const LOYALTY_RE = /\b(loyalty|rewards?|member(?:ship)?|club|points?|fuel\s*saver)\b/i;
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|sale)\b/i;
 const NON_BANK_LABEL_RE = /^(?=.*(?:\bgift\b|store\s*credit|\bcredit\s+memo\b))(?=.*(?:\bcard\b|\bcredit\b|\bcertificate\b|\bmemo\b))/i;
 const isNonBankLabel = (line: string): boolean => NON_BANK_LABEL_RE.test(line) || CASH_TENDER_RE.test(line);
 const CONTINUATION_RE = /\bcard\b|\baccount\b|\bacct\b|\*{2,}|x{2,}\d{4}/i;
 
-/**
- * Card payments in the tender block, each with the lines that belong to it. A card line carrying an
- * amount starts one. Amountless lines after it (digits, a wallet word, another card's name) wait:
- * a generic "AMOUNT 30.00" line next makes them a payment of their own, and otherwise they
- * continue the payment before them, unless they name a different card brand, which leaves who paid
- * what for a person. Lines after a gift card, store credit or cash payment belong to that payment
- * and are dropped, so their digits are never read as a bank card's.
- */
+/** Every brand and every masked number a line names, not just the first. */
+function identitiesIn(line: string): { brands: CardBrand[]; digits: string[] } {
+  if (LOYALTY_RE.test(line) || NOT_CARD_TENDER_RE.test(line)) return { brands: [], digits: [] };
+  return {
+    brands: BRAND_WORDS.filter(([, re]) => re.test(line)).map(([brand]) => brand),
+    digits: [...line.matchAll(/(?:\*+|x{2,}|\.{2,}|#|ending(?:\s+in)?|acct|account|card)\s*:?\s*(\d{4})\b/gi)].map((m) => m[1]),
+  };
+}
+
 /** Lines that name two different card brands or two different masked numbers cannot be one card's payment. */
 function conflictingCards(lines: string[]): boolean {
   const brands = new Set<CardBrand>();
   const digits = new Set<string>();
   for (const line of lines) {
-    const brand = brandOf([line]);
-    if (brand) brands.add(brand);
-    const four = findLastFour([line]);
-    if (four) digits.add(four.value);
+    const ids = identitiesIn(line);
+    ids.brands.forEach((b) => brands.add(b));
+    ids.digits.forEach((d) => digits.add(d));
   }
   return brands.size > 1 || digits.size > 1;
 }
 
+/**
+ * Card payments in the tender block, each with the lines that belong to it. A card line carrying an
+ * amount starts one. Amountless lines after it (digits, a wallet word, another card's name) wait:
+ * a generic "AMOUNT 30.00" line next makes them a payment of their own, and otherwise they
+ * continue the payment before them. Whichever way a payment ends, all of its lines, the priced one
+ * included, are checked: two card brands or two masked numbers leave who paid what for a person.
+ * Lines after a gift card, store credit or cash payment belong to that payment and are dropped,
+ * and a labelled loyalty or membership number is never part of any payment.
+ */
 function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cash' | 'other' | null } {
   const out: CardPayment[] = [];
   let current: CardPayment | null = null;
@@ -174,6 +181,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
     waiting = [];
   };
   for (const line of lines) {
+    if (LOYALTY_RE.test(line)) continue;
     const amounts = moneyIn(line);
     if (amounts.length) {
       const amount = amounts[amounts.length - 1];
@@ -183,7 +191,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       const generic = GENERIC_AMOUNT_RE.test(line) && !labelled && !TENDER_RE.test(line);
       if (nonBank && generic) { waiting = []; continue; } // the amount of the gift or cash payment above it
       if (waiting.length && generic) {
-        current = { amount, lines: [...waiting, line], ambiguous: conflictingCards(waiting) };
+        current = { amount, lines: [...waiting, line], ambiguous: conflictingCards([...waiting, line]) };
         out.push(current);
         waiting = [];
         nonBank = false;
@@ -193,7 +201,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
       nonBank = false;
       current = null;
       if (/^\s*(sub)?total\b/i.test(line)) continue;
-      if (isCardTenderLine(line)) { current = { amount, lines: [line], ambiguous: false }; out.push(current); }
+      if (isCardTenderLine(line)) { current = { amount, lines: [line], ambiguous: conflictingCards([line]) }; out.push(current); }
       else if (labelled) { nonBank = true; sawNonBank = CASH_TENDER_RE.test(line) ? 'cash' : sawNonBank ?? 'other'; }
     } else if (isNonBankLabel(line)) {
       // A gift or cash payment whose amount is on a later line: the lines up to it are the previous payment's, the lines after it its own.
@@ -239,12 +247,12 @@ function findBrandAndWallet(lines: string[]): { brand: CardBrand | null; wallet:
 function findLastFour(lines: string[]): { value: string; strong: boolean } | null {
   for (const line of lines) {
     if (!TENDER_RE.test(line) && !/\bcard\b|\baccount\b|\bacct\b/i.test(line)) continue;
-    if (NOT_CARD_TENDER_RE.test(line)) continue;
+    if (NOT_CARD_TENDER_RE.test(line) || LOYALTY_RE.test(line)) continue;
     const m = line.match(/(?:\*+|x+|\.{2,}|#|ending(?:\s+in)?|acct|account|card)\s*:?\s*(\d{4})\b/i);
     if (m) return { value: m[1], strong: true };
   }
   for (const line of lines) {
-    if (NOT_CARD_TENDER_RE.test(line)) continue;
+    if (NOT_CARD_TENDER_RE.test(line) || LOYALTY_RE.test(line)) continue;
     const m = line.match(/(?:\*{2,}|x{2,}|ending\s+in)\s*:?\s*(\d{4})\b/i);
     if (m) return { value: m[1], strong: false };
   }

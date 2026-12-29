@@ -213,5 +213,13 @@ describe('parseReceiptText tender', () => {
     expect(slip('PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
     expect(slip('VISA ****1111', 'APPLE PAY', '****1111', 'AMOUNT 30.00')).toMatchObject({ tender: 'card', cardCharge: 30, cardLastFour: '1111' });
   });
+
+  it('checks every card identity in a payment, priced line included, and ignores a labelled loyalty number', () => {
+    const slip = (...tender: string[]) => parseReceiptText(['SAMPLE MARKET', '12/19/2026', 'BREAD 4.00 N', 'TOTAL 80.00', ...tender].join('\n'));
+    expect(slip('VISA ****1111', 'AMOUNT 30.00 CARD ****2222')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(slip('VISA ****1111 50.00 MASTERCARD ****2222 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(slip('VISA ****1111 80.00', 'LOYALTY ACCOUNT ****2222')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
+    expect(slip('LOYALTY ACCOUNT ****2222', 'VISA ****1111 80.00')).toMatchObject({ tender: 'card', cardCharge: 80, cardLastFour: '1111' });
+  });
 });
 
