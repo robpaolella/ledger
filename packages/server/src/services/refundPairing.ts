@@ -473,8 +473,11 @@ export function linkRefund(
  * restore over it, even if they later pick the copied category again. Call in the edit's transaction.
  */
 export function forgetCopiedCategory(sqlite: Database.Database, creditIds: number[]): void {
-  if (creditIds.length === 0) return;
-  sqlite.prepare(`UPDATE refund_links SET category_copied = NULL, review_before = NULL WHERE status = 'linked' AND category_copied IS NOT NULL AND refund_transaction_id IN (${inList(creditIds.length)})`).run(...creditIds);
+  // Chunked like reconcileRefundLinks: one statement with every id would pass SQLite's bind limit on a large Apply to existing.
+  for (let i = 0; i < creditIds.length; i += RECONCILE_CHUNK) {
+    const chunk = creditIds.slice(i, i + RECONCILE_CHUNK);
+    sqlite.prepare(`UPDATE refund_links SET category_copied = NULL, review_before = NULL WHERE status = 'linked' AND category_copied IS NOT NULL AND refund_transaction_id IN (${inList(chunk.length)})`).run(...chunk);
+  }
 }
 
 /**

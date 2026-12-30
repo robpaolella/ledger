@@ -60,6 +60,7 @@ beforeAll(async () => {
   });
   app.use('/refunds', (await import('../src/routes/refunds.js')).default);
   app.use('/transactions', (await import('../src/routes/transactions.js')).default);
+  app.use('/category-rules', (await import('../src/routes/categoryRules.js')).default);
   app.use('/categories', (await import('../src/routes/categories.js')).default);
   server = app.listen(0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -278,5 +279,28 @@ describe('a person refiling a paired credit', () => {
 
     await api('DELETE', `/refunds/${credit}`);
     expect(rowOf(credit).c).toBe(cat.Garden);
+  });
+});
+
+describe('Apply to existing on more rows than SQLite can bind at once', () => {
+  it('ends restore authority for a paired credit in a later batch and leaves an unrelated pair alone', async () => {
+    const other = txn('2026-11-01', 'OTHER SHOP', 15, 'Garden');
+    const otherCredit = txn('2026-11-05', 'OTHER SHOP', -15, 'Books');
+    expect((await api('POST', `/refunds/${otherCredit}/pair`, { purchaseId: other })).status).toBe(201);
+
+    const ins = sqlite.prepare("INSERT INTO transactions (account_id, date, description, bank_description, amount) VALUES (?, '2026-11-10', ?, ?, 1)");
+    sqlite.transaction(() => { for (let i = 0; i < 33000; i++) ins.run(visa, `BIGAPPLY ROW ${i}`, `BIGAPPLY ROW ${i}`); })();
+    const a = txn('2026-11-02', 'BIGAPPLY SHOP', 30, 'Garden');
+    const credit = txn('2026-11-06', 'BIGAPPLY SHOP', -30, 'Books');
+    expect((await api('POST', `/refunds/${credit}/pair`, { purchaseId: a })).status).toBe(201);
+
+    const made = await api('POST', '/category-rules', { matchType: 'contains', pattern: 'BIGAPPLY', categoryId: cat.Pets, applyToExisting: true });
+    expect(made.status).toBe(201);
+    expect(made.body.data.affected).toBe(33002);
+
+    await api('DELETE', `/refunds/${credit}`);
+    await api('DELETE', `/refunds/${otherCredit}`);
+    expect(rowOf(credit).c).toBe(cat.Pets);
+    expect(rowOf(otherCredit).c).toBe(cat.Books);
   });
 });
