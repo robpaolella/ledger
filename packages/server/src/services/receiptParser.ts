@@ -135,10 +135,26 @@ const BRAND_WORDS: [CardBrand, RegExp][] = [['VISA', /\bvisa\b/i], ['MASTERCARD'
 const PRICE = '-?\\$?\\s?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}\\b';
 // An X run counts as a mask only when it starts a word; a later segment never starts at a price.
 const ID_SEGMENT = '(?:(?<![a-z])x+|[*#.\\-\\d])(?:x|[*#.\\-\\d])*';
-const LABELLED_ID_SRC = '\\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\\s*saver|ref(?:erence)?|order|invoice|trans(?:action)?|auth(?:orization)?|approval|seq|ticket|terminal|check)\\b'
-  + '(?:\\s*:?\\s*(?:account|acct|card|number|no\\.?|id|code|#|ending(?:\\s+in)?))*\\s*:?\\s*'
+const LABEL_SRC = '\\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\\s*saver|ref(?:erence)?|order|invoice|trans(?:action)?|auth(?:orization)?|approval|seq|ticket|terminal|check)\\b'
+  + '(?:\\s*:?\\s*(?:account|acct|card|number|no\\.?|id|code|#|ending(?:\\s+in)?))*';
+const LABELLED_ID_SRC = LABEL_SRC + '\\s*:?\\s*'
   + `(?!${PRICE})(?=[*#.\\-x\\d\\s]*\\d{3})${ID_SEGMENT}(?:\\s*-\\s*(?!${PRICE})${ID_SEGMENT}|\\s+(?=[*#]|x{2,}|x\\s?\\d{4}\\b|\\d{4}\\b(?![.,]\\d))${ID_SEGMENT})*`;
 const LABELLED_ID_RE = new RegExp(LABELLED_ID_SRC, 'gi');
+const ENDS_WITH_LABEL_RE = new RegExp(`${LABEL_SRC}\\s*:?\\s*$`, 'i');
+/** A label that wraps ("REWARDS ACCOUNT:" then "ENDING IN 2222") is one identifier row, so its number is cut with it. */
+function joinWrappedIds(rows: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const next = rows[i + 1];
+    if (next !== undefined && ENDS_WITH_LABEL_RE.test(rows[i])) {
+      const joined = `${rows[i]} ${next}`;
+      const m = new RegExp(LABELLED_ID_SRC, 'i').exec(joined);
+      if (m && m.index + m[0].length > rows[i].length + 1) { out.push(joined); i++; continue; }
+    }
+    out.push(rows[i]);
+  }
+  return out;
+}
 // A comma straight after a four-digit mask ends it ("X1111,1250.00"); left in place, the money reader could start inside the mask.
 const MASK_THEN_COMMA_RE = /((?:\*+|x{2,}|(?<![a-z])x|\.{2,}|#|(?<![a-z])ending(?:\s+in)?|acct|account|card)\s*:?\s*\d{4}),(?=\d)/gi;
 const withoutLabelledIds = (line: string): string => line.replace(LABELLED_ID_RE, ' ').replace(MASK_THEN_COMMA_RE, '$1 ').replace(/\s+/g, ' ').trim();
@@ -201,14 +217,16 @@ function withoutTrailingFee(line: string): string {
   // "TOTAL 52.00 CREDIT CARD 2.00 SURCHARGE": a price directly before a trailing surcharge or fee word, with no price after it, is that fee's own amount and the words between are its label.
   // A total or due row is no payment, so a brand or mask in the label is part of the fee's name; on a payment row, a brand or digits before the fee's price name another payment ("MASTERCARD 30.00 SURCHARGE WAIVED"), and a price between is a second payment.
   // "PAYMENT PROCESSING" names a fee, not a second tender; a fee that is waived has no price, so a price before it is not the fee's.
-  const label = between.replace(/\bpayment\s+processing\b/gi, ' ');
-  const waived = /^(?:surcharges?|fees?)\s+(?:waived|none|n\/a|free)\b/i.test(line.slice(fee));
+  // Everything after that label, a card name or mask included, is the fee's own note and never names a payment.
+  const processing = /\bpayment\s+processing\b/i.exec(between);
+  const label = processing ? between.slice(0, processing.index) : between;
+  const waived = /^(?:surcharges?|fees?)\s*:?\s*(?:waived|none|n\/a|free)\b/i.test(line.slice(fee));
   const lastEnd = (last.index ?? 0) + last[0].length;
   const head = line.slice(0, priceEnd);
   const totalRow = (TOTAL_RE.test(head) || DUE_ROW_RE.test(head)) && !isCardTenderLine(head) && !namesOwnPayment(head);
   if (/^(?:surcharges?|fees?)\b/i.test(line.slice(fee)) && !line.slice(lastEnd, fee).trim() && ![...line.slice(fee).matchAll(MONEY_G)].length
     && !waived && ![...between.matchAll(MONEY_G)].length && !/\b(?:paid|payment)\b/i.test(label)
-    && (totalRow || (!BRAND_WORDS.some(([, re]) => re.test(between)) && !new RegExp(CARD_DIGITS_SRC, 'i').test(between)))) return line.slice(0, priceEnd).trim();
+    && (totalRow || (!BRAND_WORDS.some(([, re]) => re.test(label)) && !new RegExp(CARD_DIGITS_SRC, 'i').test(label)))) return line.slice(0, priceEnd).trim();
   // With no connector to say where the note starts, a later price cannot be told from the payment's, but the card identity before it can: keep every card the row names and drop the prices after the last one.
   // A debit, credit or payment label between the prices opens a second payment: both prices stay, and the row is read as two.
   if (/\b(?:debit|credit|paid|payment)\b/i.test(label)) return cut;
@@ -454,7 +472,7 @@ function parseItems(lines: string[], stopAt: number): ParsedItem[] {
     if (mark && !TAXED_MARKS.has(mark) && !UNTAXED_MARKS.has(mark)) continue; // not a tax mark: probably not an item line
     description = description.replace(/^\d{6,}\s+/, '').trim(); // leading product code
     // A tax-marked row is a purchase even when it is named CARD, the one tender word a product can share.
-    if (!/[A-Za-z]{2}/.test(description) || (NON_ITEM_RE.test(description) && !(mark && /^card\b/i.test(description)))) continue;
+    if (!/[A-Za-z]{2}/.test(description) || (NON_ITEM_RE.test(description) && !(mark && /^card\b/i.test(description) && !FEE_ROW_RE.test(description) && !/\b(?:payment|processing)\b/i.test(description)))) continue;
     const amount = toNumber(m[2]);
     if (!Number.isFinite(amount)) continue;
     items.push({
@@ -468,7 +486,7 @@ function parseItems(lines: string[], stopAt: number): ParsedItem[] {
 }
 
 export function parseReceiptText(text: string): ParsedReceipt {
-  const lines = text.split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const lines = joinWrappedIds(text.split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean));
   const confidence: Record<string, number> = {};
   const out: ParsedReceipt = {
     storeName: null, purchaseDate: null, total: null, subtotal: null, tax: null, tip: null,
@@ -522,9 +540,12 @@ export function parseReceiptText(text: string): ParsedReceipt {
   // The same ownership grouping uses: a named bank card row, cash or an explicitly labelled payment. A gift product line such as "VISA GIFT CARD 30.00" and a bare mask such as "Store #1234" are not one.
   // A card detail printed under a gift or cash row is that row's, so a priced gift row starts the tender when such a detail follows it; the detail itself is a start only when no gift row precedes it.
   const detailRow = (i: number): boolean => !!cleaned[i] && ((isBareCardRow(cleaned[i]) && !ITEM_LINE_RE.test(cleaned[i])) || (!NOT_CARD_TENDER_RE.test(cleaned[i]) && MASKED_HEADING_RE.test(cleaned[i])));
+  // Grouping skips empty rows (an authorization line cleaned away), fee rows and due rows, so a gift's detail may sit past them.
+  const nextKept = (i: number): number => { let j = i + 1; while (j < cleaned.length && (!cleaned[j] || isFeeRow(cleaned[j]) || DUE_ROW_RE.test(cleaned[j]))) j++; return j; };
+  const giftOwner = (i: number): boolean => tenderRow(i) && NON_BANK_LABEL_RE.test(cleaned[i]) && moneyIn(cleaned[i]).length > 0 && !ITEM_LINE_RE.test(cleaned[i]) && detailRow(nextKept(i));
   const paymentRow = (i: number): boolean => tenderRow(i) && (isCardTenderLine(cleaned[i]) || namesOwnPayment(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]) || PAYMENT_WORD_RE.test(cleaned[i])
     || givenPayment(cleaned[i]) || detailRow(i)
-    || (NON_BANK_LABEL_RE.test(cleaned[i]) && (!moneyIn(cleaned[i]).length || (!ITEM_LINE_RE.test(cleaned[i]) && detailRow(i + 1)))));
+    || (NON_BANK_LABEL_RE.test(cleaned[i]) && !moneyIn(cleaned[i]).length) || giftOwner(i));
   let paymentStart = -1;
   // A closing due row is no purchase total, so it does not end the items either: they stop where the payments begin.
   if (out.total !== null && DUE_ROW_RE.test(cleaned[totalAt]) && dueLayout(totalAt) !== 'opening') { out.total = null; totalAt = -1; tenderAfter = -1; dueIsTender = true; }
@@ -597,7 +618,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
 
   // With no subtotal or total the items end where a named payment or a due row begins, so a payment line is never an item.
   // A gift or store-credit row that prints a card number or is labelled PAID or PAYMENT is a payment, unlike a purchased "GIFT CARD 30.00 N".
-  const paymentAt = lines.findIndex((l) => namesOwnPayment(l) || CASH_TENDER_RE.test(l) || DUE_ROW_RE.test(l) || givenPayment(l));
+  const paymentAt = lines.findIndex((l, i) => namesOwnPayment(l) || CASH_TENDER_RE.test(l) || DUE_ROW_RE.test(l) || givenPayment(l) || giftOwner(i));
   const firstStop = subtotalAt >= 0 ? subtotalAt : totalAt >= 0 && (paymentAt < 0 || totalAt < paymentAt) ? totalAt : paymentAt >= 0 ? paymentAt : lines.length;
   // A payment printed above the final total ends the items where the tender scan begins.
   const stop = paymentStart >= 0 ? Math.min(firstStop, paymentStart) : firstStop;

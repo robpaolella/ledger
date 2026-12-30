@@ -419,6 +419,22 @@ describe('parseReceiptText tender', () => {
     expect(marked).toMatchObject({ cardCharge: null, cardLastFour: '1111' });
     expect(marked.items.map((i) => i.description)).toEqual(['CARD', 'BREAD']);
     expect(fixed('BREAD 50.00 N', 'TOTAL 50.00', 'CARD 50.00')).toMatchObject({ tender: 'card', cardCharge: 50 });
+    // A marked fee row named CARD PROCESSING FEE is a fee, never a purchase.
+    expect(fixed('TACO 50.00 N', 'CARD PROCESSING FEE 2.00 N', 'TOTAL 52.00', 'VISA ****1111 52.00').items.map((i) => i.description)).toEqual(['TACO']);
+    // A colon after the fee word, a masked card name inside a processing note, a gift authorization line and a wrapped rewards label.
+    expect(fixed('TOTAL 80.00', 'VISA ****1111 50.00 DEBIT CARD 30.00 SURCHARGE: WAIVED')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(fixed('TOTAL 50.00', 'VISA ****1111 50.00 PAYMENT PROCESSING CARD ****2222 2.00 FEE')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('BREAD 50.00 N', 'AMOUNT DUE 52.00 PAYMENT PROCESSING CARD ****2222 2.00 FEE', 'VISA ****1111')).toMatchObject({ total: 52, cardCharge: null, cardLastFour: '1111' });
+    const authed = fixed('TACO 80.00 N', 'GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL 80.00');
+    expect(authed).toMatchObject({ total: 80, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(authed.items.map((i) => i.description)).toEqual(['TACO']);
+    expect(fixed('TACO 30.00 N', 'GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'TOTAL 30.00')).toMatchObject({ tender: 'other', cardCharge: null, cardLastFour: null });
+    const closingGift = fixed('TACO 30.00 N', 'GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'TOTAL DUE 0.00');
+    expect(closingGift).toMatchObject({ total: null, tender: 'other', cardCharge: null });
+    expect(closingGift.items.map((i) => i.description)).toEqual(['TACO']);
+    expect(fixed('TACO 50.00 N', 'TOTAL 50.00', 'VISA 50.00', 'REWARDS ACCOUNT:', 'ENDING IN 2222')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    expect(fixed('REWARDS ACCOUNT:', 'ENDING IN 2222', 'TACO 50.00 N', 'TOTAL 50.00', 'VISA ****1111 50.00')).toMatchObject({ total: 50, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TACO 50.00 N', 'TOTAL 50.00', 'VISA 50.00', 'ENDING IN 1111')).toMatchObject({ cardCharge: 50, cardLastFour: '1111' });
     expect(fixed('TACO 80.00 N', 'PAID BY GIFT CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['TACO']);
     expect(fixed('TACO 80.00 N', 'PAID BY STORE CREDIT 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['TACO']);
     expect(fixed('TOTAL 80.00', 'VISA ****1111 50.00 PAYMENT PROCESSING FEE 2.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
