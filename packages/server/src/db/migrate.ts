@@ -51,6 +51,7 @@ import {
 
 import { migrateContributions } from './migrate-contributions.js';
 import { reconcileRefundLinks } from '../services/refundPairing.js';
+import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { migrateRefundLinks } from './migrate-refund-links.js';
 
 export function runMigrations(sqlite: Database.Database, options: MigrationOptions = {}): void {
@@ -100,13 +101,14 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   // Backfill/refresh transfer links on boot: cheap (bucketed by amount) and
   // self-healing, so history and anything imported outside a sync gets paired too.
   // Pairs the user has pulled apart are recorded as rejected and stay apart.
+  let restoredMonths: string[] = [];
   try {
     // A transfer link can claim a row a refund pair used, so both commit together.
-    const linked = sqlite.transaction(() => {
-      const n = linkTransfers(sqlite).linked;
-      reconcileRefundLinks(sqlite);
-      return n;
-    })();
+    const { linked, months } = sqlite.transaction(() => ({
+      linked: linkTransfers(sqlite).linked,
+      months: reconcileRefundLinks(sqlite),
+    }))();
+    restoredMonths = months;
     if (linked > 0) console.log(`Linked ${linked} transfer pair(s).`);
   } catch (err) {
     console.error('Transfer linking failed:', err instanceof Error ? err.message : err);
@@ -114,5 +116,7 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   if (backup.allows(transferDedupePending(sqlite))) migrateTransferCategoryDedupe(sqlite); // last — folds a duplicate Transfers > Transfer onto the canonical row
   enforceTransferBudgetExclusion(sqlite); // invariant: transfers are never budgeted
   if (backup.allows(savingsRetirePending(sqlite))) migrateSavingsRetire(sqlite); // fold the retired Savings section into Transfers
+  // Credits a boot-time transfer link freed get their earlier category back: re-check those past months.
+  try { checkBudgetExceededForMonths(sqlite, restoredMonths); } catch (err) { console.error('Budget check after refund cleanup failed:', err instanceof Error ? err.message : err); }
   migrateUncategorizedReviews(sqlite);  // after linking + category folds — every uncategorized txn has an open Review item
 }

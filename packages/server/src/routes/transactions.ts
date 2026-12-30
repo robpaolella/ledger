@@ -505,6 +505,7 @@ router.get('/:id', (req: Request, res: Response) => {
         amount: r.amount,
         created_at: r.created_at,
         needsReview: !!r.needs_review,
+        refundQuestion: refundQuestionIds(sqlite, [r.id]).has(r.id),
         confidence: r.categorize_confidence,
         review: reviewRow ? {
           status: reviewRow.status,

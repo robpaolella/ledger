@@ -513,13 +513,40 @@ describe('a category rule applied to existing rows', () => {
       const q1 = add('visa', '2027-02-06', 'RULEMART OTHER', 11, 'Gifts');
       const q2 = add('visa', '2027-02-07', 'RULEMART OTHER', 11, 'Gifts');
       const asked = add('visa', '2027-02-08', 'RULEMART OTHER', -11, null);
-      expect([q1, q2].length).toBe(2);
       expect(svc.pairNewCredits(sqlite, [asked])).toEqual({ paired: 0, asked: 1 });
+      expect(linkCount(c)).toBe(1);
+      expect(review(asked)).toEqual({ status: 'open', reason: 'possible_refund' });
       const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matchType: 'contains', pattern: 'RULEMART', categoryId: transferCat, applyToExisting: true }) });
       expect(res.status).toBe(201);
+      expect(((await res.json()) as { data: { affected: number } }).data.affected).toBe(5);
+      expect([catOf(p), catOf(c), catOf(q1), catOf(q2), catOf(asked)]).toEqual(Array(5).fill(transferCat));
       expect(linkCount(c)).toBe(0);
       expect(review(asked)?.status).toBe('resolved');
+    } finally { srv.close(); }
+  });
+
+  it('applies to more rows than one query can bind, still unlinking a paired purchase among them', async () => {
+    const rules = (await import('../src/routes/categoryRules.js')).default;
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => { req.user = { userId: owner, username: 'o', displayName: 'o', role: 'owner' }; next(); });
+    app.use('/category-rules', rules);
+    const srv = app.listen(0);
+    try {
+      const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/category-rules`;
+      const transferCat = (sqlite.prepare("SELECT id FROM categories WHERE type = 'transfer' LIMIT 1").get() as { id: number }).id;
+      const p = add('visa', '2027-03-01', 'BIGRULE PURCHASE', 35, 'Gifts');
+      const c = add('visa', '2027-03-05', 'BIGRULE PURCHASE', -35, null);
+      svc.linkRefund(sqlite, { creditId: c, purchaseId: p, by: 'manual' });
+      const ins = sqlite.prepare("INSERT INTO transactions (account_id, date, description, bank_description, amount) VALUES (?, '2027-03-10', ?, ?, 1)");
+      sqlite.transaction(() => { for (let i = 0; i < 11000; i++) ins.run(acct.visa, `BIGRULE ROW ${i}`, `BIGRULE ROW ${i}`); })();
+      expect(linkCount(c)).toBe(1);
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ matchType: 'contains', pattern: 'BIGRULE', categoryId: transferCat, applyToExisting: true }) });
+      expect(res.status).toBe(201);
+      expect(((await res.json()) as { data: { affected: number } }).data.affected).toBe(11002);
+      expect(linkCount(c)).toBe(0);
     } finally { srv.close(); }
   });
 });
@@ -547,6 +574,24 @@ describe('the production bank sync commit', () => {
     expect(review(idOf('inv-e'))).toEqual({ status: 'open', reason: 'possible_refund' });
     // 44 + 20 = 64 of Gifts is over the 50 budget until the 44 refund is filed there: net 20.
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM notifications WHERE dedupe_key = ?').get(`budget_exceeded:${gifts}:2027-05`)).toEqual({ n: 0 });
+  });
+});
+
+describe('boot-time transfer linking', () => {
+  it('re-checks the budget of a past month whose credit a transfer link freed', async () => {
+    const { runMigrations } = await import('../src/db/migrate.js');
+    const boot = category('BootBudgeted');
+    sqlite.prepare('INSERT INTO budgets (category_id, month, amount, override) VALUES (?, ?, 50, 0)').run(boot, '2027-09');
+    const p = add('visa', '2027-09-02', 'BOOT SHOP', 60, 'BootBudgeted');
+    const c = add('visa', '2027-09-10', 'BOOT SHOP', -20, null);
+    svc.linkRefund(sqlite, { creditId: c, purchaseId: p, by: 'manual' });
+    const key = `budget_exceeded:${boot}:2027-09`;
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM notifications WHERE dedupe_key = ?').get(key)).toEqual({ n: 0 });
+    const other = add('chk', '2027-09-02', 'BOOT MOVE', -60, null);
+    sqlite.prepare("INSERT INTO transfer_links (from_transaction_id, to_transaction_id, amount, linked_by, status) VALUES (?, ?, 60, 'manual', 'linked')").run(p, other);
+    runMigrations(sqlite);
+    expect(linkCount(c)).toBe(0);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM notifications WHERE dedupe_key = ?').get(key)).toEqual({ n: 1 });
   });
 });
 

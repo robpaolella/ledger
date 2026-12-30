@@ -1089,6 +1089,17 @@ export default function TransactionsPage() {
           };
         });
       }
+      // A pair can break or a question open on the server as a side effect of this save: take the
+      // saved category and Review state, leaving the fields the person may be typing in alone.
+      if (detail && detail.id === t.id) {
+        try {
+          const saved = (await apiFetch<{ data: Transaction }>(`/transactions/${t.id}`)).data;
+          setDetail((prev) => (prev && prev.id === t.id ? {
+            ...prev, amount: saved.amount, category: saved.category, needsReview: saved.needsReview,
+            confidence: saved.confidence, review: saved.review, refundQuestion: saved.refundQuestion,
+          } : prev));
+        } catch { /* the list reload below still refreshes the rows */ }
+      }
       await loadTransactions();
       // Offer to learn a durable merchant→category rule when the category changed —
       // unless the user has muted suggestions for this merchant.

@@ -151,7 +151,8 @@ export function scoreRefund(
     }
     if (byOrder.length > 0) return { tier: 'suggest', reason: 'the Amazon order has more than one possible charge', candidates: byOrder, pick: byOrder[0] };
   }
-  // A credit that knows its Amazon order but found no purchase for it never pairs by itself.
+  // A credit that knows its Amazon order but found no purchase for it, or whose Amazon refund evidence
+  // conflicts, never pairs by itself.
   const askOnly = !!credit.amazonOrder || !!credit.orderConflict;
 
   // Suggestions: same-account charges that fit, and whole-amount charges on another account (a partial
@@ -224,7 +225,8 @@ function purchaseOrderMap(sqlite: Database.Database, ids: number[]): Map<number,
  * Order number of an Amazon refund credit. It needs a credit from Amazon, exactly one
  * refund charge of the same size posted within a few days, no other Amazon credit of that
  * size and date that the same charge could belong to, and a card that does not contradict
- * the charge's recorded payment method. Anything less says nothing.
+ * the charge's recorded payment method. No refund charge at all says nothing; a charge that is
+ * contradicted or shared is a conflict, which may still ask but never pairs by itself.
  */
 function refundOrder(sqlite: Database.Database, credit: { id: number; date: string; amount: number; merchant: string | null; accountLastFour: string | null }): { order: string | null; conflict: boolean } {
   const noEvidence = { order: null, conflict: false };
@@ -466,6 +468,8 @@ export function unlinkRefund(sqlite: Database.Database, opts: { creditId: number
   })();
 }
 
+const RECONCILE_CHUNK = 5000;
+
 /**
  * Keep stored pairs and open questions true after a write to a purchase, a credit or a
  * transfer link. Every credit on a touched purchase is checked together. A pair is unlinked
@@ -479,6 +483,14 @@ export function unlinkRefund(sqlite: Database.Database, opts: { creditId: number
  */
 export function reconcileRefundLinks(sqlite: Database.Database, ids?: number[]): string[] {
   if (ids && ids.length === 0) return [];
+  // The touched-purchase query binds each id three times; stay under SQLite's variable limit.
+  if (ids && ids.length > RECONCILE_CHUNK) {
+    return sqlite.transaction(() => {
+      const months: string[] = [];
+      for (let i = 0; i < ids.length; i += RECONCILE_CHUNK) months.push(...reconcileRefundLinks(sqlite, ids.slice(i, i + RECONCILE_CHUNK)));
+      return months;
+    })();
+  }
   const marks = ids ? inList(ids.length) : '';
   const touched = ids
     ? `AND (rl.refund_transaction_id IN (${marks}) OR rl.purchase_transaction_id IN (
@@ -539,7 +551,7 @@ function closeInvalidQuestions(sqlite: Database.Database, ids?: number[]): void 
   for (const r of rows) closeRefundQuestion(sqlite, r.id, null);
 }
 
-/** True when a refund question on this row can never be answered again, so it must stay closed. */
+/** True when this row cannot be asked about as it stands; a later correction can make it eligible again. */
 export function refundQuestionInvalid(sqlite: Database.Database, id: number): boolean {
   return !!sqlite.prepare(`
     SELECT 1 FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.id = ? AND ${NOT_A_REFUND_CREDIT}
