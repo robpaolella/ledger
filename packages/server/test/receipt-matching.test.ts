@@ -673,6 +673,25 @@ describe('what has to agree', () => {
     expect(matchOf(zr)).toBeUndefined();
     expect(evidenceOf(zr)).toBeUndefined();
     expect(matchOf(whr)?.t).toBe(wrappedHolder);
+    // A bare payment heading before a parenthesized fee note links the exact charge over fee and total rivals, a zero-due gift's bare card links nothing, and a gift payment with a holder footer teaches no digits.
+    charge(a, '2026-11-26', 2, 'SAMPLE TACOS');
+    charge(a, '2026-11-26', 91, 'SAMPLE TACOS');
+    const paidBy = charge(a, '2026-11-26', 46, 'SAMPLE TACOS');
+    const pb = parseReceiptText(['SAMPLE TACOS', '11/26/2026', 'TOTAL 91.00', 'PAID BY CARD (SERVICE CHARGE 2.00)', 'AMOUNT 46.00'].join('\n'));
+    const pbr = receipt({ date: '2026-11-26', total: pb.total, tender: pb.tender, cardCharge: pb.cardCharge, digits: pb.cardLastFour });
+    charge(a, '2026-11-24', 33, 'SAMPLE TACOS');
+    const zb = parseReceiptText(['SAMPLE TACOS', '11/24/2026', 'TACO 33.00 N', 'GIFT CARD 33.00', 'TOTAL DUE 0.00', 'AMOUNT 33.00 CARD ****1234'].join('\n'));
+    const zbr = receipt({ date: '2026-11-24', total: zb.total, tender: zb.tender, cardCharge: zb.cardCharge, digits: zb.cardLastFour });
+    charge(a, '2026-11-22', 34, 'SAMPLE TACOS');
+    const gf = parseReceiptText(['SAMPLE TACOS', '11/22/2026', 'TOTAL 34.00', 'PAID BY GIFT CARD ****1234 34.00 (CARD HOLDER COPY)'].join('\n'));
+    const gfr = receipt({ date: '2026-11-22', total: gf.total, tender: gf.tender, cardCharge: gf.cardCharge, digits: gf.cardLastFour });
+    run();
+    expect(matchOf(pbr)?.t).toBe(paidBy);
+    expect(evidenceOf(pbr)).toBeUndefined();
+    expect(matchOf(zbr)).toBeUndefined();
+    expect(evidenceOf(zbr)).toBeUndefined();
+    expect(matchOf(gfr)).toBeUndefined();
+    expect(evidenceOf(gfr)).toBeUndefined();
     // A purchased gift card holder before an opening AMOUNT DUE keeps both purchases, and the separate Visa after it links the exact $50 charge, never the $5 one.
     charge(a, '2026-12-17', 5, 'SAMPLE TACOS');
     const holder = charge(a, '2026-12-17', 50, 'SAMPLE TACOS');
