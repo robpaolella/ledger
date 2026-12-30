@@ -6,8 +6,8 @@
     "designVersion": "3b67aa0",
     "pullRequest": 458,
     "mergedAs": "b28e066",
-    "evidence": "Robert merged PR #458 into package/457-receipts on the merge card for version 3b67aa0; the merge is recorded as his approval on the plan issue #457",
-    "scope": "Entries in images are approved. Entries in excluded are not approved and need Robert's answer or a conflict decision first."
+    "evidence": "Robert merged PR #458 into package/457-receipts on the merge card for version 3b67aa0; the merge is recorded as his approval on the plan issue #457. His approval of the scoped wording on the card for PR #463 set the scope below.",
+    "scope": "Entries in images are approved. Entries in excluded are held back and need the change named in their reason before they are approved."
   },
   "images": [
     {
@@ -75,12 +75,28 @@
       "height": 844
     },
     {
+      "image": "add-menu-dark-1440.png",
+      "state": "add-menu",
+      "role": "owner",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
       "image": "add-menu-dark-390.png",
       "state": "add-menu",
       "role": "owner",
       "theme": "dark",
       "width": 390,
       "height": 844
+    },
+    {
+      "image": "add-menu-light-1440.png",
+      "state": "add-menu",
+      "role": "owner",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
     },
     {
       "image": "add-menu-light-390.png",
@@ -117,6 +133,38 @@
     {
       "image": "add-pages-light-390.png",
       "state": "add-pages",
+      "role": "owner",
+      "theme": "light",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "add-several-dark-1440.png",
+      "state": "add-several",
+      "role": "owner",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "add-several-dark-390.png",
+      "state": "add-several",
+      "role": "owner",
+      "theme": "dark",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "add-several-light-1440.png",
+      "state": "add-several",
+      "role": "owner",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "add-several-light-390.png",
+      "state": "add-several",
       "role": "owner",
       "theme": "light",
       "width": 390,
@@ -379,6 +427,70 @@
       "height": 844
     },
     {
+      "image": "member-settings-index-dark-1440.png",
+      "state": "settings-index",
+      "role": "member",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "member-settings-index-dark-390.png",
+      "state": "settings-index",
+      "role": "member",
+      "theme": "dark",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "member-settings-index-light-1440.png",
+      "state": "settings-index",
+      "role": "member",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "member-settings-index-light-390.png",
+      "state": "settings-index",
+      "role": "member",
+      "theme": "light",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "member-settings-receipts-dark-1440.png",
+      "state": "settings-receipts",
+      "role": "member",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "member-settings-receipts-dark-390.png",
+      "state": "settings-receipts",
+      "role": "member",
+      "theme": "dark",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "member-settings-receipts-light-1440.png",
+      "state": "settings-receipts",
+      "role": "member",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "member-settings-receipts-light-390.png",
+      "state": "settings-receipts",
+      "role": "member",
+      "theme": "light",
+      "width": 390,
+      "height": 844
+    },
+    {
       "image": "receipt-aside-dark-1440.png",
       "state": "receipt-aside",
       "role": "owner",
@@ -501,6 +613,38 @@
     {
       "image": "receipt-matched-light-390.png",
       "state": "receipt-matched",
+      "role": "owner",
+      "theme": "light",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "receipt-pick-dark-1440.png",
+      "state": "receipt-pick",
+      "role": "owner",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "receipt-pick-dark-390.png",
+      "state": "receipt-pick",
+      "role": "owner",
+      "theme": "dark",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "receipt-pick-light-1440.png",
+      "state": "receipt-pick",
+      "role": "owner",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "receipt-pick-light-390.png",
+      "state": "receipt-pick",
       "role": "owner",
       "theme": "light",
       "width": 390,
@@ -699,6 +843,70 @@
       "height": 844
     },
     {
+      "image": "settings-index-dark-1440.png",
+      "state": "settings-index",
+      "role": "owner",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "settings-index-dark-390.png",
+      "state": "settings-index",
+      "role": "owner",
+      "theme": "dark",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "settings-index-light-1440.png",
+      "state": "settings-index",
+      "role": "owner",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "settings-index-light-390.png",
+      "state": "settings-index",
+      "role": "owner",
+      "theme": "light",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "settings-receipts-dark-1440.png",
+      "state": "settings-receipts",
+      "role": "owner",
+      "theme": "dark",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "settings-receipts-dark-390.png",
+      "state": "settings-receipts",
+      "role": "owner",
+      "theme": "dark",
+      "width": 390,
+      "height": 844
+    },
+    {
+      "image": "settings-receipts-light-1440.png",
+      "state": "settings-receipts",
+      "role": "owner",
+      "theme": "light",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "image": "settings-receipts-light-390.png",
+      "state": "settings-receipts",
+      "role": "owner",
+      "theme": "light",
+      "width": 390,
+      "height": 844
+    },
+    {
       "image": "split-applied-dark-1440.png",
       "state": "split-applied",
       "role": "owner",
@@ -861,156 +1069,52 @@
   ],
   "excluded": [
     {
-      "image": "add-menu-dark-1440.png",
-      "reason": "Desktop drop zone versus webcam is decision 4 of the design, unanswered"
-    },
-    {
-      "image": "add-menu-light-1440.png",
-      "reason": "Desktop drop zone versus webcam is decision 4 of the design, unanswered"
-    },
-    {
-      "image": "add-several-dark-1440.png",
-      "reason": "Several files as separate receipts or Combine is decision 5 of the design, unanswered"
-    },
-    {
-      "image": "add-several-dark-390.png",
-      "reason": "Several files as separate receipts or Combine is decision 5 of the design, unanswered"
-    },
-    {
-      "image": "add-several-light-1440.png",
-      "reason": "Several files as separate receipts or Combine is decision 5 of the design, unanswered"
-    },
-    {
-      "image": "add-several-light-390.png",
-      "reason": "Several files as separate receipts or Combine is decision 5 of the design, unanswered"
-    },
-    {
       "image": "admin-settings-extras-dark-1440.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "admin-settings-extras-dark-390.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "admin-settings-extras-light-1440.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "admin-settings-extras-light-390.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
-    },
-    {
-      "image": "member-settings-index-dark-1440.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "member-settings-index-dark-390.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "member-settings-index-light-1440.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "member-settings-index-light-390.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "member-settings-receipts-dark-1440.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "member-settings-receipts-dark-390.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "member-settings-receipts-light-1440.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "member-settings-receipts-light-390.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "receipt-pick-dark-1440.png",
-      "reason": "Two-charge pick layout is decision 6 of the design, unanswered (radio cards, nothing preselected)"
-    },
-    {
-      "image": "receipt-pick-dark-390.png",
-      "reason": "Two-charge pick layout is decision 6 of the design, unanswered (radio cards, nothing preselected)"
-    },
-    {
-      "image": "receipt-pick-light-1440.png",
-      "reason": "Two-charge pick layout is decision 6 of the design, unanswered (radio cards, nothing preselected)"
-    },
-    {
-      "image": "receipt-pick-light-390.png",
-      "reason": "Two-charge pick layout is decision 6 of the design, unanswered (radio cards, nothing preselected)"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "settings-extras-dark-1440.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "settings-extras-dark-390.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "settings-extras-light-1440.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "settings-extras-light-390.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "settings-extras-off-dark-1440.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "settings-extras-off-dark-390.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "settings-extras-off-light-1440.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     },
     {
       "image": "settings-extras-off-light-390.png",
-      "reason": "AI receipt reader card (Optional extras) conflicts with LEDG-41 approved choice: built-in reader for everyone, local model optional for items"
-    },
-    {
-      "image": "settings-index-dark-1440.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "settings-index-dark-390.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "settings-index-light-1440.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "settings-index-light-390.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "settings-receipts-dark-1440.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "settings-receipts-dark-390.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "settings-receipts-light-1440.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
-    },
-    {
-      "image": "settings-receipts-light-390.png",
-      "reason": "Receipts panel location under Household is decision 8 of the design, unanswered"
+      "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
     }
   ]
 }
