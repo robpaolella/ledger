@@ -22,6 +22,14 @@ export function mixedPaymentCue(text: string): string | null {
   if (/\bdebit\b/i.test(text) && /\bcredit\b/i.test(text)) return 'debit and credit';
   const masks = new Set([...text.matchAll(MASK)].map((m) => m[1]));
   if (masks.size > 1) return 'more than one card number';
+  // Two separately priced payment entries are two payments even when they share a brand ("VISA ****1111 54.00 VISA 30.00"); one payment shown twice repeats its amount.
+  const entry = /\b(?:visa|master\s?card|amex|american\s+express|discover|debit|credit|card)\b/gi;
+  const paid = new Set<string>();
+  for (const l of lines) {
+    const at = [...l.matchAll(entry)].map((m) => m.index ?? 0);
+    at.forEach((from, i) => { const price = /\d+\.\d{2}\b/.exec(l.slice(from, at[i + 1] ?? l.length)); if (price) paid.add(Number(price[0]).toFixed(2)); });
+  }
+  if (paid.size > 1) return 'two priced payments';
   const payment = new RegExp(`\\b(?:visa|master\\s?card|amex|discover|debit|credit|card|paid|payment|apple\\s+pay|google\\s+pay)\\b`, 'i');
   if (lines.some((l) => FEE_WORD.test(l) && payment.test(l))) return 'fee on a payment line';
   const label = /\b(?:paid\s+(?:by|with|via)|payment(?:\s+(?:by|with|via|method|type))?|tender(?:ed)?(?:\s+(?:by|with|type))?)\s*:?\s*([a-z][a-z-]*)/gi;
@@ -29,3 +37,6 @@ export function mixedPaymentCue(text: string): string | null {
   for (const m of text.matchAll(label)) if (!known.test(m[1])) return 'unrecognized payment word';
   return null;
 }
+
+/** The tender to store: a card (or unread) tender with any payment cue is stored as split, so the slip waits in Needs you. */
+export const failClosedTender = <T extends string | null>(tender: T, text: string): T | 'split' => ((tender === 'card' || tender === null) && mixedPaymentCue(text) ? 'split' : tender);

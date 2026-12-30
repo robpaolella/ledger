@@ -13,6 +13,7 @@ import {
 import { cardClue, loadCardBook, recordEvidence } from '../src/services/receiptCards.js';
 import { setConfig } from '../src/services/appConfig.js';
 import { parseReceiptText } from '../src/services/receiptParser.js';
+import { failClosedTender } from '../src/services/receiptPaymentGuard.js';
 import { resetReading } from '../src/services/receipts.js';
 
 // Intent (LEDG-41 receipt-matching, amended by LEDG-49 "Wallet receipts can match with no setup by
@@ -87,7 +88,7 @@ function receipt(r: ReceiptInput = {}): number {
     INSERT INTO receipts (state, read_status, store_name, purchase_date, total, card_charge, card_last_four, card_brand, wallet, tender, tip, is_refund)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(r.state ?? 'open', r.readStatus ?? 'read', r.store === undefined ? 'Sample Tacos' : r.store, r.date ?? '2026-12-18', r.total === undefined ? 25.7 : r.total,
-    r.cardCharge ?? null, r.digits === undefined ? '6650' : r.digits, r.brand ?? null, r.wallet ?? null, r.tender ?? null, r.tip ?? null, r.refund ? 1 : 0).lastInsertRowid);
+    r.cardCharge ?? null, r.digits === undefined ? '6650' : r.digits, r.brand ?? null, r.wallet ?? null, r.tender === undefined ? 'card' : r.tender, r.tip ?? null, r.refund ? 1 : 0).lastInsertRowid);
   if (r.typedDigits) db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'typed')").run(id);
   return id;
 }
@@ -1105,6 +1106,34 @@ describe('what has to agree', () => {
     expect(balanceIs.parsed).toMatchObject({ cardCharge: 76, cardLastFour: '1111' });
     expect(cashBack.parsed).toMatchObject({ tender: 'card', cardCharge: 84, cardLastFour: '1111' });
     expect(statusOnly.parsed).toMatchObject({ tender: null, cardBrand: null });
+  });
+
+  it('attaches by itself only for one recognized card payment: a slip with no payment or two priced payments waits for a pick, and a plain card and a phone wallet still attach', () => {
+    // LEDG-69 (captain's freeze): positive evidence of one card payment is required, and two separately priced payments are uncertain even when they share a brand.
+    const visa = account('Sample Visa', '1111');
+    const slip = (date: string, rows: string[]) => {
+      const text = ['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/2026`, ...rows].join('\n');
+      const parsed = parseReceiptText(text);
+      return { parsed, id: receipt({ date, total: parsed.total, tender: failClosedTender(parsed.tender, text), cardCharge: parsed.cardCharge, digits: parsed.cardLastFour, brand: parsed.cardBrand, wallet: parsed.wallet }) };
+    };
+    const noPaymentCharge = charge(visa, '2026-12-10', 90, 'SAMPLE TACOS');
+    const noPayment = slip('2026-12-10', ['TACO 90.00 N', 'TOTAL 90.00']);
+    const plainCharge = charge(visa, '2026-12-11', 91, 'SAMPLE TACOS');
+    const plain = slip('2026-12-11', ['TACO 91.00 N', 'TOTAL 91.00', 'VISA ****1111 91.00']);
+    const walletCharge = charge(visa, '2026-12-12', 92, 'AplPay SAMPLE TACOS');
+    const wallet = slip('2026-12-12', ['TACO 92.00 N', 'TOTAL 92.00', 'APPLE PAY VISA ****1111 92.00']);
+    charge(visa, '2026-12-13', 30, 'SAMPLE TACOS');
+    const twoVisa = slip('2026-12-13', ['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 54.00 VISA 30.00']);
+    const repeatCharge = charge(visa, '2026-12-14', 93, 'SAMPLE TACOS');
+    const repeated = slip('2026-12-14', ['TACO 93.00 N', 'TOTAL 93.00', 'VISA ****1111 93.00', 'AMOUNT 93.00 VISA ****1111']);
+    run();
+    for (const none of [noPayment.id, twoVisa.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
+    expect(matchOf(plain.id)?.t).toBe(plainCharge);
+    expect(matchOf(wallet.id)?.t).toBe(walletCharge);
+    expect(matchOf(repeated.id)?.t).toBe(repeatCharge);
+    expect(suggestionsFor(db, noPayment.id)).toMatchObject([{ transactionId: noPaymentCharge }]);
+    expect(attachReceipt(db, noPayment.id, noPaymentCharge, { by: 'manual' })).toMatchObject({ ok: true });
+    expect(twoVisa.parsed).toMatchObject({ cardCharge: 30, cardLastFour: '1111' });
   });
 
   it('keeps the card paid on a wrapped cash price, so the exact bank payment links and not the same-store grand total', () => {

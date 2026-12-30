@@ -34,7 +34,7 @@ async function call(who: string | null, method: string, url: string, body?: unkn
 
 const receipt = (r: { store?: string; date?: string; total?: number | null; digits?: string | null; readStatus?: string } = {}): number =>
   Number(sqlite.prepare(`
-    INSERT INTO receipts (state, read_status, store_name, purchase_date, total, card_last_four) VALUES ('open', ?, ?, ?, ?, ?)
+    INSERT INTO receipts (state, read_status, store_name, purchase_date, total, card_last_four, tender) VALUES ('open', ?, ?, ?, ?, ?, 'card')
   `).run(r.readStatus ?? 'read', r.store ?? 'Sample Tacos', r.date ?? '2026-12-18', r.total === undefined ? 25.7 : r.total, r.digits === undefined ? '6650' : r.digits).lastInsertRowid);
 const charge = (accountId: number, date: string, amount: number, text: string): number =>
   Number(sqlite.prepare('INSERT INTO transactions (account_id, date, description, bank_description, amount) VALUES (?, ?, ?, ?, ?)').run(accountId, date, text, text, amount).lastInsertRowid);

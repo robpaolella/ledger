@@ -152,7 +152,9 @@ function candidatesIn(rows: TxnRow[], r: ReceiptRow, ctx: MatchContext, auto: bo
   const tipLine = r.tip !== null;
   // A tip is added to the receipt's total, which may differ from what the card line says.
   const tipBase = Math.abs(r.total ?? amount);
-  const notAuto = tipLine || r.tender === 'cash' || r.tender === 'other' || r.tender === 'split';
+  // LEDG-69: by itself only on positive evidence of one card payment (a card amount, digits, brand, wallet or a card tender); a slip showing no payment waits for a person's pick.
+  const cardPaid = r.tender === 'card' || r.card_charge !== null || !!(r.card_last_four || r.card_brand || r.wallet);
+  const notAuto = tipLine || !cardPaid || r.tender === 'cash' || r.tender === 'other' || r.tender === 'split';
   const out: Candidate[] = [];
   for (const t of rows) {
     if (refund ? t.amount >= 0 : t.amount <= 0) continue;
