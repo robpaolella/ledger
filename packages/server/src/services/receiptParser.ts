@@ -156,9 +156,10 @@ function joinWrappedIds(rows: string[]): string[] {
     // A rewards-type label owns its unpriced ACCOUNT or CARD continuation; after any other label a row opening with a card word is a payment's detail.
     const rewards = label !== null && /\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\s*saver)\b/i.test(label[0]);
     // A row whose price wraps onto the AMOUNT row below it, past authorization and fee rows, is a payment's heading, not the label's number; ownership that unclear stays with a person.
+    // A due row ends the look: an amount printed after it is the bill reprinted, and a row that names its own payment is not this card's price.
     let below = i + 2;
-    while (below < rows.length && (!withoutLabelledIds(rows[below]) || isFeeRow(rows[below]) || DUE_ROW_RE.test(rows[below]))) below++;
-    const cardPriceBelow = next !== undefined && below < rows.length && GENERIC_AMOUNT_RE.test(rows[below]) && new RegExp(MONEY).test(rows[below]);
+    while (below < rows.length && (!withoutLabelledIds(rows[below]) || isFeeRow(rows[below]))) below++;
+    const cardPriceBelow = next !== undefined && below < rows.length && !DUE_ROW_RE.test(rows[below]) && !namesOwnPayment(rows[below]) && GENERIC_AMOUNT_RE.test(rows[below]) && new RegExp(MONEY).test(rows[below]);
     if (next !== undefined && label && !new RegExp(MONEY).test(next) && !cardPriceBelow && (rewards || !/^(?:account|acct|card|number|no\b|id\b|code)/i.test(next))) {
       const joined = `${rows[i]} ${next}`;
       const own = new RegExp(LABELLED_ID_SRC, 'iy');
@@ -220,6 +221,12 @@ function withoutTrailingFee(line: string): string {
     const close = line.indexOf(')', open);
     if (who.brands.length || who.digits.length || namesOwnPayment(lead)) return close < 0 ? lead : withoutTrailingFee(`${lead} ${line.slice(close + 1)}`.trim());
   }
+  // A note that closes before the row ends is cut alone, wherever the payment's price falls: the mask or second payment after it stays.
+  if (open >= 0 && !line.slice(open, fee).includes(')')) {
+    const close = line.indexOf(')', open);
+    const after = close < 0 ? '' : line.slice(close + 1).trim();
+    if (after) return withoutTrailingFee(`${line.slice(0, open).trim()} ${after}`);
+  }
   const heading = line.slice(0, Math.max(fee, 0));
   const named = identitiesIn(heading);
   if (fee >= 0 && !prices.length && (/^payment\s+processing/i.test(line.slice(fee)) && named.digits.length)) return heading.replace(/[\s(]+$/, '');
@@ -260,6 +267,12 @@ function withoutTrailingFee(line: string): string {
   if (/\b(?:debit|credit|paid|payment)\b/i.test(label)) return cut;
   const ids = identityEnd(between).any;
   return ids > 0 ? line.slice(0, priceEnd + ids).trim() : cut.slice(0, priceEnd);
+}
+/** "PAID BY VISA 50.00 (GIFT CARD BALANCE ****2222)": a gift or store-credit balance after a payment's price is that credit's remaining balance, never the payment's tender, price or card. */
+const BALANCE_NOTE_RE = /\s*\(?\s*(?:remaining\s+)?(?:gift\s*(?:card|certificate)|store\s*credit|credit\s+memo)\s+(?:remaining\s+)?balance\b[^)]*\)?/i;
+function withoutBalanceNote(line: string): string {
+  const m = BALANCE_NOTE_RE.exec(line);
+  return m && new RegExp(MONEY).test(line.slice(0, m.index)) ? `${line.slice(0, m.index)} ${line.slice(m.index + m[0].length)}`.trim() : line;
 }
 /** A gift or store-credit row that prints a card number or is labelled PAID or PAYMENT is a payment, unlike a purchased "GIFT CARD 30.00 N". */
 const givenPayment = (l: string): boolean => NOT_CARD_TENDER_RE.test(l) && !ITEM_LINE_RE.test(l) && (PAYMENT_WORD_RE.test(l) || new RegExp(CARD_DIGITS_SRC, 'i').test(l));
@@ -514,7 +527,7 @@ function parseItems(lines: string[], stopAt: number): ParsedItem[] {
 }
 
 export function parseReceiptText(text: string): ParsedReceipt {
-  const lines = joinWrappedIds(text.split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean));
+  const lines = joinWrappedIds(text.split(/\r?\n/).map((l) => withoutBalanceNote(l.replace(/\s+/g, ' ').trim())).filter(Boolean));
   const confidence: Record<string, number> = {};
   const out: ParsedReceipt = {
     storeName: null, purchaseDate: null, total: null, subtotal: null, tax: null, tip: null,
@@ -557,7 +570,10 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const bankRow = (i: number): boolean => tenderRow(i) && !CASH_TENDER_RE.test(cleaned[i]) && !NOT_CARD_TENDER_RE.test(cleaned[i]);
   // The rows after a due row that belong to a gift above it: its own mask printed again, and, once a zero balance settles the gift (priced, or priced on an amount row below it), its unlabeled amount and card details.
   const settledGiftRows = (at: number): Set<number> => {
-    const gifts = lines.map((_, i) => i).filter((i) => i < at && tenderRow(i) && NOT_CARD_TENDER_RE.test(cleaned[i]));
+    // Only the gifts that are the last payments before the due can own what follows it; a bank payment after a gift ends its ownership.
+    const before = lines.map((_, i) => i).filter((i) => i < at && tenderRow(i));
+    const gifts: number[] = [];
+    for (let k = before.length - 1; k >= 0 && NOT_CARD_TENDER_RE.test(cleaned[before[k]]); k--) gifts.push(before[k]);
     const masks = new Set(gifts.flatMap((i) => [...cleaned[i].matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((m) => m[1])));
     const zero = moneyIn(cleaned[at]).length > 0 && moneyIn(cleaned[at]).every((a) => Math.abs(a) < 0.005);
     const settled = zero && gifts.some((i) => moneyIn(cleaned[i]).length > 0 || cleaned.slice(i + 1, at).some((l) => GENERIC_AMOUNT_RE.test(l) && moneyIn(l).length > 0 && !DUE_ROW_RE.test(l)));
@@ -573,7 +589,8 @@ export function parseReceiptText(text: string): ParsedReceipt {
     const before = lines.map((_, i) => i).filter((i) => i < at && tenderRow(i));
     // A price counts only on a tender row or on the amount row that follows one; a fee or an item above the payment does not make it complete.
     const priced = before.length > 0 && cleaned.slice(before[0], at).some((l, k) => moneyIn(l).length > 0 && !isFeeRow(l) && !DUE_ROW_RE.test(l) && (tenderRow(before[0] + k) || GENERIC_AMOUNT_RE.test(l)));
-    const after = lines.some((_, i) => i > at && tenderRow(i) && !settledGiftRows(at).has(i));
+    const owned = settledGiftRows(at);
+    const after = lines.some((_, i) => i > at && tenderRow(i) && !owned.has(i));
     if (!priced) return 'opening';
     if (!after) return 'closing';
     return before.some(bankRow) ? 'straddle' : 'opening';
@@ -602,7 +619,9 @@ export function parseReceiptText(text: string): ParsedReceipt {
     }
     return false;
   };
-  const giftOwner = (i: number): boolean => tenderRow(i) && NON_BANK_LABEL_RE.test(cleaned[i]) && moneyIn(cleaned[i]).length > 0 && !ITEM_LINE_RE.test(cleaned[i]) && ownsDetail(i);
+  // A priced gift settled by a zero balance below it is a payment even with no detail row of its own.
+  const zeroDueAfter = (i: number): boolean => cleaned.some((l, j) => j > i && DUE_ROW_RE.test(l) && moneyIn(l).length > 0 && moneyIn(l).every((a) => Math.abs(a) < 0.005));
+  const giftOwner = (i: number): boolean => tenderRow(i) && NON_BANK_LABEL_RE.test(cleaned[i]) && moneyIn(cleaned[i]).length > 0 && !ITEM_LINE_RE.test(cleaned[i]) && (ownsDetail(i) || zeroDueAfter(i));
   const paymentRow = (i: number): boolean => tenderRow(i) && (isCardTenderLine(cleaned[i]) || namesOwnPayment(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]) || PAYMENT_WORD_RE.test(cleaned[i])
     || givenPayment(cleaned[i]) || detailRow(i)
     || (NON_BANK_LABEL_RE.test(cleaned[i]) && !moneyIn(cleaned[i]).length) || giftOwner(i));

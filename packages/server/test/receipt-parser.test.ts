@@ -476,6 +476,19 @@ describe('parseReceiptText tender', () => {
     expect(fixed('TOTAL 80.00', 'VISA ****1111 (2.00 SERVICE CHARGE INCLUDED) 50.00')).toMatchObject({ total: 80, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
     expect(fixed('TOTAL 80.00', 'VISA (SERVICE CHARGE 2.00) ****1111', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
     expect(fixed('TOTAL 50.00', 'VISA 50.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT DUE 0.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    // A note that closes after the price leaves the mask or second payment behind it; a gift or store-credit balance footer is no tender, price or card of the Visa payment.
+    expect(fixed('TOTAL 50.00', 'VISA 50.00 (SERVICE CHARGE 2.00) ****1111')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TOTAL 80.00', 'VISA ****1111 50.00 (SERVICE CHARGE 2.00) MASTERCARD ****2222 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(fixed('TOTAL 50.00', 'VISA 50.00 (GIFT CARD BALANCE ****2222)')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    expect(fixed('TOTAL 50.00', 'PAID BY VISA ****1111 50.00 (STORE CREDIT BALANCE 18.00)')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TOTAL 50.00', 'PAID BY VISA ****1111 50.00 GIFT CARD BALANCE 18.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    // A due row ends the rewards look-ahead, and a row naming its own payment is not the rewards card's price.
+    expect(fixed('TOTAL 50.00', 'VISA 50.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'TOTAL DUE 0.00', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    expect(fixed('TOTAL 50.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'PAYMENT BY VISA ****1111 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    // A gift owns only what follows it when nothing bank-paid comes between it and the zero due: the second bank payment after a Visa stays visible.
+    const afterVisa = fixed('TACO 100.00 N', 'GIFT CARD 20.00', 'VISA ****1111 30.00', 'TOTAL DUE 0.00', 'CARD ****2222 50.00');
+    expect(afterVisa).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(afterVisa.items.map((i) => i.description)).toEqual(['TACO']);
     // A closing zero keeps a gift's first-seen mask or wrapped price with the gift in every scan; a merchandise word after a parenthesis still marks a purchase, and a footer never makes a Visa payment a gift.
     for (const rows of [['GIFT CARD 30.00', 'TOTAL DUE 0.00', 'CARD ****1234 30.00'], ['GIFT CARD', 'AMOUNT 30.00', 'TOTAL DUE 0.00', 'AMOUNT 30.00 CARD ****1234']]) {
       const closing = fixed('TACO 30.00 N', ...rows);

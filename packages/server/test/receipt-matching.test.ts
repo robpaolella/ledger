@@ -730,6 +730,35 @@ describe('what has to agree', () => {
     run();
     expect(matchOf(c)).toBeUndefined();
     expect(evidenceOf(c)).toBeUndefined();
+    // A mask after a note closed behind the price, a rewards account beside a reprinted bill and a store-credit balance footer all leave the Visa payment's own amount and digits; a Visa then a second card after a gift and a zero due is two bank payments and links nothing.
+    const slip = (date: string, rows: string[]) => {
+      const parsed = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/2026`, ...rows].join('\n'));
+      return { parsed, id: receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour }) };
+    };
+    charge(a, '2026-11-28', 87, 'SAMPLE TACOS');
+    const afterNote = charge(a, '2026-11-28', 57, 'SAMPLE TACOS');
+    const an = slip('2026-11-28', ['TOTAL 87.00', 'VISA 57.00 (SERVICE CHARGE 2.00) ****1111']);
+    charge(a, '2026-11-30', 61, 'SAMPLE TACOS');
+    const two = slip('2026-11-30', ['TOTAL 92.00', 'VISA ****1111 61.00 (SERVICE CHARGE 2.00) MASTERCARD ****2222 31.00']);
+    const rewardsCharge = charge(a, '2026-12-02', 63, 'SAMPLE TACOS');
+    const rw = slip('2026-12-02', ['TOTAL 63.00', 'VISA 63.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'TOTAL DUE 0.00', 'AMOUNT 63.00']);
+    charge(a, '2026-12-04', 18, 'SAMPLE TACOS');
+    const balanceCharge = charge(a, '2026-12-04', 65, 'SAMPLE TACOS');
+    const bf = slip('2026-12-04', ['TOTAL 65.00', 'PAID BY VISA ****1111 65.00 (STORE CREDIT BALANCE 18.00)']);
+    charge(a, '2026-12-06', 30, 'SAMPLE TACOS');
+    const gv = slip('2026-12-06', ['TACO 100.00 N', 'GIFT CARD 20.00', 'VISA ****1111 30.00', 'TOTAL DUE 0.00', 'CARD ****2222 50.00']);
+    expect(an.parsed).toMatchObject({ cardCharge: 57, cardLastFour: '1111' });
+    expect(two.parsed).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(rw.parsed).toMatchObject({ cardCharge: 63, cardLastFour: null });
+    expect(bf.parsed).toMatchObject({ cardCharge: 65, cardLastFour: '1111' });
+    expect(gv.parsed).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(gv.parsed.items.map((i) => i.description)).toEqual(['TACO']);
+    run();
+    expect(matchOf(an.id)?.t).toBe(afterNote);
+    expect(matchOf(rw.id)?.t).toBe(rewardsCharge);
+    expect(evidenceOf(rw.id)).toBeUndefined();
+    expect(matchOf(bf.id)?.t).toBe(balanceCharge);
+    for (const none of [two.id, gv.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
   });
 
   it('keeps a printed payment when a closing balance follows it, with no purchase total invented from the partial payment', () => {
