@@ -756,6 +756,26 @@ describe('optional local vision model', () => {
     expect(r3.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
   });
 
+  it('stores only purchases for fee rows, gift owners and a purchased gift card holder', async () => {
+    // LEDG-41: purchased items classify the purchase; a fee, a gift payment and its card detail are never one, and a purchased gift card holder is.
+    const slips: [string, string[], string[], Record<string, unknown>][] = [
+      ['marked-fee', ['TACO 50.00 N', 'CARD PROCESSING FEE 2.00 N', 'TOTAL 52.00', 'VISA ****1111 52.00'], ['TACO'], { total: 52, cardCharge: 52, cardLastFour: '1111' }],
+      ['gift-auth', ['TACO 80.00 N', 'GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL 80.00'], ['TACO'], { total: 80, cardCharge: 50, cardLastFour: '1111' }],
+      ['gift-amount-closing', ['TACO 30.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00', 'CARD 30.00', 'TOTAL DUE 0.00'], ['TACO'], { total: null, tender: 'other', cardCharge: null }],
+      ['standalone-fee', ['PAYMENT PROCESSING CARD ****2222 FEE 2.00', 'BREAD 50.00 N', 'TACO 5.00 N', 'VISA ****1111 55.00'], ['BREAD', 'TACO'], { cardCharge: 55, cardLastFour: '1111' }],
+      ['holder', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'VISA ****1111 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
+    ];
+    for (const [name, rows, items, fields] of slips) {
+      const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...rows]);
+      replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+      const up = await post('editor', [{ name: `${name}.png`, data: picture }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      expect(r, name).toMatchObject(fields);
+      expect(r.items.map((i: Detail['items'][number]) => i.description), name).toEqual(items);
+    }
+  });
+
   it('explains a split tender with no purchase total instead of calling the receipt unreadable', async () => {
     // LEDG-41: two payments that cannot be assigned are left for a person, and the reason says so.
     const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY VISA ****1111 30.00', 'AMOUNT DUE 50.00', 'PAID BY MASTERCARD ****2222 50.00']);
