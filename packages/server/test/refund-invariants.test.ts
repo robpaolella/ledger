@@ -458,6 +458,7 @@ describe('every credit on an edited purchase is rechecked', () => {
     expect((await api('PUT', `/transactions/${c}`, { note: 'called the store' })).status).toBe(200);
     expect(catOf(c)).toBeNull();
     expect(review(c)?.status).toBe('open');
+    expect(needsReview(c)).toBe(1);
     expect(linkCount(c)).toBe(0);
     expect(sqlite.prepare('SELECT note FROM transactions WHERE id = ?').get(c)).toEqual({ note: 'called the store' });
   });
