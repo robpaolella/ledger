@@ -40,6 +40,17 @@ Routes are `/transactions`, `/import`, and `/` for the dashboard entry points.
   Refund section in the panel (Pair, Change purchase, Unlink), Filters, Refunds (Need you, Paired,
   Not paired), and Settings, Rules, **Pair sure refunds by itself** (admin only; off turns sure cases
   into questions). Unlink restores the earlier category and the pair is never suggested again.
+- Bank-sync arrival (the sample feeds use `demo://` addresses and cannot sync): with the app running,
+  take `database` from the launch's `run.json` (the launcher's own scratch file, never `data/`), save a
+  throwaway script under the evidence folder, and run it with
+  `DATABASE_PATH=<that file> npx tsx <script>` from `packages/server`. It calls the production
+  `commitSync({ transactions: [...] })` from `src/services/simplefinSync.ts` with synthetic rows
+  (`simplefinId`, `accountId` of a seeded account, `date`, `description`, `rawDescription`, `amount`,
+  optional `categoryId`): a purchase and an equal credit give a paired refund; two equal purchases and
+  a credit give a Possible refund question. Reload Transactions and Review and check the tags, the
+  Review count in the badge, chip and strip, and that no standalone Refunds header chip or phone strip
+  from the unbuilt layout appears. For an Amazon conflict, add a refund charge whose card contradicts
+  the credit's account in the same way; the credit must read as a question, never **Refund**.
 - As member, Add Transaction remains available; Bulk Edit/delete must not be available.
   Capture the allowed and restricted states rather than treating hidden controls as errors.
 
