@@ -458,7 +458,21 @@ describe('every credit on an edited purchase is rechecked', () => {
     expect((await api('PUT', `/transactions/${c}`, { note: 'called the store' })).status).toBe(200);
     expect(catOf(c)).toBeNull();
     expect(review(c)?.status).toBe('open');
+    expect(linkCount(c)).toBe(0);
     expect(sqlite.prepare('SELECT note FROM transactions WHERE id = ?').get(c)).toEqual({ note: 'called the store' });
+  });
+
+  it('a note-only save after a date correction keeps the corrected date and the pair state it produced', async () => {
+    const p = add('visa', '2026-10-30', 'DATE SHOP', 40, 'Furnishings');
+    const c = add('visa', '2026-11-02', 'DATE SHOP', -40, null);
+    svc.linkRefund(sqlite, { creditId: c, purchaseId: p, by: 'manual' });
+    expect((await api('PUT', `/transactions/${c}`, { date: '2026-10-29' })).status).toBe(200);
+    expect(linkCount(c)).toBe(0);
+    expect(catOf(c)).toBeNull();
+    expect((await api('PUT', `/transactions/${c}`, { note: 'later note' })).status).toBe(200);
+    expect(sqlite.prepare('SELECT date, note FROM transactions WHERE id = ?').get(c)).toEqual({ date: '2026-10-29', note: 'later note' });
+    expect(linkCount(c)).toBe(0);
+    expect(catOf(c)).toBeNull();
   });
 
   it('a credit moved to a transfer category loses its pair', async () => {

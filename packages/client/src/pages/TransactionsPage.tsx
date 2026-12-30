@@ -1028,12 +1028,12 @@ export default function TransactionsPage() {
   const updateTxnField = async (t: Transaction, changes: { description?: string; merchant?: string; categoryId?: number; date?: string; note?: string | null; amount?: number }) => {
     const isSplit = !!(t.splits && t.splits.length > 0);
     let newAmount = t.amount;
-    const body: Record<string, unknown> = {
-      accountId: t.account.id,
-      date: changes.date ?? t.date,
-      description: changes.description ?? t.description,
-      note: changes.note !== undefined ? changes.note : t.note,
-    };
+    // Only what was edited goes out: the route keeps every omitted field, and a copy of the drawer's
+    // older date, description or note would undo a correction an earlier save made.
+    const body: Record<string, unknown> = {};
+    if (changes.date !== undefined) body.date = changes.date;
+    if (changes.description !== undefined) body.description = changes.description;
+    if (changes.note !== undefined) body.note = changes.note;
     if (changes.merchant !== undefined) body.merchant = changes.merchant;
     if (isSplit) {
       // Amount + splits are driven by the split modal; other fields still edit.
@@ -1082,7 +1082,7 @@ export default function TransactionsPage() {
           // Saves are applied in the order they were made: a newer save will bring its own state.
           if (seq === saveSeq.current) {
             setDetail((prev) => (prev && prev.id === t.id ? {
-              ...prev, amount: saved.amount, category: saved.category, needsReview: saved.needsReview,
+              ...prev, amount: saved.amount, date: saved.date, category: saved.category, needsReview: saved.needsReview,
               confidence: saved.confidence, review: saved.review, refundQuestion: saved.refundQuestion,
             } : prev));
           }
