@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { normalizeMerchantName } from './merchantNormalize.js';
 import { flagReview, defaultAssigneeForTxn, resolveReview } from './reviews.js';
-import { cardClue, loadCardBook, recordEvidence, type CardBook, type CardClue, type EvidenceHow } from './receiptCards.js';
+import { aiDigitsOnly, cardClue, loadCardBook, recordEvidence, type CardBook, type CardClue, type EvidenceHow } from './receiptCards.js';
 
 /**
  * Match receipts to posted bank charges (LEDG-41, amended by LEDG-49).
@@ -31,7 +31,7 @@ const AMOUNT_EPS = 0.005;
 
 /** Digits only the optional AI model supplied are a hint: they stay on the receipt but decide no clue, status or evidence, so a receipt that has them is read as having none. */
 const withoutAiDigits = <T extends { id: number; card_last_four: string | null }>(sqlite: Database.Database, r: T): T =>
-  r.card_last_four && sqlite.prepare("SELECT 1 FROM receipt_fields WHERE receipt_id = ? AND name = 'cardLastFour' AND source = 'ai'").get(r.id) ? { ...r, card_last_four: null } : r;
+  r.card_last_four && sqlite.prepare(`SELECT 1 FROM receipts x WHERE x.id = ? AND ${aiDigitsOnly('x')}`).get(r.id) ? { ...r, card_last_four: null } : r;
 
 const DAY = 86_400_000;
 const dayNumber = (ymd: string): number => Math.floor(Date.parse(`${ymd}T00:00:00Z`) / DAY);
@@ -449,7 +449,8 @@ function closeReceiptReview(sqlite: Database.Database, receiptId: number, txnId:
 /** What this receipt's match taught, read from the evidence that stands now; null once it is withdrawn or was already known. */
 export function learnedNote(sqlite: Database.Database, receiptId: number): { lastFour: string; accountId: number; accountName: string } | null {
   const e = sqlite.prepare(`
-    SELECT e.last_four, e.account_id, a.name FROM receipt_card_evidence e JOIN accounts a ON a.id = e.account_id WHERE e.receipt_id = ? AND e.how = 'auto'
+    SELECT e.last_four, e.account_id, a.name FROM receipt_card_evidence e JOIN accounts a ON a.id = e.account_id JOIN receipts r ON r.id = e.receipt_id
+    WHERE e.receipt_id = ? AND e.how = 'auto' AND NOT ${aiDigitsOnly('r')}
   `).get(receiptId) as { last_four: string; account_id: number; name: string } | undefined;
   if (!e || cardClue(loadCardBook(sqlite, receiptId), e.last_four, e.account_id) !== 'new') return null;
   return { lastFour: e.last_four, accountId: e.account_id, accountName: e.name };
@@ -533,7 +534,7 @@ export const possibleDuplicateOf = (sqlite: Database.Database, receiptId: number
 export function linkedCardClue(sqlite: Database.Database, receiptId: number): { clue: CardClue; accountId: number | null; accountName: string | null; how: EvidenceHow | null } | null {
   const row = sqlite.prepare(`
     SELECT ${cardAccountSql} AS account_id, rm.card_not_in_ledger AS none, a.name, e.how,
-           CASE WHEN EXISTS (SELECT 1 FROM receipt_fields f WHERE f.receipt_id = r.id AND f.name = 'cardLastFour' AND f.source = 'ai') THEN NULL ELSE r.card_last_four END AS card_last_four
+           CASE WHEN ${aiDigitsOnly('r')} THEN NULL ELSE r.card_last_four END AS card_last_four
     FROM receipt_matches rm
     JOIN receipts r ON r.id = rm.receipt_id
     JOIN transactions t ON t.id = rm.transaction_id

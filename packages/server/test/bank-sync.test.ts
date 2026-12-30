@@ -296,10 +296,9 @@ describe('last run as each person sees it', () => {
 });
 
 describe('receipt matching when a bank save brings a charge', () => {
-  // Intent (LEDG-41 receipt-matching; review of LEDG-45): a receipt read before its charge posted attaches
-  // when the charge first arrives through any bank save, including a retry or the Import tab. Each
-  // test starts with the charge absent, so only the save can have matched it.
-  // Automatic attaching is off unless switched on; these tests cover when it runs once it is on.
+  // Intent (captain's direction, require confirmation for every receipt): a bank save, a retry or the
+  // Import tab never links a waiting receipt, even with an old stored automatic-matching setting on;
+  // the charge only becomes a suggestion for a person to pick.
   const waitingReceipt = () => {
     db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('receipts.match_auto', '1')").run();
     return Number(db.prepare(`

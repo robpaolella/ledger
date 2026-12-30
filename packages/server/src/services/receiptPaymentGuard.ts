@@ -1,9 +1,10 @@
 /**
- * Fail-closed check before a receipt may attach by itself: a slip attaches on its own only when it
- * shows one clearly recognized bank-card payment (a phone wallet is the same card). Anything that
- * hints at another payment, or at a payment the reader cannot name, is left for a person to attach
- * from Needs you. It looks at the printed words only and never changes what the reader read, so the
- * card's amount and digits stay as the suggestion.
+ * Fail-closed check on a slip's payment words: a slip is read as a card payment only when it shows
+ * one clearly recognized bank-card payment (a phone wallet is the same card). Anything that hints
+ * at another payment, or at a payment the reader cannot name, is marked so Needs you says why a
+ * person must pick its charge. Every receipt waits for a pick; this only decides the reason shown.
+ * It looks at the printed words only and never changes what the reader read, so the card's amount
+ * and digits stay as the suggestion.
  */
 const CARD_WORDS = '(?:visa|master\\s?card|mc|amex|american\\s+express|discover|debit|credit|card|apple\\s+pay|google\\s+pay|samsung\\s+pay|contactless|chip|tap|swipe|pin|ending|account)';
 // Words that follow a payment label without naming a payment ("PAYMENT APPROVED").

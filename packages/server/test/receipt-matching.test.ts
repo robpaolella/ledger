@@ -521,6 +521,32 @@ describe('confirmation for every receipt', () => {
     expect(evidenceOf(r)).toMatchObject({ a: visa, d: '2222', how: 'confirmed' }); // history is kept, only ignored
   });
 
+  it('does not revive a Looks right made on guessed digits when a reread later reads the same number, and shows no learning notice for them', () => {
+    const visa = account('Sample Visa', '1111');
+    const t = charge(visa, '2026-12-19', 25.7, 'SAMPLE TACOS');
+    const r = receipt({ digits: '2222' });
+    aiDigits(r);
+    legacy(r, t);
+    // What the previous version stored when a person pressed Looks right on a guess.
+    db.prepare("INSERT INTO receipt_card_evidence (receipt_id, account_id, last_four, brand, how) VALUES (?, ?, '2222', NULL, 'auto')").run(r, visa);
+    db.prepare("UPDATE receipt_matches SET card_decision = 'confirmed', card_decision_digits = '2222' WHERE receipt_id = ?").run(r);
+    expect(linkedCardClue(db, r)).toMatchObject({ how: null });
+    expect(pendingLooks(db)).toMatchObject([{ receiptId: r, noted: null }]);
+
+    resetReading(db, r);
+    db.prepare("UPDATE receipts SET card_last_four = '2222' WHERE id = ?").run(r); // the reread's built-in reader sees the same number
+    refreshEvidence(db, r);
+    expect(evidenceOf(r)).toBeUndefined();
+    expect(matchOf(r)).toEqual({ t, by: 'auto' });
+    expect(unmatchReceipt(db, r)).toBe(true);
+
+    // A genuine built-in number keeps both its notice and its restored decision.
+    const t2 = charge(visa, '2026-12-18', 12, 'SAMPLE TACOS');
+    const real = receipt({ digits: '3333', date: '2026-12-18', total: 12 });
+    legacy(real, t2);
+    expect(pendingLooks(db)).toMatchObject([{ receiptId: real, noted: { lastFour: '3333' } }]);
+  });
+
   it('keeps a picked receipt\'s stored brand through a reread or save, and takes the receipt\'s brand only when a person types or picks afresh', () => {
     const visa = account('Sample Visa', '1111');
     const t = charge(visa, '2026-12-19', 25.7, 'POS 8841');
@@ -942,7 +968,20 @@ describe('what the review of the first version found', () => {
     db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardBrand', 'builtin')").run(typed);
     db.prepare("UPDATE receipts SET card_brand = NULL WHERE id = ?").run(typed);
     resetReading(db, typed);
-    expect((db.prepare('SELECT brand FROM receipt_card_evidence WHERE receipt_id = ?').get(typed) as { brand: string | null }).brand).toBeNull();
+    // The brand recorded with the person's decision for the unchanged number survives the reset; a brand the reread finds later is not imported.
+    expect((db.prepare('SELECT brand FROM receipt_card_evidence WHERE receipt_id = ?').get(typed) as { brand: string | null }).brand).toBe('VISA');
+    db.prepare("UPDATE receipts SET card_last_four = '4416', card_brand = 'MASTERCARD' WHERE id = ?").run(typed);
+    refreshEvidence(db, typed);
+    expect(db.prepare('SELECT brand, how FROM receipt_card_evidence WHERE receipt_id = ?').get(typed)).toEqual({ brand: 'VISA', how: 'typed' });
+
+    const t3 = charge(john, '2026-12-11', 9.0, 'POS 3');
+    const plain = receipt({ digits: '4416', typedDigits: true, brand: null, date: '2026-12-11', total: 9.0 });
+    attachReceipt(db, plain, t3, { by: 'manual' });
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardBrand', 'builtin')").run(plain);
+    resetReading(db, plain);
+    db.prepare("UPDATE receipts SET card_last_four = '4416', card_brand = 'VISA' WHERE id = ?").run(plain);
+    refreshEvidence(db, plain);
+    expect((db.prepare('SELECT brand FROM receipt_card_evidence WHERE receipt_id = ?').get(plain) as { brand: string | null }).brand).toBeNull();
   });
 
   it('does not carry a pick, confirmation or typed trust to digits that were never verified', () => {

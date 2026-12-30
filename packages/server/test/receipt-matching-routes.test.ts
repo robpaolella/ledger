@@ -5,13 +5,23 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type Database from 'better-sqlite3';
 import express from 'express';
+import sharp from 'sharp';
 import jwt from 'jsonwebtoken';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Intent (LEDG-41 receipt-matching, LEDG-49): people with Edit transactions can pick, confirm, unmatch
-// and correct a receipt's match; everyone signed in can read it with its clues; receipts attach by
-// themselves when a charge arrives by import, never because of one line of its amount alone, and a
-// matching failure never fails the import. Runs the real routes and auth on a scratch database.
+// and correct a receipt's match; everyone signed in can read it with its clues; a receipt is never
+// attached by the app itself (an import never links one, whatever an old stored setting says), and
+// a matching failure never fails the import. Runs the real routes and auth on a scratch database.
+// The one outside boundary of the reader is the local AI model: tests stand in for it here and nowhere else.
+const model = vi.hoisted(() => ({ read: null as null | Record<string, unknown> }));
+vi.mock('../src/services/receiptAi.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/receiptAi.js')>()),
+  verifiedVision: async () => (model.read ? { baseUrl: 'http://127.0.0.1:1', model: 'stand-in', timeoutMs: 1000 } : null),
+  readWithVision: async () => model.read,
+  categorizeItems: async () => new Map<number, number>(),
+}));
+
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipt-matching-'));
 process.env.DATABASE_PATH = path.join(scratch, 'test.db');
 process.env.JWT_SECRET = 'receipt-matching-test-secret';
@@ -380,3 +390,109 @@ describe('what the review of the first version found', () => {
   });
 });
 
+
+describe('the two decision examples and a normal receipt, through the real reader', () => {
+  // Captain's direction: require confirmation for every receipt. Each slip is read by the real reader from controlled text; only the AI model is a stand-in.
+  let visa1111 = 0;
+  let visa2222 = 0;
+  let pictures = 0;
+  beforeAll(() => {
+    const addAccount = sqlite.prepare("INSERT INTO accounts (name, last_four, type, classification, owner) VALUES (?, ?, 'credit', 'liability', 'Sample')");
+    visa1111 = Number(addAccount.run('Sample Visa 1111', '1111').lastInsertRowid);
+    visa2222 = Number(addAccount.run('Other Visa 2222', '2222').lastInsertRowid);
+  });
+  beforeEach(() => { model.read = null; });
+
+  async function readSlip(lines: string[]): Promise<number> {
+    const { prepareFile, writeReceiptFile } = await import('../src/services/receiptStorage.js');
+    const { readReceipt } = await import('../src/services/receiptReader.js');
+    const bytes = await sharp(path.join(__dirname, 'fixtures/receipts/target-clean.png')).extend({ top: 100 + pictures++, background: '#ffffff' }).png().toBuffer();
+    const prepared = await prepareFile(bytes);
+    writeReceiptFile(prepared);
+    const id = Number(sqlite.prepare('INSERT INTO receipts (uploaded_by) VALUES (NULL)').run().lastInsertRowid);
+    sqlite.prepare('INSERT INTO receipt_files (receipt_id, page, sha256, kind, bytes, has_preview) VALUES (?, 0, ?, ?, ?, ?)')
+      .run(id, prepared.sha256, prepared.kind, prepared.stored.length, prepared.preview ? 1 : 0);
+    await readReceipt(sqlite, id, { ocr: async () => ['SAMPLE TACOS', '12/19/2026', ...lines].join('\n') });
+    return id;
+  }
+  const items = (id: number) => sqlite.prepare('SELECT position, description, amount, source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(id);
+  const stage = async (id: number) => (await call('viewer', 'GET', `/api/receipts/${id}`)).body.data as { stage: string; reason: string | null };
+  const offered = async (id: number) => ((await call('viewer', 'GET', `/api/receipts/${id}/candidates`)).body.data as { transactionId: number; card: string; store: boolean }[]);
+  const nothingSaved = (id: number) => {
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_reviews').get()).toEqual({ n: 0 });
+    expect(id).toBeGreaterThan(0);
+  };
+  async function pickAndUndo(id: number, txn: number): Promise<void> {
+    sqlite.prepare("UPDATE transactions SET category_id = (SELECT id FROM categories LIMIT 1), note = 'by hand' WHERE id = ?").run(txn);
+    const before = { items: items(id), txn: sqlite.prepare('SELECT category_id, note FROM transactions WHERE id = ?').get(txn) };
+    expect((await call('editor', 'POST', `/api/receipts/${id}/match`, { transactionId: txn })).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${id}/unmatch`, {})).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
+    expect(items(id)).toEqual(before.items);
+    expect(sqlite.prepare('SELECT category_id, note FROM transactions WHERE id = ?').get(txn)).toEqual(before.txn);
+  }
+
+  it('reads an $84 receipt with a $54 Visa 1111 payment and a $30 CARD ENDING 1111 payment: it waits for a pick, learns nothing, and the true charge can be picked and undone', async () => {
+    const paid = charge(visa1111, '2026-12-19', 84, 'SAMPLE TACOS');
+    const rival = charge(visa1111, '2026-12-19', 30, 'SAMPLE TACOS');
+    const r = await readSlip(['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 54.00', 'CARD ENDING 1111 30.00']);
+    expect(items(r)).toEqual([{ position: 0, description: 'TACO', amount: 84, source: 'builtin' }]);
+    expect(await stage(r)).toMatchObject({ stage: 'needs', reason: 'split_tender' });
+    nothingSaved(r);
+    expect((await offered(r)).map((c) => c.transactionId)).toEqual([paid]);
+    expect(rival).toBeGreaterThan(0);
+    await pickAndUndo(r, paid);
+  });
+
+  it('reads an $84 recognized Visa whose digits only the AI supplied (2222) beside the true 1111 charge and a wrong 2222 charge: both are offered without conflict and nothing is learned', async () => {
+    const right = charge(visa1111, '2026-12-19', 84, 'SAMPLE TACOS');
+    const wrong = charge(visa2222, '2026-12-19', 84, 'SAMPLE TACOS');
+    model.read = { cardLastFour: '2222', items: [{ description: 'TACO', quantity: null, amount: 84, taxed: null }] };
+    const r = await readSlip(['TOTAL 84.00', 'VISA 84.00']);
+    expect(sqlite.prepare("SELECT card_last_four AS d FROM receipts WHERE id = ?").get(r)).toEqual({ d: '2222' });
+    expect(sqlite.prepare("SELECT source FROM receipt_fields WHERE receipt_id = ? AND name = 'cardLastFour'").get(r)).toEqual({ source: 'ai' });
+    expect(items(r)).toEqual([{ position: 0, description: 'TACO', amount: 84, source: 'ai' }]);
+    expect(await stage(r)).toMatchObject({ stage: 'needs', reason: 'pick' });
+    const found = await offered(r);
+    expect(found.map((c) => c.transactionId).sort()).toEqual([right, wrong].sort());
+    expect(found.every((c) => c.card === 'unknown')).toBe(true);
+    nothingSaved(r);
+    await pickAndUndo(r, right);
+  });
+
+  it('reads the same AI-only receipt with just the real charge present: one suggestion, still no card learned from the guess', async () => {
+    const right = charge(visa1111, '2026-12-19', 84, 'SAMPLE TACOS');
+    model.read = { cardLastFour: '2222', items: [{ description: 'TACO', quantity: null, amount: 84, taxed: null }] };
+    const r = await readSlip(['TOTAL 84.00', 'VISA 84.00']);
+    expect(await offered(r)).toMatchObject([{ transactionId: right, card: 'unknown', store: true }]);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: right })).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/confirm`, {})).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/not-this-card`, { accountId: visa2222 })).status).toBeGreaterThanOrEqual(400);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT transaction_id AS t FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ t: right });
+  });
+
+  it('reads the control with built-in digits 1111: the card matches the true charge only and conflicts with the 2222 one', async () => {
+    const right = charge(visa1111, '2026-12-19', 84, 'SAMPLE TACOS');
+    const wrong = charge(visa2222, '2026-12-19', 84, 'SAMPLE TACOS');
+    const r = await readSlip(['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 84.00']);
+    const found = await offered(r);
+    expect(found.find((c) => c.transactionId === right)).toMatchObject({ card: 'match', store: true });
+    expect(found.find((c) => c.transactionId === wrong)).toMatchObject({ card: 'conflict' });
+    nothingSaved(r);
+  });
+
+  it('reads a normal single-payment receipt: it waits for a pick with its charge listed, then a pick and Undo leave its items alone', async () => {
+    const right = charge(visa1111, '2026-12-19', 84, 'SAMPLE TACOS');
+    const r = await readSlip(['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 84.00']);
+    expect(await stage(r)).toMatchObject({ stage: 'needs', reason: 'pick' });
+    expect(await offered(r)).toMatchObject([{ transactionId: right, card: 'match' }]);
+    nothingSaved(r);
+    await pickAndUndo(r, right);
+  });
+});

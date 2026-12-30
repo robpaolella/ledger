@@ -41,6 +41,10 @@ const add = <K, V>(map: Map<K, Set<V>>, key: K, value: V): void => {
  * Read every number Ledger knows. `exceptReceipt` leaves one receipt's own evidence out, so a
  * matched receipt can be shown as it looked before it taught anything.
  */
+/** SQL: the receipt aliased `alias` has card digits that only the optional AI model supplied, which stay a hint and are never saved or shown as verified. */
+export const aiDigitsOnly = (alias: string): string =>
+  `EXISTS (SELECT 1 FROM receipt_fields f WHERE f.receipt_id = ${alias}.id AND f.name = 'cardLastFour' AND f.source = 'ai')`;
+
 export function loadCardBook(sqlite: Database.Database, exceptReceipt: number | null = null): CardBook {
   const book: CardBook = { trusted: new Map(), noted: new Map(), brands: new Map(), refused: new Set() };
   for (const a of sqlite.prepare("SELECT id, last_four FROM accounts WHERE last_four GLOB '[0-9][0-9][0-9][0-9]'").all() as { id: number; last_four: string }[]) {
@@ -51,8 +55,8 @@ export function loadCardBook(sqlite: Database.Database, exceptReceipt: number | 
   }
   // Digits only the AI model supplied are a hint: evidence an earlier version stored for them teaches nothing here.
   const evidence = sqlite.prepare(`
-    SELECT e.receipt_id, e.account_id, e.last_four, e.brand, e.how FROM receipt_card_evidence e
-    WHERE e.receipt_id IS NOT ? AND NOT EXISTS (SELECT 1 FROM receipt_fields f WHERE f.receipt_id = e.receipt_id AND f.name = 'cardLastFour' AND f.source = 'ai')`)
+    SELECT e.receipt_id, e.account_id, e.last_four, e.brand, e.how FROM receipt_card_evidence e JOIN receipts rc ON rc.id = e.receipt_id
+    WHERE e.receipt_id IS NOT ? AND NOT ${aiDigitsOnly('rc')}`)
     .all(exceptReceipt) as { receipt_id: number; account_id: number; last_four: string; brand: string | null; how: EvidenceHow }[];
   const autoCount = new Map<string, number>();
   for (const e of evidence) {
