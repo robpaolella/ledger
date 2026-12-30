@@ -378,6 +378,32 @@ describe('what the review of the first version found', () => {
     expect(sqlite.prepare('SELECT status FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'open' });
   });
 
+  it('shows no card comparison from guessed digits in the receipt detail, before or after a reread, while a genuine number keeps its own', async () => {
+    const t = categorized(johnVisa);
+    const r = receipt({ digits: '4416', date: '2026-12-19' });
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    const { resetReading } = await import('../src/services/receipts.js');
+    attachReceipt(sqlite, r, t, { by: 'auto' }); // an earlier version judged the number against the charge's account: a match
+    expect(JSON.parse((sqlite.prepare('SELECT clues_json AS c FROM receipt_matches WHERE receipt_id = ?').get(r) as { c: string }).c)).toMatchObject({ card: 'match' });
+    sqlite.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'ai')").run(r); // the number turns out to be only the AI's guess
+    const detail = async () => (await call('viewer', 'GET', `/api/receipts/${r}`)).body.data as { match: { card: { clue: string }; clues: { card: string; noted: unknown; amount: string } } };
+    const guessed = await detail();
+    expect(guessed.match.card.clue).toBe('unknown');
+    expect(guessed.match.clues).toMatchObject({ card: 'unknown', noted: null, amount: 'match' });
+    expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: r, noted: null }]);
+
+    resetReading(sqlite, r);
+    sqlite.prepare("UPDATE receipts SET card_last_four = '6650' WHERE id = ?").run(r); // the reread's built-in reader finds another number
+    const reread = await detail();
+    expect(reread.match.card.clue).toBe('new');
+    expect(reread.match.clues.card).toBe('new');
+
+    sqlite.prepare("UPDATE receipts SET card_last_four = '4416' WHERE id = ?").run(r); // a genuine number for the charge's account
+    const genuine = await detail();
+    expect(genuine.match.card.clue).toBe('match');
+    expect(genuine.match.clues.card).toBe('match');
+  });
+
   it('keeps a person\'s flag after the account that made it is gone, because the flag ended the receipt\'s ownership', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
@@ -392,7 +418,7 @@ describe('what the review of the first version found', () => {
 
 
 describe('the two decision examples and a normal receipt, through the real reader', () => {
-  // Captain's direction: require confirmation for every receipt. Each slip is read by the real reader from controlled text; only the AI model is a stand-in.
+  // Captain's direction: require confirmation for every receipt. Each slip's text is fixed OCR output handed to the real parser and reader; the AI model is a scripted stand-in that returns the digits and items set in each test.
   let visa1111 = 0;
   let visa2222 = 0;
   let pictures = 0;
@@ -468,11 +494,18 @@ describe('the two decision examples and a normal receipt, through the real reade
     const right = charge(visa1111, '2026-12-19', 84, 'SAMPLE TACOS');
     model.read = { cardLastFour: '2222', items: [{ description: 'TACO', quantity: null, amount: 84, taxed: null }] };
     const r = await readSlip(['TOTAL 84.00', 'VISA 84.00']);
+    expect(sqlite.prepare("SELECT source FROM receipt_fields WHERE receipt_id = ? AND name = 'cardLastFour'").get(r)).toEqual({ source: 'ai' });
+    expect(await stage(r)).toMatchObject({ stage: 'needs', reason: 'pick' });
     expect(await offered(r)).toMatchObject([{ transactionId: right, card: 'unknown', store: true }]);
+    nothingSaved(r);
     expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: right })).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals').get()).toEqual({ n: 0 });
     expect((await call('editor', 'POST', `/api/receipts/${r}/confirm`, {})).status).toBe(200);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
-    expect((await call('editor', 'POST', `/api/receipts/${r}/not-this-card`, { accountId: visa2222 })).status).toBeGreaterThanOrEqual(400);
+    // The refusal names the guessed number as no number at all, so nothing is refused or taught.
+    expect((await call('editor', 'POST', `/api/receipts/${r}/not-this-card`, { accountId: visa2222 })).status).toBe(404);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals').get()).toEqual({ n: 0 });
     expect(sqlite.prepare('SELECT transaction_id AS t FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ t: right });
   });

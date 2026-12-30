@@ -984,6 +984,30 @@ describe('what the review of the first version found', () => {
     expect((db.prepare('SELECT brand FROM receipt_card_evidence WHERE receipt_id = ?').get(plain) as { brand: string | null }).brand).toBeNull();
   });
 
+  it('keeps a picked receipt\'s brand through a reset when the built-in reader reads the same number again, and a newly read brand is not imported', () => {
+    const john = account("John's Visa", '4416');
+    const t = charge(john, '2026-12-19', 25.7, 'POS 8841');
+    const r = receipt({ digits: '6650', brand: 'VISA' });
+    attachReceipt(db, r, t, { by: 'manual' });
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'builtin')").run(r);
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardBrand', 'builtin')").run(r);
+    resetReading(db, r);
+    expect(clue('6650', john)).toBe('new'); // while the reread waits, the number teaches nothing
+    db.prepare("UPDATE receipts SET card_last_four = '6650', card_brand = 'MASTERCARD' WHERE id = ?").run(r);
+    refreshEvidence(db, r);
+    expect(db.prepare('SELECT brand, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ brand: 'VISA', how: 'picked' });
+    expect(clue('6650', john)).toBe('match');
+
+    const t2 = charge(john, '2026-12-10', 8.0, 'POS 1');
+    const plain = receipt({ digits: '7777', brand: null, date: '2026-12-10', total: 8.0 });
+    attachReceipt(db, plain, t2, { by: 'manual' });
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'builtin')").run(plain);
+    resetReading(db, plain);
+    db.prepare("UPDATE receipts SET card_last_four = '7777', card_brand = 'VISA' WHERE id = ?").run(plain);
+    refreshEvidence(db, plain);
+    expect((db.prepare('SELECT brand FROM receipt_card_evidence WHERE receipt_id = ?').get(plain) as { brand: string | null }).brand).toBeNull();
+  });
+
   it('does not carry a pick, confirmation or typed trust to digits that were never verified', () => {
     const john = account("John's Visa", '4416');
     const jane = account("Jane's Visa", '5521');

@@ -53,10 +53,10 @@ export function loadCardBook(sqlite: Database.Database, exceptReceipt: number | 
   for (const n of sqlite.prepare('SELECT account_id, last_four FROM account_card_numbers').all() as { account_id: number; last_four: string }[]) {
     add(book.trusted, n.last_four, n.account_id);
   }
-  // Digits only the AI model supplied are a hint: evidence an earlier version stored for them teaches nothing here.
+  // Digits only the AI model supplied are a hint: evidence an earlier version stored for them teaches nothing here. Evidence whose receipt no longer carries its digits (a reset waiting for the reread) is dormant until they come back.
   const evidence = sqlite.prepare(`
     SELECT e.receipt_id, e.account_id, e.last_four, e.brand, e.how FROM receipt_card_evidence e JOIN receipts rc ON rc.id = e.receipt_id
-    WHERE e.receipt_id IS NOT ? AND NOT ${aiDigitsOnly('rc')}`)
+    WHERE e.receipt_id IS NOT ? AND rc.card_last_four IS e.last_four AND NOT ${aiDigitsOnly('rc')}`)
     .all(exceptReceipt) as { receipt_id: number; account_id: number; last_four: string; brand: string | null; how: EvidenceHow }[];
   const autoCount = new Map<string, number>();
   for (const e of evidence) {

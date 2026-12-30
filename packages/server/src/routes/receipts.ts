@@ -98,7 +98,8 @@ function detail(id: number) {
       // An automatic match waits for "Looks right" or Undo whether or not it opened a Review item of its own.
       needsLook: match.matched_by === 'auto', reviewOpened: match.review_opened === 1,
       // What Undo will forget is read from the evidence that stands now, not from what attaching once said.
-      clues: match.clues_json ? { ...JSON.parse(match.clues_json), noted: learnedNote(sqlite, id) } : null,
+      // The card comparison saved when it attached may have judged AI-only digits; the current one is shown instead.
+      clues: match.clues_json ? { ...JSON.parse(match.clues_json), card: link!.clue, noted: learnedNote(sqlite, id) } : null,
       // The card line: the printed digits against the account, judged as they stood before this receipt taught anything.
       card: link ? { clue: link.clue, accountId: link.accountId, accountName: link.accountName, how: link.how } : null,
     } : null,
