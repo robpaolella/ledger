@@ -1,5 +1,8 @@
 # Design: Receipts
 
+> **Current behavior (amendment).** Ledger no longer attaches receipts by itself. Every receipt waits in the inbox until a person picks its charge; a likely charge is shown under Needs you, and Unmatch still undoes a pick. Card digits that only the AI reader supplied are a hint and are never saved as verified. The lines below that say a receipt is matched "with no further tap", that describe the automatic-match switch, or that show the automatic-match Review row describe the earlier design; the screens and wording for the new flow are separate follow-up work.
+
+
 - Design issue: #457 (the plan issue; this design is part 2 of its breakdown)
 - Revision: 1
 - Replaces: none

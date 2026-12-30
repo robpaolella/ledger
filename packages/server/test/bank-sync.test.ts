@@ -308,12 +308,13 @@ describe('receipt matching when a bank save brings a charge', () => {
   };
   const payload = { transactions: [{ simplefinId: 'sf-hw-1', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] };
 
-  it('attaches the waiting receipt when the charge is first saved, even though the charge opens its own Review item', async () => {
+  it('leaves the waiting receipt for a person when the charge is first saved, even with an old automatic-matching row on', async () => {
     const receipt = waitingReceipt();
     const { commitSync } = await import('../src/services/simplefinSync.js');
     expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
     expect(commitSync(payload)).toMatchObject({ transactionsImported: 1 });
-    expect(db.prepare('SELECT receipt_id, matched_by, review_opened FROM receipt_matches').all()).toEqual([{ receipt_id: receipt, matched_by: 'auto', review_opened: 0 }]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence WHERE receipt_id = ?').get(receipt)).toEqual({ n: 0 });
   });
 
   it('commits the charge even when matching itself fails', async () => {
@@ -363,7 +364,7 @@ describe('API', () => {
     `);
   });
 
-  it('matches a waiting receipt when the Import tab commits its charge', async () => {
+  it('leaves a waiting receipt for a person when the Import tab commits its charge', async () => {
     db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('receipts.match_auto', '1')").run();
     const receipt = Number(db.prepare(`
       INSERT INTO receipts (state, read_status, store_name, purchase_date, total, tender) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1, 'card')
@@ -372,7 +373,8 @@ describe('API', () => {
       const res = await call('syncer', 'POST', '/commit', { transactions: [{ simplefinId: 'sf-hw-2', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] });
       expect(res.status).toBe(200);
     });
-    expect(db.prepare('SELECT receipt_id FROM receipt_matches').all()).toEqual([{ receipt_id: receipt }]);
+    expect(receipt).toBeGreaterThan(0);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
   });
 
   it('lets Bank sync viewers read and connection managers write', async () => {

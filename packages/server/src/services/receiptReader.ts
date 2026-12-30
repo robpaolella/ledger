@@ -287,8 +287,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // A card payment, or a tender that says why a person must pick, is enough without a purchase total.
     if (stored.total !== null || stored.card_charge !== null || stored.tender !== null) set('read', itemsNote, readBy);
     else set('unreadable', files.length ? 'Could not find a total on this receipt.' : 'No picture was found for this receipt.', readBy);
-    // A receipt read before its charge posted waits; one read after it can attach now. A reread
-    // of a matched receipt may have changed the digits its match taught.
+    // Receipts attach only when a person picks the charge; this refreshes what a picked receipt's
+    // number taught after a reread, and the inbox then shows the likely charge under Needs you.
     receiptChangedQuietly(sqlite, receiptId);
   } catch (err) {
     console.error(`Receipt ${receiptId}: reading failed:`, err instanceof Error ? err.message : err);

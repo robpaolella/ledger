@@ -30,12 +30,12 @@ export const NO_CHARGE_YET_DAYS = 14;
 export const LOOK_FOR_DAYS = 60;
 const AMOUNT_EPS = 0.005;
 
-/** LEDG-69 (captain's direction): every receipt waits for a person's pick, so automatic attaching is off unless the stored setting is '1'; nothing in the app sets it. */
-export const autoMatchOn = (sqlite: Database.Database): boolean => getConfig(sqlite, MATCH_AUTO_KEY) === '1';
+/** LEDG-69 (captain's direction): every receipt waits for a person's pick, so the app never attaches by itself, whatever an older version stored in the old switch. */
+export const autoMatchOn = (_sqlite: Database.Database): boolean => false;
 
-/** Digits only the optional AI model supplied are a hint: a person's pick never saves them as the card's verified number. */
-const verifiedDigits = (sqlite: Database.Database, r: ReceiptRow): string | null =>
-  sqlite.prepare("SELECT 1 FROM receipt_fields WHERE receipt_id = ? AND name = 'cardLastFour' AND source = 'ai'").get(r.id) ? null : r.card_last_four;
+/** Digits only the optional AI model supplied are a hint: they stay on the receipt but decide no clue, status or evidence, so a receipt that has them is read as having none. */
+const withoutAiDigits = <T extends { id: number; card_last_four: string | null }>(sqlite: Database.Database, r: T): T =>
+  r.card_last_four && sqlite.prepare("SELECT 1 FROM receipt_fields WHERE receipt_id = ? AND name = 'cardLastFour' AND source = 'ai'").get(r.id) ? { ...r, card_last_four: null } : r;
 
 const DAY = 86_400_000;
 const dayNumber = (ymd: string): number => Math.floor(Date.parse(`${ymd}T00:00:00Z`) / DAY);
@@ -172,6 +172,8 @@ function candidatesIn(rows: TxnRow[], r: ReceiptRow, ctx: MatchContext, auto: bo
     const texts = bankTexts(t);
     const card = cardClue(ctx.book, r.card_last_four, t.account_id);
     const store = storesAgree(r.store_name, texts);
+    // Money in is offered for a refund only at the store that issued it; an unrelated credit is never suggested.
+    if (refund && !store) continue;
     const tipSuggestion = !auto && tipLine && !refund && size >= tipBase - AMOUNT_EPS && size <= tipBase * TIP_ALLOWANCE + AMOUNT_EPS;
     // A differing amount is only worth showing when the store or the card also fits.
     const adjusted = !auto && !exact && !tipLine && (store || card === 'match') && Math.abs(size - amount) <= amount * ADJUSTED_ALLOWANCE + AMOUNT_EPS;
@@ -188,8 +190,9 @@ function candidatesIn(rows: TxnRow[], r: ReceiptRow, ctx: MatchContext, auto: bo
   return out;
 }
 
-const candidatesFor = (sqlite: Database.Database, r: ReceiptRow, ctx: MatchContext, auto: boolean): Candidate[] =>
-  r.purchase_date ? candidatesIn(windowRows(sqlite, r), r, ctx, auto) : [];
+// Suggestions follow the same 60-day look-back as matching: an older receipt lists none, though a person can still pick any charge.
+const candidatesFor = (sqlite: Database.Database, r: ReceiptRow, ctx: MatchContext, auto: boolean, today: string = localToday()): Candidate[] =>
+  r.purchase_date && (auto || dayNumber(today) - dayNumber(r.purchase_date) <= LOOK_FOR_DAYS) ? candidatesIn(windowRows(sqlite, r), r, ctx, auto) : [];
 
 const quality = (c: Candidate): number => (c.card === 'match' ? 1 : 0) + (c.store ? 1 : 0);
 const hints = (c: Candidate): number => (c.walletHint ? 1 : 0) + (c.brandHint ? 1 : 0);
@@ -207,15 +210,17 @@ function bestOf(cands: Candidate[]): Candidate | null {
   return best.length === 1 ? best[0] : null;
 }
 
-const receiptRow = (sqlite: Database.Database, id: number): ReceiptRow | undefined =>
-  sqlite.prepare('SELECT * FROM receipts WHERE id = ?').get(id) as ReceiptRow | undefined;
+const receiptRow = (sqlite: Database.Database, id: number): ReceiptRow | undefined => {
+  const r = sqlite.prepare('SELECT * FROM receipts WHERE id = ?').get(id) as ReceiptRow | undefined;
+  return r && withoutAiDigits(sqlite, r);
+};
 
 /** Everything a person is shown when a receipt waits: every charge that fits, with its clues. */
-export function suggestionsFor(sqlite: Database.Database, receiptId: number): Candidate[] {
+export function suggestionsFor(sqlite: Database.Database, receiptId: number, opts: { today?: string } = {}): Candidate[] {
   const r = receiptRow(sqlite, receiptId);
   if (!r) return [];
   const suggestionOnly = (c: Candidate): number => Number(c.tipSuggestion || c.adjusted);
-  return candidatesFor(sqlite, r, matchContext(sqlite, receiptId), false).sort((a, b) =>
+  return candidatesFor(sqlite, r, matchContext(sqlite, receiptId), false, opts.today).sort((a, b) =>
     suggestionOnly(a) - suggestionOnly(b) || quality(b) - quality(a) || a.date.localeCompare(b.date) || a.transactionId - b.transactionId);
 }
 
@@ -231,7 +236,7 @@ function repeatOf(sqlite: Database.Database, r: ReceiptRow, opts: { matchedOnly:
   const twins = sqlite.prepare(`
     SELECT o.*, EXISTS (SELECT 1 FROM receipt_matches m WHERE m.receipt_id = o.id) AS is_matched FROM receipts o
     WHERE o.id != ? AND o.purchase_date = ? AND o.state = 'open'
-  `).all(r.id, r.purchase_date) as (ReceiptRow & { is_matched: number })[];
+  `).all(r.id, r.purchase_date).map((o) => withoutAiDigits(sqlite, o as ReceiptRow & { is_matched: number })) as (ReceiptRow & { is_matched: number })[];
   const twin = twins.find((o) => (!opts.matchedOnly || o.is_matched === 1) && amountOf(o) === amount && isRefundReceipt(o) === isRefundReceipt(r) && storesAgree(r.store_name, [o.store_name])
     && !(o.card_last_four && r.card_last_four && o.card_last_four !== r.card_last_four));
   return twin?.id ?? null;
@@ -255,7 +260,7 @@ function autoPick(sqlite: Database.Database, r: ReceiptRow, ctx: MatchContext, o
     SELECT r.* FROM receipts r
     WHERE r.id != ? AND r.state = 'open' AND r.purchase_date >= ?
       AND NOT EXISTS (SELECT 1 FROM receipt_matches rm WHERE rm.receipt_id = r.id)
-  `).all(r.id, oldest) as ReceiptRow[];
+  `).all(r.id, oldest).map((o) => withoutAiDigits(sqlite, o as ReceiptRow)) as ReceiptRow[];
   if (!others.length) return pick;
   const charge = sqlite.prepare(`${TXN_COLUMNS} WHERE t.id = ?`).get(pick.transactionId) as TxnRow;
   const pickQuality = quality(pick);
@@ -344,7 +349,7 @@ export function attachReceipt(
     // A person choosing this charge again lifts an earlier Undo of the same pair.
     if (opts.by === 'manual') sqlite.prepare('DELETE FROM receipt_match_rejections WHERE receipt_id = ? AND transaction_id = ?').run(receiptId, txnId);
 
-    const digits = verifiedDigits(sqlite, r);
+    const digits = r.card_last_four;
     const recorded = recordEvidence(sqlite, { receiptId, accountId: t.account_id, digits, brand: r.card_brand, how });
     rememberDecision(sqlite, receiptId, how, digits);
     const noted = recorded && card === 'new';
@@ -449,11 +454,13 @@ export function refreshEvidence(sqlite: Database.Database, receiptId: number, op
     if (row.none === 1) { sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(receiptId); return; }
     // Strength belongs to the digits it was about: evidence or a pick for other digits is not carried to these.
     // An explicit account choice stays, but a number nobody verified is only learned.
-    const digits = verifiedDigits(sqlite, r);
+    const digits = r.card_last_four;
     const kept = row.how && row.seen_digits === digits ? row.how : null;
     const decided = row.decision && row.decision_digits === digits ? row.decision : null;
     // Only the event of a person typing the digits is typing; a field that was typed earlier does not turn a later account move or save into one.
-    const how = opts.typedEdit ? 'typed' : kept ?? decided ?? 'auto';
+    const how = opts.typedEdit ? 'typed' : kept ?? decided ?? null;
+    // Nobody picked, confirmed or typed these digits (a reread found new ones, or only the account moved): nothing is learned from them, and what was learned about other digits goes.
+    if (!how) { sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(receiptId); return; }
     // Stored strength keeps its evidence valid; only a person typing digits now is a new decision that may lift a refusal another receipt recorded.
     recordEvidence(sqlite, { receiptId, accountId: row.account_id, digits, brand: r.card_brand, how, liftRefusal: !!opts.typedEdit });
   })();
@@ -539,9 +546,8 @@ export interface MatchRun { matched: number; checked: number }
  * attached at a time and the rest re-judged, because what a match teaches about a card can settle
  * another receipt.
  */
-export function runReceiptMatching(sqlite: Database.Database, opts: { today?: string } = {}): MatchRun {
+export function runAutomaticAttach(sqlite: Database.Database, opts: { today?: string } = {}): MatchRun {
   const result: MatchRun = { matched: 0, checked: 0 };
-  if (!autoMatchOn(sqlite)) return result;
   const oldest = ymdOf(dayNumber(opts.today ?? localToday()) - LOOK_FOR_DAYS);
   const tried = new Set<number>();
   for (let again = true; again;) {
@@ -551,7 +557,7 @@ export function runReceiptMatching(sqlite: Database.Database, opts: { today?: st
       WHERE r.state = 'open' AND r.purchase_date >= ?
         AND NOT EXISTS (SELECT 1 FROM receipt_matches rm WHERE rm.receipt_id = r.id)
       ORDER BY r.id
-    `).all(oldest) as ReceiptRow[]).filter(isMatchable);
+    `).all(oldest) as ReceiptRow[]).map((w) => withoutAiDigits(sqlite, w)).filter(isMatchable);
     const ctx = matchContext(sqlite);
     for (const r of waiting) {
       if (tried.has(r.id)) continue;
@@ -566,6 +572,11 @@ export function runReceiptMatching(sqlite: Database.Database, opts: { today?: st
 }
 
 /** Called after reads, imports and syncs: a failure here must never fail the thing that called it. */
+/** What the app runs when a charge or a receipt arrives: receipts wait for a person's pick, so nothing attaches (runAutomaticAttach is kept, unused by the app, for a later release). */
+export function runReceiptMatching(_sqlite: Database.Database, _opts: { today?: string } = {}): MatchRun {
+  return { matched: 0, checked: 0 };
+}
+
 export function matchReceiptsQuietly(sqlite: Database.Database): void {
   try {
     runReceiptMatching(sqlite);
@@ -603,7 +614,7 @@ export function stageOf(
   opts: { today?: string; ctx?: MatchContext; row?: ReceiptRow } = {},
 ): { stage: Stage; reason: StageReason } {
   const today = opts.today ?? localToday();
-  const r = opts.row ?? receiptRow(sqlite, receiptId);
+  const r = opts.row ? withoutAiDigits(sqlite, opts.row) : receiptRow(sqlite, receiptId);
   if (!r) return { stage: 'waiting', reason: null };
   if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(receiptId)) return { stage: 'matched', reason: null };
   if (r.state !== 'open') return { stage: 'aside', reason: null };
@@ -615,7 +626,7 @@ export function stageOf(
   if (!isMatchable(r)) return { stage: 'needs', reason: 'unreadable' };
   if (repeatOf(sqlite, r, { matchedOnly: false }) !== null) return { stage: 'needs', reason: 'possible_duplicate' };
   const ctx = opts.ctx ?? matchContext(sqlite, receiptId);
-  if (candidatesFor(sqlite, r, ctx, false).some((c) => c.card !== 'conflict')) return { stage: 'needs', reason: 'pick' };
+  if (candidatesFor(sqlite, r, ctx, false, today).some((c) => c.card !== 'conflict')) return { stage: 'needs', reason: 'pick' };
   if (dayNumber(today) - dayNumber(r.purchase_date!) >= NO_CHARGE_YET_DAYS) return { stage: 'needs', reason: 'no_charge_yet' };
   return { stage: 'waiting', reason: 'waiting_for_bank' };
 }
@@ -633,7 +644,8 @@ export const possibleDuplicateOf = (sqlite: Database.Database, receiptId: number
  */
 export function linkedCardClue(sqlite: Database.Database, receiptId: number): { clue: CardClue; accountId: number | null; accountName: string | null; how: EvidenceHow | null } | null {
   const row = sqlite.prepare(`
-    SELECT ${cardAccountSql} AS account_id, rm.card_not_in_ledger AS none, a.name, r.card_last_four, e.how
+    SELECT ${cardAccountSql} AS account_id, rm.card_not_in_ledger AS none, a.name, e.how,
+           CASE WHEN EXISTS (SELECT 1 FROM receipt_fields f WHERE f.receipt_id = r.id AND f.name = 'cardLastFour' AND f.source = 'ai') THEN NULL ELSE r.card_last_four END AS card_last_four
     FROM receipt_matches rm
     JOIN receipts r ON r.id = rm.receipt_id
     JOIN transactions t ON t.id = rm.transaction_id

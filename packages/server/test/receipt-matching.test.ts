@@ -7,7 +7,7 @@ const handle = vi.hoisted(() => ({ current: undefined as unknown }));
 vi.mock('../src/db/index.js', () => ({ get sqlite() { return handle.current; } }));
 
 import {
-  attachReceipt, confirmReceiptMatch, MATCH_AUTO_KEY, rejectCardLink, runReceiptMatching, stageOf, stripWalletPrefix, storesAgree,
+  attachReceipt, confirmReceiptMatch, MATCH_AUTO_KEY, rejectCardLink, runAutomaticAttach, runReceiptMatching, stageOf, stripWalletPrefix, storesAgree,
   suggestionsFor, unmatchReceipt, linkedCardClue, pendingLooks, reviewTakenOver, refreshEvidence, chargeAccountChanged, releaseReceiptLink,
 } from '../src/services/receiptMatch.js';
 import { cardClue, loadCardBook, recordEvidence } from '../src/services/receiptCards.js';
@@ -93,7 +93,7 @@ function receipt(r: ReceiptInput = {}): number {
   return id;
 }
 
-const run = () => runReceiptMatching(db, { today: TODAY });
+const run = () => runAutomaticAttach(db, { today: TODAY });
 const matchOf = (receiptId: number) => db.prepare('SELECT transaction_id AS t, matched_by AS by FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as { t: number; by: string } | undefined;
 const evidenceOf = (receiptId: number) => db.prepare('SELECT account_id AS a, last_four AS d, how FROM receipt_card_evidence WHERE receipt_id = ?').get(receiptId) as { a: number; d: string; how: string } | undefined;
 const clue = (digits: string | null, accountId: number, except: number | null = null) => cardClue(loadCardBook(db, except), digits, accountId);
@@ -261,7 +261,9 @@ describe('learning a number and forgetting it', () => {
     run();
     db.prepare('UPDATE receipts SET card_last_four = ? WHERE id = ?').run('6651', r);
     refreshEvidence(db, r);
-    expect(evidenceOf(r)).toEqual({ a: johnVisa, d: '6651', how: 'auto' });
+    expect(evidenceOf(r)).toBeUndefined(); // a note the matcher made for other digits does not follow a new number
+    refreshEvidence(db, r, { typedEdit: true });
+    expect(evidenceOf(r)).toEqual({ a: johnVisa, d: '6651', how: 'typed' });
     db.prepare('UPDATE receipts SET card_last_four = NULL WHERE id = ?').run(r);
     refreshEvidence(db, r);
     expect(evidenceOf(r)).toBeUndefined();
@@ -420,7 +422,8 @@ describe('what has to agree', () => {
     const r = receipt({ refund: true });
     expect(run().matched).toBe(0);
     expect(matchOf(r)).toBeUndefined();
-    expect(suggestionsFor(db, r).map((c) => c.transactionId)).toEqual([unrelated]);
+    expect(unrelated).toBeGreaterThan(0);
+    expect(suggestionsFor(db, r)).toEqual([]); // a refund is offered only a credit at its store
     const genuine = charge(a, '2026-12-19', -25.7, 'SAMPLE TACOS');
     expect(run().matched).toBe(1);
     expect(matchOf(r)?.t).toBe(genuine);
@@ -1275,29 +1278,28 @@ describe('what has to agree', () => {
     expect(run().matched).toBe(0);
   });
 
-  it('does nothing automatic while the Match receipts automatically switch is off', () => {
+  it('does nothing automatic through the app path, even with an old stored switch on', () => {
     const a = account('Sample Checking');
     charge(a, '2026-12-18', 25.7, 'SAMPLE TACOS');
     const r = receipt();
-    setConfig(db, MATCH_AUTO_KEY, '0');
-    expect(run().matched).toBe(0);
-    expect(suggestionsFor(db, r)).toHaveLength(1);
     setConfig(db, MATCH_AUTO_KEY, '1');
-    expect(run().matched).toBe(1);
+    expect(runReceiptMatching(db, { today: TODAY })).toEqual({ matched: 0, checked: 0 });
+    expect(matchOf(r)).toBeUndefined();
+    expect(evidenceOf(r)).toBeUndefined();
+    expect(suggestionsFor(db, r)).toHaveLength(1);
   });
 });
 
 describe('confirmation for every receipt', () => {
   // Captain's direction (LEDG-69): nothing attaches or teaches a card number by itself; a person's pick does, and Undo still works.
   it('leaves a perfect wallet receipt for a pick, keeps AI-only digits out of what a pick teaches, and undoes a pick', () => {
-    db.prepare("DELETE FROM app_config WHERE key = ?").run(MATCH_AUTO_KEY);
     const visa = account('Sample Visa', '1111');
     const t = charge(visa, '2026-12-19', 25.7, 'AplPay TST* SAMPLE TACOS');
     const r = receipt({ digits: '6650', wallet: 'APPLE PAY' });
     const guess = receipt({ date: '2026-12-18', total: 31.4, digits: '2222', tender: null });
     db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'ai')").run(guess);
     const guessCharge = charge(visa, '2026-12-18', 31.4, 'SAMPLE TACOS');
-    expect(run()).toMatchObject({ matched: 0 });
+    expect(runReceiptMatching(db, { today: TODAY })).toMatchObject({ matched: 0 }); // the old switch row is still '1'
     expect(matchOf(r)).toBeUndefined();
     expect(evidenceOf(r)).toBeUndefined();
     expect(suggestionsFor(db, r)).toMatchObject([{ transactionId: t }]);
@@ -1309,6 +1311,113 @@ describe('confirmation for every receipt', () => {
     expect(unmatchReceipt(db, r)).toBe(true);
     expect(matchOf(r)).toBeUndefined();
     expect(evidenceOf(r)).toBeUndefined();
+  });
+
+  const aiDigits = (id: number) => db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'ai')").run(id);
+  const readSlip = (date: string, rows: string[], extra: { store?: string; typedDigits?: boolean } = {}) => {
+    const text = ['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/2026`, ...rows].join('\n');
+    const parsed = parseReceiptText(text);
+    return receipt({ store: extra.store, date, total: parsed.total, tender: failClosedTender(parsed.tender, text), cardCharge: parsed.cardCharge, digits: parsed.cardLastFour, brand: parsed.cardBrand, wallet: parsed.wallet, typedDigits: extra.typedDigits });
+  };
+
+  it('treats Looks right and Not this card the same as a pick: AI-only digits are never saved, typed digits are', () => {
+    const visa = account('Sample Visa', '1111');
+    const guessCharge = charge(visa, '2026-12-18', 31.4, 'POS 1');
+    const guess = receipt({ date: '2026-12-18', total: 31.4, digits: '2222', tender: null });
+    aiDigits(guess);
+    attachReceipt(db, guess, guessCharge, { by: 'manual' });
+    expect(confirmReceiptMatch(db, guess, 1)).toBe(true);
+    expect(evidenceOf(guess)).toBeUndefined();
+    expect(rejectCardLink(db, guess, { accountId: null })).toBe(false);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals').get()).toEqual({ n: 0 });
+
+    const typedCharge = charge(visa, '2026-12-17', 12, 'POS 2');
+    const typed = receipt({ date: '2026-12-17', total: 12, digits: '1111', typedDigits: true });
+    attachReceipt(db, typed, typedCharge, { by: 'manual' });
+    confirmReceiptMatch(db, typed, 1);
+    expect(evidenceOf(typed)).toMatchObject({ a: visa, d: '1111', how: 'confirmed' });
+    expect(rejectCardLink(db, typed, { accountId: null })).toBe(true);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_refusals').get()).toEqual({ n: 1 });
+  });
+
+  it('never lets a reread or an account move teach digits nobody picked, confirmed or typed', () => {
+    const john = account("John's Visa", '4416');
+    const jane = account("Jane's Visa", '5521');
+    const t = charge(john, '2026-12-19', 25.7, 'POS 8841');
+    const r = receipt({ digits: '6650' });
+    attachReceipt(db, r, t, { by: 'manual' });
+    db.prepare("UPDATE receipts SET card_last_four = '7777' WHERE id = ?").run(r);
+    refreshEvidence(db, r);
+    expect(evidenceOf(r)).toBeUndefined();
+    db.prepare('UPDATE transactions SET account_id = ? WHERE id = ?').run(jane, t);
+    chargeAccountChanged(db, t);
+    expect(evidenceOf(r)).toBeUndefined();
+    expect(clue('7777', jane)).toBe('new');
+  });
+
+  it('suggests the true charge, with no conflict and no hidden charge, when AI-only digits name the wrong card', () => {
+    const real = account('Sample Visa', '1111');
+    const other = account('Other Visa', '2222');
+    const right = charge(real, '2026-12-19', 84, 'SAMPLE TACOS');
+    const wrong = charge(other, '2026-12-19', 84, 'POS 77');
+    const r = receipt({ date: '2026-12-19', total: 84, digits: '2222', brand: 'VISA' });
+    aiDigits(r);
+    expect(runReceiptMatching(db, { today: TODAY })).toMatchObject({ matched: 0 });
+    const found = suggestionsFor(db, r, { today: TODAY });
+    expect(found.map((c) => c.transactionId).sort()).toEqual([right, wrong].sort());
+    expect(found.every((c) => c.card === 'unknown')).toBe(true);
+    expect(stageOf(db, r, { today: TODAY })).toMatchObject({ stage: 'needs', reason: 'pick' });
+    expect(attachReceipt(db, r, right, { by: 'manual' })).toMatchObject({ ok: true });
+    expect(evidenceOf(r)).toBeUndefined();
+    expect(unmatchReceipt(db, r)).toBe(true);
+    expect(matchOf(r)).toBeUndefined();
+  });
+
+  it('links and learns nothing for a slip with one priced card payment and a second payment, beside an unrelated charge, yet the right charge can be picked and undone', () => {
+    const visa = account('Sample Visa', '1111');
+    const unrelated = charge(visa, '2026-12-19', 30, 'OTHER PLACE');
+    const paid = charge(visa, '2026-12-19', 84, 'SAMPLE TACOS');
+    const r = readSlip('2026-12-19', ['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 54.00', 'VISA 30.00']);
+    expect(runReceiptMatching(db, { today: TODAY })).toMatchObject({ matched: 0 });
+    expect(runAutomaticAttach(db, { today: TODAY })).toMatchObject({ matched: 0 });
+    expect(matchOf(r)).toBeUndefined();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM transaction_reviews').get()).toEqual({ n: 0 });
+    expect(suggestionsFor(db, r, { today: TODAY }).map((c) => c.transactionId)).toContain(paid);
+    expect(unrelated).toBeGreaterThan(0);
+    db.prepare('UPDATE transactions SET category_id = 1, note = ? WHERE id = ?').run('by hand', paid);
+    expect(attachReceipt(db, r, paid, { by: 'manual' })).toMatchObject({ ok: true });
+    expect(unmatchReceipt(db, r)).toBe(true);
+    expect(db.prepare('SELECT category_id AS c, note FROM transactions WHERE id = ?').get(paid)).toEqual({ c: 1, note: 'by hand' });
+  });
+
+  it('keeps a normal single-payment receipt waiting for a pick too', () => {
+    const visa = account('Sample Visa', '1111');
+    const t = charge(visa, '2026-12-19', 84, 'SAMPLE TACOS');
+    const r = readSlip('2026-12-19', ['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 84.00']);
+    expect(runReceiptMatching(db, { today: TODAY })).toMatchObject({ matched: 0 });
+    expect(matchOf(r)).toBeUndefined();
+    expect(suggestionsFor(db, r, { today: TODAY })).toMatchObject([{ transactionId: t, card: 'match', store: true }]);
+    expect(stageOf(db, r, { today: TODAY })).toMatchObject({ stage: 'needs', reason: 'pick' });
+  });
+
+  it('suggests charges only from one day before to five days after the receipt, and nothing once the receipt is older than the look-back', () => {
+    const a = account('Sample Checking');
+    const early = charge(a, '2026-12-16', 25.7, 'SAMPLE TACOS');
+    const dayBefore = charge(a, '2026-12-17', 25.7, 'SAMPLE TACOS');
+    const lateEdge = charge(a, '2026-12-23', 25.7, 'SAMPLE TACOS');
+    const tooLate = charge(a, '2026-12-24', 25.7, 'SAMPLE TACOS');
+    const r = receipt({ digits: null });
+    const found = suggestionsFor(db, r, { today: '2026-12-24' }).map((c) => c.transactionId).sort();
+    expect(found).toEqual([dayBefore, lateEdge].sort());
+    expect(found).not.toContain(early);
+    expect(found).not.toContain(tooLate);
+
+    const oldCharge = charge(a, '2026-09-01', 40, 'SAMPLE TACOS');
+    const old = receipt({ date: '2026-09-01', total: 40, digits: null });
+    expect(suggestionsFor(db, old, { today: '2026-10-31' }).map((c) => c.transactionId)).toEqual([oldCharge]);
+    expect(suggestionsFor(db, old, { today: '2026-11-01' })).toEqual([]);
+    expect(attachReceipt(db, old, oldCharge, { by: 'manual' })).toMatchObject({ ok: true });
   });
 });
 
@@ -1550,7 +1659,7 @@ describe('what the review of the first version found', () => {
     expect(evidenceOf(r)?.a).toBe(john);
     db.prepare('UPDATE transactions SET account_id = ? WHERE id = ?').run(jane, t);
     chargeAccountChanged(db, t);
-    expect(evidenceOf(r)).toEqual({ a: jane, d: '6650', how: 'auto' });
+    expect(evidenceOf(r)).toBeUndefined(); // nobody decided these digits for the new account
     expect(clue('6650', john)).toBe('new');
 
     rejectCardLink(db, r, { accountId: john });
@@ -1737,7 +1846,7 @@ describe('what the review of the first version found', () => {
     resetReading(db, r); // discarded again, then read differently
     db.prepare("UPDATE receipts SET card_last_four = '9999' WHERE id = ?").run(r); // different digits do not inherit the pick
     refreshEvidence(db, r);
-    expect(evidenceOf(r)?.how).toBe('auto');
+    expect(evidenceOf(r)).toBeUndefined();
 
     const typed = receipt({ digits: '4416', typedDigits: true, brand: 'VISA', date: '2026-12-10', total: 8.0 });
     const t2 = charge(john, '2026-12-10', 8.0, 'POS 1');
@@ -1758,7 +1867,7 @@ describe('what the review of the first version found', () => {
     expect(evidenceOf(r)?.how).toBe('confirmed');
     db.prepare("UPDATE receipts SET card_last_four = '6651' WHERE id = ?").run(r); // an edit that is not a typed field
     refreshEvidence(db, r);
-    expect(evidenceOf(r)).toEqual({ a: john, d: '6651', how: 'auto' });
+    expect(evidenceOf(r)).toBeUndefined();
 
     // An explicit account stays, the new digits are only learned, and a refusal of them is not lifted.
     rejectCardLink(db, r, { accountId: jane });

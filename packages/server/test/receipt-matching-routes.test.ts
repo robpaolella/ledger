@@ -87,7 +87,7 @@ describe('who may do what', () => {
     const r = receipt();
     expect((await call(null, 'GET', `/api/receipts/${r}/candidates`)).status).toBe(401);
     expect((await call('viewer', 'GET', `/api/receipts/${r}/candidates`)).body.data).toMatchObject([{ transactionId: t, card: 'new', store: false }]);
-    expect((await call('viewer', 'GET', '/api/receipts/settings')).body.data).toEqual({ matchAuto: true });
+    expect((await call('viewer', 'GET', '/api/receipts/settings')).body.data).toEqual({ matchAuto: false });
 
     for (const [method, url, body] of [
       ['POST', `/api/receipts/${r}/match`, { transactionId: t }], ['POST', `/api/receipts/${r}/confirm`, {}],
@@ -150,13 +150,14 @@ describe('a person\'s pick', () => {
 });
 
 describe('when a charge or a setting changes', () => {
-  it('attaches a waiting receipt when its charge arrives by import, and never fails the import', async () => {
+  it('leaves a waiting receipt unlinked when its charge arrives by import, even with an old switch row on, and never fails the import', async () => {
     const { commitImport } = await import('../src/services/importCommit.js');
     const category = (sqlite.prepare('SELECT id FROM categories LIMIT 1').get() as { id: number }).id;
     const r = receipt({ store: 'Sample Tacos', digits: null });
     const rows = [{ date: '2026-12-19', description: 'TST* SAMPLE TACOS', categoryId: category, amount: 25.7 }];
     expect(commitImport(sqlite, { accountId: johnVisa, transactions: rows })).toMatchObject({ ok: true, imported: 1 });
-    expect(sqlite.prepare('SELECT matched_by FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ matched_by: 'auto' });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get()).toEqual({ n: 0 });
 
     // With matching broken, the import still commits.
     sqlite.exec('ALTER TABLE receipts RENAME TO receipts_away');
@@ -212,13 +213,13 @@ describe('what the review of the first version found', () => {
     expect(sqlite.prepare('SELECT account_id AS a FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ a: janeVisa });
   });
 
-  it('forgets what the old account learned when a linked charge is moved to another account', async () => {
+  it('forgets what the old account learned when a linked charge is moved, and learns nothing for the new one', async () => {
     const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
     const r = receipt({ digits: '6650' });
     await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
     expect(sqlite.prepare('SELECT account_id AS a FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ a: johnVisa });
     expect((await call('editor', 'PUT', `/api/transactions/${t}`, { accountId: janeVisa })).status).toBe(200);
-    expect(sqlite.prepare('SELECT account_id AS a, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ a: janeVisa, how: 'auto' });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ n: 0 }); // the pick was about the old account
   });
 
   it('lets the uploader delete a matched receipt without Edit transactions, taking the link and the number it taught', async () => {
@@ -240,8 +241,8 @@ describe('what the review of the first version found', () => {
     const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
     sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note) VALUES (?, 'open', 'manual', 'Check this one')").run(t);
     const r = receipt({ digits: null });
-    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
-    matchReceiptsQuietly(sqlite);
+    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
+    runAutomaticAttach(sqlite); // a link an earlier version made by itself
     const detail = await call('viewer', 'GET', `/api/receipts/${r}`);
     expect(detail.body.data).toMatchObject({ match: { matchedBy: 'auto', needsLook: true, reviewOpened: false } });
   });
@@ -256,8 +257,8 @@ describe('what the review of the first version found', () => {
     const t = categorized(johnVisa);
     sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note) VALUES (?, 'open', 'manual', 'Check this one')").run(t);
     const r = receipt({ digits: null });
-    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
-    matchReceiptsQuietly(sqlite);
+    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
+    runAutomaticAttach(sqlite); // a link an earlier version made by itself
     expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
     expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: r, transactionId: t, storeName: 'Sample Tacos', reviewOpened: false }]);
     expect((await call('viewer', 'GET', '/api/reviews/count')).body.data).toMatchObject({ open: 0, receiptLooks: 1 });
@@ -268,8 +269,8 @@ describe('what the review of the first version found', () => {
   it('never closes a Review item a person flagged after the match opened its own', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
-    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
-    matchReceiptsQuietly(sqlite);
+    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
+    runAutomaticAttach(sqlite); // a link an earlier version made by itself
     expect(sqlite.prepare('SELECT review_opened AS o FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ o: 1 });
     const flagged = await call('editor', 'POST', '/api/reviews/flag', { transactionId: t, note: 'is this the right category?' });
     expect(flagged.status).toBe(201);
@@ -292,8 +293,8 @@ describe('what the review of the first version found', () => {
   it('never closes a Review item a person reopened and re-worded through the public Review update', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
-    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
-    matchReceiptsQuietly(sqlite);
+    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
+    runAutomaticAttach(sqlite); // a link an earlier version made by itself
     expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
     const viewerId = (sqlite.prepare("SELECT id FROM users WHERE username = 'viewer'").get() as { id: number }).id;
     const reopened = await call('editor', 'PATCH', `/api/reviews/${t}`, { status: 'open', note: 'Split with the roommate', assigneeId: viewerId });
@@ -306,8 +307,8 @@ describe('what the review of the first version found', () => {
   it('never closes a Review item a person reopened with the status alone, or re-flagged', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
-    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
-    matchReceiptsQuietly(sqlite);
+    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
+    runAutomaticAttach(sqlite); // a link an earlier version made by itself
     expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
     expect((await call('editor', 'PATCH', `/api/reviews/${t}`, { status: 'open' })).status).toBe(200);
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
@@ -318,15 +319,15 @@ describe('what the review of the first version found', () => {
     const t = categorized(johnVisa);
     sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note, flagged_by) VALUES (?, 'resolved', 'manual', 'Checked with the bank', 1)").run(t);
     const r = receipt({ digits: null });
-    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
-    matchReceiptsQuietly(sqlite);
+    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
+    runAutomaticAttach(sqlite); // a link an earlier version made by itself
     expect(sqlite.prepare('SELECT status, note FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'resolved', note: 'Checked with the bank' });
     expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: r, reviewOpened: false }]);
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
     expect(sqlite.prepare('SELECT status, note FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'resolved', note: 'Checked with the bank' });
   });
 
-  it('lets a person type the card payment of an unreadable slip with no total, and links the exact charge', async () => {
+  it('lets a person type the card payment of an unreadable slip with no total, which offers the exact charge and links nothing', async () => {
     // LEDG-41: a typed correction supplies the missing payment information; it needs the card amount, not an invented purchase total.
     charge(johnVisa, '2026-12-19', 80, 'SAMPLE TACOS');
     const paid = charge(johnVisa, '2026-12-19', 50, 'SAMPLE TACOS');
@@ -334,7 +335,8 @@ describe('what the review of the first version found', () => {
     const saved = await call('editor', 'PATCH', `/api/receipts/${r}`, { cardCharge: 50, cardLastFour: '6650' });
     expect(saved.status).toBe(200);
     expect(saved.body.data).toMatchObject({ readStatus: 'typed', total: null, cardCharge: 50 });
-    expect(sqlite.prepare('SELECT transaction_id AS t FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ t: paid });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ n: 0 });
+    expect(((await call('editor', 'GET', `/api/receipts/${r}/candidates`)).body.data as { transactionId: number }[]).map((c) => c.transactionId)).toEqual([paid]);
   });
 
   it('does not turn typed digits into fresh typing, or lift a refusal, when the charge moves accounts or is saved', async () => {
@@ -353,8 +355,8 @@ describe('what the review of the first version found', () => {
   it('shows in the receipt detail and /looks only what the match still teaches, across a second receipt confirming the number', async () => {
     const t = categorized(johnVisa);
     const first = receipt({ digits: '6650', date: '2026-12-19' });
-    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
-    matchReceiptsQuietly(sqlite);
+    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
+    runAutomaticAttach(sqlite); // a link an earlier version made by itself
     const noted = { lastFour: '6650', accountId: johnVisa, accountName: "John's Visa" };
     expect((await call('viewer', 'GET', `/api/receipts/${first}`)).body.data).toMatchObject({ match: { clues: { noted } } });
     expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: first, noted: { lastFour: '6650', accountName: "John's Visa" } }]);
@@ -369,8 +371,8 @@ describe('what the review of the first version found', () => {
   it('keeps a person\'s flag after the account that made it is gone, because the flag ended the receipt\'s ownership', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
-    const { matchReceiptsQuietly } = await import('../src/services/receiptMatch.js');
-    matchReceiptsQuietly(sqlite);
+    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
+    runAutomaticAttach(sqlite); // a link an earlier version made by itself
     expect((await call('editor', 'POST', '/api/reviews/flag', { transactionId: t, note: 'wrong category?' })).status).toBe(201);
     sqlite.prepare('UPDATE transaction_reviews SET flagged_by = NULL WHERE transaction_id = ?').run(t); // what deleting the flagging user leaves
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
