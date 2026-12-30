@@ -13,7 +13,7 @@ interface Purchase {
   account: { id: number; name: string; lastFour: string | null };
   category: { id: number; displayName: string; subName: string } | null;
 }
-type Candidate = Purchase & { sameAccount: boolean; days: number; exact: boolean; proposedCategory: { subName: string } | null };
+type Candidate = Purchase & { sameAccount: boolean; days: number; exact: boolean; proposedCategory: { subName: string; displayName: string } | null };
 type Panel =
   | { role: 'none' }
   | { role: 'purchase'; amount: number; refunded: number; remaining: number; status: 'refunded' | 'partly'; refunds: (Purchase & { linkedBy: string; covers: number })[] }
@@ -143,7 +143,8 @@ export default function RefundSection({ txnId, creditAmount, canEdit, refreshKey
                 <VendorAvatar name={seller(c)} src={c.merchant?.logoUrl || undefined} size={30} />
                 <div className="flex-1 min-w-0">
                   <div className="text-[13.5px] font-semibold text-content truncate">{seller(c)} · {shortDate(c.date)}</div>
-                  <div className="text-[12px] text-content-3 truncate"><Money amount={c.amount} /> · {acct(c.account)}{c.proposedCategory ? ` · would file as ${c.proposedCategory.subName}` : ''}</div>
+                  <div className="text-[12px] text-content-3 truncate"><Money amount={c.amount} /> · {acct(c.account)}</div>
+                  {c.proposedCategory && <div className="text-[12px] text-content-2">Would file as <span className="font-semibold text-content">{c.proposedCategory.displayName || c.proposedCategory.subName}</span></div>}
                 </div>
                 {canEdit && <Button size="row" className="max-md:min-h-11 shrink-0" loading={busy} onClick={() => pair(c)}>Pair</Button>}
               </li>

@@ -15,7 +15,7 @@ export type RefundFilter = 'need' | 'paired' | 'unpaired';
 export const REFUND_FILTERS: { key: RefundFilter; label: string; hint: string }[] = [
   { key: 'need', label: 'Need you', hint: 'Credits Ledger could not pair with certainty. Answer in Review.' },
   { key: 'paired', label: 'Paired', hint: 'Refunds tied to the purchase they undo, and those purchases.' },
-  { key: 'unpaired', label: 'Not paired', hint: 'Credits with no matching purchase, or ones you said are not refunds.' },
+  { key: 'unpaired', label: 'Not paired', hint: 'Credits Ledger left alone, ones you unlinked, and ones you said aren\'t refunds.' },
 ];
 
 export const EMPTY_FILTER: FilterDraft = { account: [], type: 'All', category: [], merchant: [], op: '', val: '', min: '', max: '', needsReview: false };
