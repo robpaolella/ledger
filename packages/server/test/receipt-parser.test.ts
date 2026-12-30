@@ -402,6 +402,23 @@ describe('parseReceiptText tender', () => {
     expect(fixed('REWARDS ACCOUNT ENDING: 2222', 'TACO 50.00 N', 'TOTAL 50.00', 'VISA ****1111 50.00')).toMatchObject({ total: 50, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
     expect(fixed('TACO 50.00 N', 'TOTAL 50.00', 'VISA 50.00', 'REWARDS ACCOUNT ENDING: 2222')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
     expect(fixed('TACO 50.00 N', 'TOTAL 50.00', 'REWARDS ENDING IN 2222')).toMatchObject({ cardLastFour: null });
+    expect(fixed('REWARDS ACCOUNT: ENDING IN 2222', 'TACO 50.00 N', 'TOTAL 50.00', 'VISA ****1111 50.00')).toMatchObject({ total: 50, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TACO 50.00 N', 'TOTAL 50.00', 'VISA 50.00', 'REWARDS ACCOUNT: ENDING IN 2222')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    // A waived fee has no price, so a debit printed before it is a second payment; "PAYMENT PROCESSING" is a fee label, never a tender.
+    expect(fixed('TOTAL 80.00', 'VISA ****1111 50.00 DEBIT CARD 30.00 SURCHARGE WAIVED')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(fixed('BREAD 50.00 N', 'TOTAL 52.00 PAYMENT PROCESSING 2.00 FEE', 'VISA ****1111')).toMatchObject({ total: 52, cardCharge: null, cardLastFour: '1111' });
+    expect(fixed('BREAD 50.00 N', 'AMOUNT DUE 52.00 PAYMENT PROCESSING 2.00 FEE', 'VISA ****1111')).toMatchObject({ total: 52, cardCharge: null, cardLastFour: '1111' });
+    expect(fixed('TOTAL 50.00', 'VISA ****1111 50.00 PAYMENT PROCESSING 2.00 FEE')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    // A bare card detail under a priced gift row is that gift's; the genuine payment after it still pays its own amount.
+    const owned = fixed('TACO 80.00 N', 'GIFT CARD 30.00', 'CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL 80.00');
+    expect(owned).toMatchObject({ total: 80, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(owned.items.map((i) => i.description)).toEqual(['TACO']);
+    expect(fixed('TACO 30.00 N', 'GIFT CARD 30.00', 'CARD 30.00', 'TOTAL 30.00')).toMatchObject({ total: 30, tender: 'other', cardCharge: null, cardLastFour: null });
+    // A marked purchase named CARD is an item, never a payment amount; an unmarked bare card row still pays.
+    const marked = fixed('CARD 5.00 N', 'BREAD 45.00 N', 'VISA ****1111');
+    expect(marked).toMatchObject({ cardCharge: null, cardLastFour: '1111' });
+    expect(marked.items.map((i) => i.description)).toEqual(['CARD', 'BREAD']);
+    expect(fixed('BREAD 50.00 N', 'TOTAL 50.00', 'CARD 50.00')).toMatchObject({ tender: 'card', cardCharge: 50 });
     expect(fixed('TACO 80.00 N', 'PAID BY GIFT CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['TACO']);
     expect(fixed('TACO 80.00 N', 'PAID BY STORE CREDIT 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['TACO']);
     expect(fixed('TOTAL 80.00', 'VISA ****1111 50.00 PAYMENT PROCESSING FEE 2.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
