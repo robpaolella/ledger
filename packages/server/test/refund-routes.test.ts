@@ -187,3 +187,16 @@ describe('the automatic pairing switch', () => {
     await api('PUT', '/refunds/settings', { autoPair: true });
   });
 });
+
+describe('the picker in a crowded window', () => {
+  it('lists same-seller purchases ahead of thousands of newer unrelated ones', async () => {
+    const ins = sqlite.prepare('INSERT INTO transactions (account_id, date, description, bank_description, amount) VALUES (?, ?, ?, ?, 100)');
+    sqlite.transaction(() => {
+      for (let i = 0; i < 3100; i++) ins.run(visa, `2026-12-${String(10 + (i % 17)).padStart(2, '0')}`, `FILLER ${i}`, `FILLER ${i}`);
+    })();
+    txn('crowdCredit', '2026-12-28', 'NETFLIX.COM', -15.49, null);
+    const list = (await api('GET', `/refunds/${id.crowdCredit}/purchases`)).body.data as { id: number; sameSeller: boolean }[];
+    expect(list.slice(0, 2).map((p) => p.id)).toEqual([id.nf3, id.nf2]);
+    expect(list.slice(0, 2).every((p) => p.sameSeller)).toBe(true);
+  });
+});

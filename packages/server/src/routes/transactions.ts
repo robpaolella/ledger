@@ -918,6 +918,10 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
     // Merchant is a name → resolve to a merchant_id (leaves the raw description intact).
     if (updates.merchant && updates.merchant.trim()) setFields.merchant_id = findOrCreateMerchant(updates.merchant);
 
+    // Months the rows leave: a moved or recategorized row changes its old month's totals too.
+    const oldMonths = (sqlite.prepare(
+      `SELECT DISTINCT substr(date, 1, 7) AS m FROM transactions WHERE id IN (${ids.map(() => '?').join(',')})`
+    ).all(...ids) as { m: string }[]).map((r) => r.m);
     let refundMonths: string[] = [];
     if (Object.keys(setFields).length > 0) {
       refundMonths = sqlite.transaction(() => {
@@ -952,7 +956,7 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
       const monthRows = sqlite.prepare(
         `SELECT DISTINCT substr(date, 1, 7) AS m FROM transactions WHERE id IN (${ids.map(() => '?').join(',')})`
       ).all(...ids) as { m: string }[];
-      const months = monthRows.map((r) => r.m);
+      const months = [...monthRows.map((r) => r.m), ...oldMonths];
       if (updates.date) months.push(updates.date.slice(0, 7));
       checkBudgetExceededForMonths(sqlite, months);
     }
@@ -977,6 +981,9 @@ router.post('/bulk-delete', requirePermission('transactions.bulk_edit'), (req: R
     // Reviews cascade with the deletes; refresh affected assignees' aggregate
     // notifications afterwards (silent — a shrinking queue never re-pings).
     let affected = 0;
+    const deletedMonths = (sqlite.prepare(
+      `SELECT DISTINCT substr(date, 1, 7) AS m FROM transactions WHERE id IN (${ids.map(() => '?').join(',')})`
+    ).all(...ids) as { m: string }[]).map((r) => r.m);
     const freedMonths = sqlite.transaction(() => {
       const assignees = openReviewAssignees(sqlite, ids);
       const months = releaseRefundsOfPurchases(sqlite, ids, ids);
@@ -984,7 +991,7 @@ router.post('/bulk-delete', requirePermission('transactions.bulk_edit'), (req: R
       for (const uid of assignees) syncReviewNotification(sqlite, uid, { ping: false });
       return months;
     })();
-    checkBudgetExceededForMonths(sqlite, freedMonths);
+    checkBudgetExceededForMonths(sqlite, [...deletedMonths, ...freedMonths]);
 
     res.json({ data: { affected } });
   } catch (err) {

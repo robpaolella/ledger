@@ -43,6 +43,8 @@ export interface PairRow {
   legs: { categoryId: number; amount: number }[];
   /** Amazon order number this row belongs to, when the order data knows it. */
   amazonOrder: string | null;
+  /** The credit's Amazon refund evidence is contradictory or ambiguous: it may only ask, never pair by itself. */
+  orderConflict?: boolean;
 }
 
 /** A purchase as the scorer sees it: the row plus what earlier refunds already cover. */
@@ -140,7 +142,7 @@ export function scoreRefund(
   // Display order is the nearest purchase first; what makes a pairing safe is decided below, not by this order.
   cands.sort((x, y) => x.days - y.days || y.id - x.id);
 
-  if (credit.amazonOrder) {
+  if (credit.amazonOrder && !credit.orderConflict) {
     const byOrder = cands.filter((c) => c.order);
     // One purchase carries the order anywhere in the ledger, it fits, and it is on the credit's own
     // account: anything else (several shipments, another card) is a question.
@@ -150,8 +152,11 @@ export function scoreRefund(
     if (byOrder.length > 0) return { tier: 'suggest', reason: 'the Amazon order has more than one possible charge', candidates: byOrder, pick: byOrder[0] };
   }
   // A credit that knows its Amazon order but found no purchase for it never pairs by itself.
-  const askOnly = !!credit.amazonOrder;
+  const askOnly = !!credit.amazonOrder || !!credit.orderConflict;
 
+  // Suggestions: same-account charges that fit, and whole-amount charges on another account (a partial
+  // amount elsewhere is a guess), nearest first. Every ordinary tier offers only these.
+  const pool = cands.filter((c) => c.sameAccount || c.exact);
   const exactSame = cands.filter((c) => c.exact && c.sameAccount);
   if (exactSame.length === 1) {
     // A larger charge from the same seller could hold this as a partial refund:
@@ -160,15 +165,12 @@ export function scoreRefund(
     const rivals = cands.filter((c) => c.sameAccount && !c.exact);
     const sameFiling = rivals.every((c) => !c.split && !only.split && c.categoryId === only.categoryId);
     if (sameFiling && !askOnly) {
-      return { tier: 'auto', reason: rivals.length ? 'only same-amount charge; larger ones share its category' : 'only same-seller, same-account, same-amount charge', candidates: cands, pick: only };
+      return { tier: 'auto', reason: rivals.length ? 'only same-amount charge; larger ones share its category' : 'only same-seller, same-account, same-amount charge', candidates: pool, pick: only };
     }
-    return { tier: 'suggest', reason: 'one same-amount charge, but larger ones in other categories could hold it', candidates: cands, pick: only };
+    return { tier: 'suggest', reason: 'one same-amount charge, but larger ones in other categories could hold it', candidates: pool, pick: only };
   }
-  if (exactSame.length > 1) return { tier: 'suggest', reason: `${exactSame.length} equal charges`, candidates: cands, pick: exactSame[0] };
+  if (exactSame.length > 1) return { tier: 'suggest', reason: `${exactSame.length} equal charges`, candidates: pool, pick: exactSame[0] };
 
-  // Another account only when the amount is the whole charge: a partial amount elsewhere is a guess.
-  // Whole-amount charges on another account sit beside same-account ones, nearest first.
-  const pool = cands.filter((c) => c.sameAccount || c.exact);
   if (pool.length >= 1 && pool.length <= MAX_SUGGESTIONS) return { tier: 'suggest', reason: `${pool.length} same-seller ${pool.length === 1 ? 'charge' : 'charges'}`, candidates: pool, pick: pool[0] };
   if (pool.length > MAX_SUGGESTIONS) return { tier: 'many', reason: `${pool.length} same-seller charges could hold it`, candidates: pool, pick: pool[0] };
   return none('none', 'no charge from this seller fits');
@@ -224,26 +226,29 @@ function purchaseOrderMap(sqlite: Database.Database, ids: number[]): Map<number,
  * size and date that the same charge could belong to, and a card that does not contradict
  * the charge's recorded payment method. Anything less says nothing.
  */
-function refundOrder(sqlite: Database.Database, credit: { id: number; date: string; amount: number; merchant: string | null; accountLastFour: string | null }): string | null {
-  if (!credit.merchant || !AMAZON_MERCHANTS.has(credit.merchant)) return null;
+function refundOrder(sqlite: Database.Database, credit: { id: number; date: string; amount: number; merchant: string | null; accountLastFour: string | null }): { order: string | null; conflict: boolean } {
+  const noEvidence = { order: null, conflict: false };
+  const conflict = { order: null, conflict: true };
+  if (!credit.merchant || !AMAZON_MERCHANTS.has(credit.merchant)) return noEvidence;
   const size = Math.abs(credit.amount);
+  // Credit posts from 3 days before to 4 days after the refund charge; the rival check below uses the same relation.
   const charges = sqlite.prepare(`
     SELECT id, order_number, charge_date, payment_method FROM amazon_charges
     WHERE is_refund = 1 AND order_number IS NOT NULL AND ABS(ABS(amount) - ?) < 0.005
       AND julianday(?) - julianday(charge_date) BETWEEN -3 AND 4
   `).all(size, credit.date) as { id: number; order_number: string; charge_date: string; payment_method: string | null }[];
-  if (new Set(charges.map((c) => c.order_number)).size !== 1) return null;
-  if (charges.length !== 1) return null;
+  if (charges.length === 0) return noEvidence;
+  if (charges.length !== 1) return conflict;
   const charge = charges[0];
   const last4 = charge.payment_method?.match(/(\d{4})\D*$/)?.[1];
-  if (last4 && credit.accountLastFour && last4 !== credit.accountLastFour) return null;
+  if (last4 && credit.accountLastFour && last4 !== credit.accountLastFour) return conflict;
   // Another Amazon credit that this charge could equally belong to makes the claim ambiguous.
   const rivals = sqlite.prepare(`
     SELECT COUNT(*) AS n FROM transactions t JOIN merchants m ON m.id = t.merchant_id
     WHERE t.amount < 0 AND ABS(ABS(t.amount) - ?) < 0.005 AND m.name IN ('Amazon', 'Amazon Prime')
-      AND julianday(t.date) - julianday(?) BETWEEN -4 AND 3
+      AND julianday(t.date) - julianday(?) BETWEEN -3 AND 4
   `).get(size, charge.charge_date) as { n: number };
-  return rivals.n === 1 ? charge.order_number : null;
+  return rivals.n === 1 ? { order: charge.order_number, conflict: false } : conflict;
 }
 
 const lastFourOf = (sqlite: Database.Database, accountId: number): string | null =>
@@ -333,7 +338,9 @@ export interface Assessment {
 export function assessCredit(sqlite: Database.Database, creditId: number): Assessment | null {
   const raw = loadCredit(sqlite, creditId);
   if (!raw) return null;
-  const [credit] = hydrate(sqlite, [raw], (r) => refundOrder(sqlite, { id: r.id, date: r.date, amount: r.amount, merchant: r.merchant, accountLastFour: lastFourOf(sqlite, r.account_id) }));
+  const evidence = refundOrder(sqlite, { id: raw.id, date: raw.date, amount: raw.amount, merchant: raw.merchant, accountLastFour: lastFourOf(sqlite, raw.account_id) });
+  const [hydrated] = hydrate(sqlite, [raw], () => evidence.order);
+  const credit: PairRow = { ...hydrated, orderConflict: evidence.conflict };
   const declined = new Set(
     (sqlite.prepare("SELECT purchase_transaction_id p FROM refund_links WHERE status = 'declined' AND refund_transaction_id = ? AND purchase_transaction_id IS NOT NULL").all(creditId) as { p: number }[]).map((r) => r.p),
   );
@@ -516,6 +523,10 @@ export function reconcileRefundLinks(sqlite: Database.Database, ids?: number[]):
   })();
 }
 
+/** A credit that can no longer be asked about: not a credit, filed as a transfer, or one side of a transfer link. */
+const NOT_A_REFUND_CREDIT = `(t.amount >= 0 OR c.type = 'transfer'
+  OR EXISTS (SELECT 1 FROM transfer_links tl WHERE tl.status = 'linked' AND (tl.from_transaction_id = t.id OR tl.to_transaction_id = t.id)))`;
+
 /** Close open "Possible refund" questions on rows that stopped being credits that could be refunds. */
 function closeInvalidQuestions(sqlite: Database.Database, ids?: number[]): void {
   const rows = sqlite.prepare(`
@@ -523,10 +534,16 @@ function closeInvalidQuestions(sqlite: Database.Database, ids?: number[]): void 
     LEFT JOIN categories c ON c.id = t.category_id
     WHERE q.status = 'open' AND q.reason = '${POSSIBLE_REFUND_REASON}'
       ${ids ? `AND t.id IN (${inList(ids.length)})` : ''}
-      AND (t.amount >= 0 OR c.type = 'transfer'
-        OR EXISTS (SELECT 1 FROM transfer_links tl WHERE tl.status = 'linked' AND (tl.from_transaction_id = t.id OR tl.to_transaction_id = t.id)))
+      AND ${NOT_A_REFUND_CREDIT}
   `).all(...(ids ?? [])) as { id: number }[];
   for (const r of rows) closeRefundQuestion(sqlite, r.id, null);
+}
+
+/** True when a refund question on this row can never be answered again, so it must stay closed. */
+export function refundQuestionInvalid(sqlite: Database.Database, id: number): boolean {
+  return !!sqlite.prepare(`
+    SELECT 1 FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.id = ? AND ${NOT_A_REFUND_CREDIT}
+  `).get(id);
 }
 
 /**

@@ -101,10 +101,13 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   // self-healing, so history and anything imported outside a sync gets paired too.
   // Pairs the user has pulled apart are recorded as rejected and stay apart.
   try {
-    const { linked } = linkTransfers(sqlite);
+    // A transfer link can claim a row a refund pair used, so both commit together.
+    const linked = sqlite.transaction(() => {
+      const n = linkTransfers(sqlite).linked;
+      reconcileRefundLinks(sqlite);
+      return n;
+    })();
     if (linked > 0) console.log(`Linked ${linked} transfer pair(s).`);
-    // A transfer link can claim a row a refund pair used; unlink only pairs that stopped being valid.
-    reconcileRefundLinks(sqlite);
   } catch (err) {
     console.error('Transfer linking failed:', err instanceof Error ? err.message : err);
   }

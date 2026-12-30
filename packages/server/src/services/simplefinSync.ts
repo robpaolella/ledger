@@ -561,10 +561,13 @@ export function commitSync(payload: CommitPayload): CommitResult {
       const earliest = txns.map((t) => t.date).sort()[0];
       const since = new Date(new Date(`${earliest}T00:00:00`).getTime() - WINDOW_DAYS * 86400000)
         .toISOString().slice(0, 10);
-      const linked = linkTransfers(sqlite, { since }).linked;
+      // A transfer link can claim a row an earlier refund pair used, so both commit together.
+      const { linked, months } = sqlite.transaction(() => ({
+        linked: linkTransfers(sqlite, { since }).linked,
+        months: reconcileRefundLinks(sqlite),
+      }))();
       if (linked > 0) console.log(`[transfers] linked ${linked} transfer pair(s)`);
-      // A transfer link can claim a row an earlier refund pair used.
-      freedMonths.push(...reconcileRefundLinks(sqlite));
+      freedMonths.push(...months);
     } catch (err) {
       console.error('[transfers] linking failed:', err instanceof Error ? err.message : err);
     }

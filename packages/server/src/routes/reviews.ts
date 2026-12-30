@@ -3,7 +3,7 @@ import { sqlite } from '../db/index.js';
 import { requirePermission } from '../middleware/permissions.js';
 import { flagReview, resolveReview, assignReview, setReviewNote, reopenReview, isUncategorized, isUncategorizedSql } from '../services/reviews.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
-import { POSSIBLE_REFUND_REASON, answered as answeredRefund } from '../services/refundPairing.js';
+import { POSSIBLE_REFUND_REASON, answered as answeredRefund, refundQuestionInvalid } from '../services/refundPairing.js';
 
 /** Resolving a review on a categorized txn = confirming its category — a
  *  positive learning signal. Skipped for big bulk resolves (queue-clearing). */
@@ -212,9 +212,11 @@ router.patch('/:transactionId', requirePermission('transactions.edit'), (req: Re
     const { assigneeId, note, status } = req.body as { assigneeId?: number | null; note?: string | null; status?: string };
     if (assigneeId != null && !sqlite.prepare('SELECT 1 FROM users WHERE id = ? AND is_active = 1').get(assigneeId)) return res.status(400).json({ error: 'assigneeId is not an active user' });
     if (status !== undefined && status !== 'open' && status !== 'resolved') return res.status(400).json({ error: 'status must be open or resolved' });
-    // A refund question is answered by Pair or None of these; reopening it would leave one nothing can close.
-    if (status === 'open' && existing.status === 'resolved' && existing.reason === POSSIBLE_REFUND_REASON && answeredRefund(sqlite, txnId)) {
-      return res.status(400).json({ error: 'This refund question is already answered. Unlink the refund to be asked again.' });
+    // A refund question is answered by Pair or None of these, or closed when the row stops being a credit;
+    // reopening either would leave a question nothing can close.
+    if (status === 'open' && existing.status === 'resolved' && existing.reason === POSSIBLE_REFUND_REASON) {
+      if (answeredRefund(sqlite, txnId)) return res.status(400).json({ error: 'This refund question is already answered. Unlink the refund to be asked again.' });
+      if (refundQuestionInvalid(sqlite, txnId)) return res.status(400).json({ error: 'This credit can no longer be a refund, so there is no question to reopen.' });
     }
     if (status === 'resolved' && asksAboutRefund(txnId)) return res.status(400).json({ error: ASK_REFUND_FIRST });
     if (status === 'resolved' && isUncategorized(sqlite, txnId)) return res.status(400).json({ error: NEEDS_CATEGORY_ONE });
