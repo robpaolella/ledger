@@ -472,6 +472,20 @@ describe('parseReceiptText tender', () => {
     expect(fixed('TOTAL 30.00', 'GIFT CARD ****1234 30.00 (CARD HOLDER COPY)')).toMatchObject({ tender: 'other', cardCharge: null, cardLastFour: null });
     expect(fixed('TOTAL 30.00', 'PAID BY GIFT CARD COPY HOLDER 30.00')).toMatchObject({ tender: 'other', cardCharge: null });
     expect(fixed('BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'VISA ****1111 50.00').items.map((i) => i.description)).toEqual(['BREAD', 'GIFT CARD HOLDER']);
+    // Only the fee note goes: a price or mask after its closing parenthesis stays the payment's, and a due row never makes a rewards account a card clue.
+    expect(fixed('TOTAL 80.00', 'VISA ****1111 (2.00 SERVICE CHARGE INCLUDED) 50.00')).toMatchObject({ total: 80, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TOTAL 80.00', 'VISA (SERVICE CHARGE 2.00) ****1111', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TOTAL 50.00', 'VISA 50.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT DUE 0.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    // A closing zero keeps a gift's first-seen mask or wrapped price with the gift in every scan; a merchandise word after a parenthesis still marks a purchase, and a footer never makes a Visa payment a gift.
+    for (const rows of [['GIFT CARD 30.00', 'TOTAL DUE 0.00', 'CARD ****1234 30.00'], ['GIFT CARD', 'AMOUNT 30.00', 'TOTAL DUE 0.00', 'AMOUNT 30.00 CARD ****1234']]) {
+      const closing = fixed('TACO 30.00 N', ...rows);
+      expect(closing).toMatchObject({ total: null, tender: 'other', cardCharge: null, cardLastFour: null });
+      expect(closing.items.map((i) => i.description)).toEqual(['TACO']);
+    }
+    const holiday = fixed('BREAD 45.00 N', 'GIFT CARD (HOLIDAY) HOLDER 5.00', 'CARD ****1111', 'AMOUNT 50.00', 'TOTAL 50.00');
+    expect(holiday).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(holiday.items.map((i) => i.description)).toEqual(['BREAD', 'GIFT CARD (HOLIDAY) HOLDER']);
+    expect(fixed('TOTAL 50.00', 'PAID BY VISA ****1111 50.00 (GIFT CARD HOLDER DISCOUNT)')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
     // A repeated gift mask after a zero due row is the gift's detail; a purchased holder is no gift payment even with an unbranded card below it.
     const repeated = fixed('TACO 30.00 N', 'GIFT CARD ****1234 30.00', 'TOTAL DUE 0.00', 'CARD ****1234 30.00');
     expect(repeated).toMatchObject({ total: null, tender: 'other', cardCharge: null, cardLastFour: null });

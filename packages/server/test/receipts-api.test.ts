@@ -768,6 +768,11 @@ describe('optional local vision model', () => {
       ['gift-repeated-mask-zero-due', ['TACO 30.00 N', 'GIFT CARD ****1234 30.00', 'TOTAL DUE 0.00', 'CARD ****1234 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['gift-zero-due-bare-card', ['TACO 30.00 N', 'GIFT CARD 30.00', 'TOTAL DUE 0.00', 'CARD 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['gift-zero-due-amount-digits', ['TACO 30.00 N', 'GIFT CARD 30.00', 'TOTAL DUE 0.00', 'AMOUNT 30.00 CARD ****1234'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-repeated-amount-bare-card', ['TACO 80.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00', 'CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL 80.00'], ['TACO'], { total: 80, cardCharge: 50, cardLastFour: '1111' }],
+      ['gift-only-amount-digits', ['TACO 30.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00 CARD ****1234', 'TOTAL 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-wrapped-price-zero-due', ['TACO 30.00 N', 'GIFT CARD', 'AMOUNT 30.00', 'TOTAL DUE 0.00', 'AMOUNT 30.00 CARD ****1234'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-first-mask-zero-due', ['TACO 30.00 N', 'GIFT CARD 30.00', 'TOTAL DUE 0.00', 'CARD ****1234 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['holder-parenthesized', ['BREAD 45.00 N', 'GIFT CARD (HOLIDAY) HOLDER 5.00', 'CARD ****1111', 'AMOUNT 50.00', 'TOTAL 50.00'], ['BREAD', 'GIFT CARD (HOLIDAY) HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
       ['holder-unbranded', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'CARD ****1111 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
       ['holder', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'VISA ****1111 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
     ];

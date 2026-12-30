@@ -692,6 +692,27 @@ describe('what has to agree', () => {
     expect(evidenceOf(zbr)).toBeUndefined();
     expect(matchOf(gfr)).toBeUndefined();
     expect(evidenceOf(gfr)).toBeUndefined();
+    // A price after a closed fee note and a gift's first-seen mask or wrapped price link only the exact bank charge, or none, and teach nothing for the gift; a gift with a first card detail beside a real Visa links the exact $50 charge and teaches 1111.
+    charge(a, '2026-11-14', 3, 'SAMPLE TACOS');
+    charge(a, '2026-11-14', 83, 'SAMPLE TACOS');
+    const closed = charge(a, '2026-11-14', 53, 'SAMPLE TACOS');
+    const cl = parseReceiptText(['SAMPLE TACOS', '11/14/2026', 'TOTAL 83.00', 'VISA ****1111 (3.00 SERVICE CHARGE INCLUDED) 53.00'].join('\n'));
+    const clr = receipt({ date: '2026-11-14', total: cl.total, tender: cl.tender, cardCharge: cl.cardCharge, digits: cl.cardLastFour });
+    const gifts = [['2026-11-16', 36, ['TACO 36.00 N', 'GIFT CARD 36.00', 'TOTAL DUE 0.00', 'CARD ****1234 36.00']], ['2026-11-18', 37, ['TACO 37.00 N', 'GIFT CARD', 'AMOUNT 37.00', 'TOTAL DUE 0.00', 'AMOUNT 37.00 CARD ****1234']]] as const;
+    const giftReceipts = gifts.map(([date, amount, rows]) => {
+      charge(a, date, amount, 'SAMPLE TACOS');
+      const g = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/2026`, ...rows].join('\n'));
+      return receipt({ date, total: g.total, tender: g.tender, cardCharge: g.cardCharge, digits: g.cardLastFour });
+    });
+    charge(a, '2026-11-08', 30, 'SAMPLE TACOS');
+    const mixedCharge = charge(a, '2026-11-08', 54, 'SAMPLE TACOS');
+    const mixed = parseReceiptText(['SAMPLE TACOS', '11/08/2026', 'TACO 84.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00 CARD ****1234', 'PAID BY VISA ****1111 54.00', 'TOTAL 84.00'].join('\n'));
+    const mx = receipt({ date: '2026-11-08', total: mixed.total, tender: mixed.tender, cardCharge: mixed.cardCharge, digits: mixed.cardLastFour });
+    run();
+    expect(matchOf(clr)?.t).toBe(closed);
+    for (const r of giftReceipts) { expect(matchOf(r)).toBeUndefined(); expect(evidenceOf(r)).toBeUndefined(); }
+    expect(matchOf(mx)?.t).toBe(mixedCharge);
+    expect(evidenceOf(mx)).toMatchObject({ d: '1111' });
     // A purchased gift card holder before an opening AMOUNT DUE keeps both purchases, and the separate Visa after it links the exact $50 charge, never the $5 one.
     charge(a, '2026-12-17', 5, 'SAMPLE TACOS');
     const holder = charge(a, '2026-12-17', 50, 'SAMPLE TACOS');
