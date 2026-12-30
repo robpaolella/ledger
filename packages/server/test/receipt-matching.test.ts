@@ -993,6 +993,8 @@ describe('what the review of the first version found', () => {
     db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardBrand', 'builtin')").run(r);
     resetReading(db, r);
     expect(clue('6650', john)).toBe('new'); // while the reread waits, the number teaches nothing
+    refreshEvidence(db, r); // a note or item save while the reread waits
+    expect(clue('6650', john)).toBe('new');
     db.prepare("UPDATE receipts SET card_last_four = '6650', card_brand = 'MASTERCARD' WHERE id = ?").run(r);
     refreshEvidence(db, r);
     expect(db.prepare('SELECT brand, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ brand: 'VISA', how: 'picked' });

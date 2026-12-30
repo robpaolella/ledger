@@ -395,6 +395,9 @@ export function refreshEvidence(sqlite: Database.Database, receiptId: number, op
     const decided = row.decision && row.decision_digits === digits ? row.decision : null;
     // Only the event of a person typing the digits is typing; a field that was typed earlier does not turn a later account move or save into one.
     const how = opts.typedEdit ? 'typed' : kept ?? decided ?? null;
+    // A reset leaves a person's pick dormant while the reread waits: a save made meanwhile (a note, items) must not withdraw it, or the same digits would return without the brand it was recorded with. Digits only the AI supplied never qualify.
+    if (!digits && !opts.typedEdit && (row.how === 'picked' || row.how === 'confirmed')
+      && !sqlite.prepare(`SELECT 1 FROM receipts x WHERE x.id = ? AND ${aiDigitsOnly('x')}`).get(receiptId)) return;
     // Nobody picked, confirmed or typed these digits (a reread found new ones, or only the account moved): nothing is learned from them, and what was learned about other digits goes.
     if (!how) { sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(receiptId); return; }
     // Stored strength keeps its evidence valid; only a person typing digits now is a new decision that may lift a refusal another receipt recorded.

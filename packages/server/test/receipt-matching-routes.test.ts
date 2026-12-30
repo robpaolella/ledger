@@ -404,6 +404,24 @@ describe('what the review of the first version found', () => {
     expect(genuine.match.clues.card).toBe('match');
   });
 
+  it('keeps a picked receipt\'s Visa through a note-only save while its reread waits, and the card book counts nothing until the number returns', async () => {
+    const t = categorized(johnVisa);
+    const r = receipt({ digits: '6650', date: '2026-12-19' });
+    sqlite.prepare("UPDATE receipts SET card_brand = 'VISA' WHERE id = ?").run(r);
+    sqlite.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'builtin')").run(r);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(200);
+    const { resetReading } = await import('../src/services/receipts.js');
+    const { loadCardBook, cardClue } = await import('../src/services/receiptCards.js');
+    resetReading(sqlite, r);
+    expect((await call('editor', 'PATCH', `/api/receipts/${r}`, { note: 'for the party' })).status).toBe(200);
+    expect(sqlite.prepare('SELECT note FROM receipts WHERE id = ?').get(r)).toEqual({ note: 'for the party' });
+    expect(cardClue(loadCardBook(sqlite), '6650', johnVisa)).toBe('new');
+    const { refreshEvidence } = await import('../src/services/receiptMatch.js');
+    sqlite.prepare("UPDATE receipts SET card_last_four = '6650', card_brand = 'MASTERCARD' WHERE id = ?").run(r);
+    refreshEvidence(sqlite, r);
+    expect(sqlite.prepare('SELECT brand, how FROM receipt_card_evidence WHERE receipt_id = ?').get(r)).toEqual({ brand: 'VISA', how: 'picked' });
+  });
+
   it('keeps a person\'s flag after the account that made it is gone, because the flag ended the receipt\'s ownership', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
