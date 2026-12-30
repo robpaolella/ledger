@@ -300,7 +300,7 @@ describe('receipt matching when a bank save brings a charge', () => {
   // when the charge first arrives through any bank save, including a retry or the Import tab. Each
   // test starts with the charge absent, so only the save can have matched it.
   const waitingReceipt = () => Number(db.prepare(`
-    INSERT INTO receipts (state, read_status, store_name, purchase_date, total) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1)
+    INSERT INTO receipts (state, read_status, store_name, purchase_date, total, tender) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1, 'card')
   `).run().lastInsertRowid);
   const payload = { transactions: [{ simplefinId: 'sf-hw-1', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] };
 
@@ -361,7 +361,7 @@ describe('API', () => {
 
   it('matches a waiting receipt when the Import tab commits its charge', async () => {
     const receipt = Number(db.prepare(`
-      INSERT INTO receipts (state, read_status, store_name, purchase_date, total) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1)
+      INSERT INTO receipts (state, read_status, store_name, purchase_date, total, tender) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1, 'card')
     `).run().lastInsertRowid);
     await withServer(async (call) => {
       const res = await call('syncer', 'POST', '/commit', { transactions: [{ simplefinId: 'sf-hw-2', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] });
