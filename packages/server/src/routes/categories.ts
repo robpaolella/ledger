@@ -3,6 +3,8 @@ import { db, sqlite } from '../db/index.js';
 import { categories } from '../db/schema.js';
 import { eq, asc } from 'drizzle-orm';
 import { requirePermission } from '../middleware/permissions.js';
+import { reconcileRefundLinks } from '../services/refundPairing.js';
+import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 
 const router = Router();
 
@@ -222,6 +224,8 @@ router.put('/:id', requirePermission('categories.edit'), (req: Request, res: Res
   const newSub = subName ?? existing.sub_name;
   const displayName = displayFor(newType, newGroupName, newSub);
 
+  let freedMonths: string[] = [];
+  sqlite.transaction(() => {
   db.update(categories).set({
     group_id: newGroupId,
     group_name: newGroupName,
@@ -236,6 +240,13 @@ router.put('/:id', requirePermission('categories.edit'), (req: Request, res: Res
       ? { exclude_from_budget: 1 }
       : excludeFromBudget !== undefined && { exclude_from_budget: excludeFromBudget ? 1 : 0 }),
   }).where(eq(categories.id, id)).run();
+  // Pairs and open refund questions on rows now filed as transfers can no longer stand.
+  if (newType === 'transfer' && existing.type !== 'transfer') {
+    const ids = (sqlite.prepare('SELECT id FROM transactions WHERE category_id = ?').all(id) as { id: number }[]).map((r) => r.id);
+    freedMonths = reconcileRefundLinks(sqlite, ids);
+  }
+  })();
+  if (freedMonths.length) checkBudgetExceededForMonths(sqlite, freedMonths);
   const updated = db.select().from(categories).where(eq(categories.id, id)).get();
   res.json({ data: updated });
 });

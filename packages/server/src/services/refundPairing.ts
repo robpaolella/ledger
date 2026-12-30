@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import { storesAgree } from './storeNames.js';
 import { detectTransferSignal, type AccountTokens } from './transferSignal.js';
 import { getConfig, setConfig } from './appConfig.js';
+import { REVIEW_THRESHOLD } from './categorize.js';
 import { flagReview, resolveReview, defaultAssigneeForTxn, isUncategorized } from './reviews.js';
 
 /**
@@ -391,8 +392,15 @@ const categoryTypeOf = (sqlite: Database.Database, id: number): string | null =>
 function closeRefundQuestion(sqlite: Database.Database, creditId: number, userId: number | null): void {
   const open = sqlite.prepare("SELECT reason FROM transaction_reviews WHERE transaction_id = ? AND status = 'open'").get(creditId) as { reason: string } | undefined;
   if (open?.reason === POSSIBLE_REFUND_REASON) resolveReview(sqlite, { txnId: creditId, resolvedBy: userId, answered: true });
+  // The question replaced any low-confidence category review; answering it must not stand in for confirming the category.
+  const row = sqlite.prepare(`
+    SELECT t.categorize_confidence AS conf FROM transactions t JOIN categories c ON c.id = t.category_id
+    WHERE t.id = ? AND c.type != 'transfer' AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+  `).get(creditId) as { conf: number | null } | undefined;
   if (isUncategorized(sqlite, creditId)) {
     flagReview(sqlite, { txnId: creditId, reason: 'auto_uncategorized', assigneeId: defaultAssigneeForTxn(sqlite, creditId) });
+  } else if (row?.conf != null && row.conf < REVIEW_THRESHOLD) {
+    flagReview(sqlite, { txnId: creditId, reason: 'auto_low_confidence', assigneeId: defaultAssigneeForTxn(sqlite, creditId) });
   } else if (open?.reason === 'auto_uncategorized') {
     resolveReview(sqlite, { txnId: creditId, resolvedBy: userId });
   }
@@ -438,7 +446,8 @@ export function linkRefund(
     `).run(purchaseId, creditId, size, by, own.category_id, copied ? copy : null);
     // A "none of these" no longer applies once the credit is paired.
     sqlite.prepare('DELETE FROM refund_links WHERE refund_transaction_id = ? AND purchase_transaction_id IS NULL').run(creditId);
-    if (copied) sqlite.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(copy, creditId);
+    // The old category's confidence does not describe the copied one.
+    if (copied) sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = NULL WHERE id = ?').run(copy, creditId);
     closeRefundQuestion(sqlite, creditId, userId);
     return { ok: true as const, categoryId: copied ? copy : own.category_id, copied };
   })();
