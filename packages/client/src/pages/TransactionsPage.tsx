@@ -1035,13 +1035,9 @@ export default function TransactionsPage() {
     if (changes.description !== undefined) body.description = changes.description;
     if (changes.note !== undefined) body.note = changes.note;
     if (changes.merchant !== undefined) body.merchant = changes.merchant;
-    if (isSplit) {
-      // Amount + splits are driven by the split modal; other fields still edit.
-      // Carry each leg's id + merchant + note so an upsert-by-id save preserves
-      // per-leg data (and stable ids) when a parent field is edited.
-      body.splits = t.splits!.map((s) => ({ id: s.id, categoryId: s.categoryId, amount: s.amount, merchant: s.merchant?.name, note: s.note }));
-      body.amount = t.amount;
-    } else {
+    // A split parent's legs and total belong to the split modal: resending them from a drawer older
+    // than a finished Unsplit would recreate the legs, so the route keeps them.
+    if (!isSplit) {
       // Send only what the person changed: a category the drawer still shows from before a
       // pending save would otherwise be written back over what the server restored.
       const categoryId = changes.categoryId ?? t.category?.id ?? null;
@@ -1216,12 +1212,8 @@ export default function TransactionsPage() {
     const rows = splitDraft.filter((r) => r.categoryId !== '' && parseFloat(r.amount) > 0);
     // Omit `merchant` so the parent merchant is untouched; the server uses it as
     // the baseline for the NULL-inherit rule on each leg.
+    // Only the split goes out: the date, note and total in an older drawer could undo an earlier save.
     const body = {
-      accountId: detail.account.id,
-      date: detail.date,
-      description: detail.description,
-      note: detail.note,
-      amount: detail.amount,
       splits: rows.map((r) => ({ id: r.id, categoryId: r.categoryId, amount: +(Math.abs(parseFloat(r.amount)) * sign).toFixed(2), merchant: r.merchant, note: r.note })),
     };
     try {
@@ -1246,7 +1238,7 @@ export default function TransactionsPage() {
     try {
       await apiFetch(`/transactions/${detail.id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountId: detail.account.id, date: detail.date, description: detail.description, note: detail.note, amount: detail.amount, categoryId: catId }),
+        body: JSON.stringify({ categoryId: catId }),
       });
       setSplitOpen(false);
       setDetailSplitId(null); detailSplitIdRef.current = null; // back to the single-category parent view

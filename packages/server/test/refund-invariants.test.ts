@@ -476,6 +476,25 @@ describe('every credit on an edited purchase is rechecked', () => {
     expect(catOf(c)).toBeNull();
   });
 
+  it('a split saved after a date correction, and a note after Unsplit, send only what they change', async () => {
+    const p = add('visa', '2026-10-30', 'SPLIT SHOP', 40, 'Furnishings');
+    const c = add('visa', '2026-11-02', 'SPLIT SHOP', -40, null);
+    svc.linkRefund(sqlite, { creditId: c, purchaseId: p, by: 'manual' });
+    expect((await api('PUT', `/transactions/${c}`, { date: '2026-10-29' })).status).toBe(200);
+    expect(linkCount(c)).toBe(0);
+    const legs = [{ categoryId: category('Misc'), amount: -25 }, { categoryId: category('Furnishings'), amount: -15 }];
+    expect((await api('PUT', `/transactions/${c}`, { splits: legs })).status).toBe(200);
+    expect(sqlite.prepare('SELECT date, amount FROM transactions WHERE id = ?').get(c)).toEqual({ date: '2026-10-29', amount: -40 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(c)).toEqual({ n: 2 });
+    expect((await api('PUT', `/transactions/${c}`, { note: 'on a split' })).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(c)).toEqual({ n: 2 });
+    expect((await api('PUT', `/transactions/${c}`, { categoryId: category('Misc') })).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(c)).toEqual({ n: 0 });
+    expect((await api('PUT', `/transactions/${c}`, { note: 'after unsplit' })).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(c)).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT date, amount, note, category_id FROM transactions WHERE id = ?').get(c)).toEqual({ date: '2026-10-29', amount: -40, note: 'after unsplit', category_id: cat.Misc });
+  });
+
   it('a credit moved to a transfer category loses its pair', async () => {
     const transferCat = (sqlite.prepare("SELECT id FROM categories WHERE type = 'transfer' LIMIT 1").get() as { id: number }).id;
     const p = add('visa', '2026-09-01', 'LAMP CO', 45, 'Furnishings');
