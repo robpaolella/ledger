@@ -745,8 +745,15 @@ describe('optional local vision model', () => {
     const up2 = await post('editor', [{ name: 'gift-plain.png', data: plain }]);
     await waitForReads();
     const r2 = (await call('viewer', 'GET', `/api/receipts/${up2.body.data.receipts[0].id}`)).body.data;
-    expect(r2).toMatchObject({ cardCharge: 50, cardLastFour: '1111' });
+    expect(r2).toMatchObject({ total: null, cardCharge: 50, cardLastFour: '1111' });
     expect(r2.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
+    const credit = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY STORE CREDIT 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00']);
+    replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+    const up3 = await post('editor', [{ name: 'credit-plain.png', data: credit }]);
+    await waitForReads();
+    const r3 = (await call('viewer', 'GET', `/api/receipts/${up3.body.data.receipts[0].id}`)).body.data;
+    expect(r3).toMatchObject({ total: null, cardCharge: 50, cardLastFour: '1111' });
+    expect(r3.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
   });
 
   it('explains a split tender with no purchase total instead of calling the receipt unreadable', async () => {
