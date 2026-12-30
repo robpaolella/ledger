@@ -774,6 +774,8 @@ describe('optional local vision model', () => {
       ['gift-first-mask-zero-due', ['TACO 30.00 N', 'GIFT CARD 30.00', 'TOTAL DUE 0.00', 'CARD ****1234 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['gift-before-visa-then-second-card', ['TACO 100.00 N', 'GIFT CARD 20.00', 'VISA ****1111 30.00', 'TOTAL DUE 0.00', 'CARD ****2222 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['balance-footer-visa', ['TACO 50.00 N', 'TOTAL 50.00', 'PAID BY VISA ****1111 50.00 (STORE CREDIT BALANCE 18.00)'], ['TACO'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['gift-priced-mask-second-bank-payment', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234 20.00', 'CARD ****2222 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['purchased-gift-before-item-zero-due', ['GIFT CARD 20.00', 'TACO 30.00 N', 'VISA ****1111 50.00', 'TOTAL DUE 0.00'], ['GIFT CARD', 'TACO'], { cardCharge: 50, cardLastFour: '1111' }],
       ['holder-parenthesized', ['BREAD 45.00 N', 'GIFT CARD (HOLIDAY) HOLDER 5.00', 'CARD ****1111', 'AMOUNT 50.00', 'TOTAL 50.00'], ['BREAD', 'GIFT CARD (HOLIDAY) HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
       ['holder-unbranded', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'CARD ****1111 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
       ['holder', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'VISA ****1111 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],

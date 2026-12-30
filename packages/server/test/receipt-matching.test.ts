@@ -721,14 +721,6 @@ describe('what has to agree', () => {
     const hr = receipt({ date: '2026-12-17', total: held.total, tender: held.tender, cardCharge: held.cardCharge, digits: held.cardLastFour });
     run();
     expect(matchOf(hr)?.t).toBe(holder);
-    // The same slip with a card that names no brand links the exact charge too.
-    charge(a, '2026-12-12', 6, 'SAMPLE TACOS');
-    const heldBare = charge(a, '2026-12-12', 51, 'SAMPLE TACOS');
-    const unbranded = parseReceiptText(['SAMPLE TACOS', '12/12/2026', 'BREAD 45.00 N', 'GIFT CARD HOLDER 6.00', 'AMOUNT DUE 51.00', 'CARD ****1111 51.00'].join('\n'));
-    expect(unbranded.items.map((i) => i.description)).toEqual(['BREAD', 'GIFT CARD HOLDER']);
-    const unbrandedReceipt = receipt({ date: '2026-12-12', total: unbranded.total, tender: unbranded.tender, cardCharge: unbranded.cardCharge, digits: unbranded.cardLastFour });
-    run();
-    expect(matchOf(unbrandedReceipt)?.t).toBe(heldBare);
     // A gift payment, its authorization line and its card detail before a closing TOTAL DUE leave only the taco as an item and match no bank charge.
     charge(a, '2026-12-08', 30, 'SAMPLE TACOS');
     const closing = parseReceiptText(['SAMPLE TACOS', '12/08/2026', 'TACO 30.00 N', 'GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'TOTAL DUE 0.00'].join('\n'));
@@ -892,6 +884,77 @@ describe('what has to agree', () => {
       expect(matchOf(x)?.t).toBe(wanted);
       expect(evidenceOf(x)).toBeUndefined();
     }
+  });
+
+  it('links the exact charge for a purchased gift card holder before an opening due, whether or not the card names a brand', () => {
+    // LEDG-41: items are purchases and the actual card's amount links one clear charge.
+    const a = account('Sample Checking');
+    for (const [date, small, big, card] of [['2026-12-12', 6, 51, 'CARD ****1111 51.00'], ['2026-12-14', 7, 52, 'VISA ****1111 52.00']] as const) {
+      charge(a, date, small, 'SAMPLE TACOS');
+      const exact = charge(a, date, big, 'SAMPLE TACOS');
+      const held = parseReceiptText(['SAMPLE TACOS', `12/${date.slice(8)}/2026`, 'BREAD 45.00 N', `GIFT CARD HOLDER ${small}.00`, `AMOUNT DUE ${big}.00`, card].join('\n'));
+      expect(held.items.map((i) => i.description)).toEqual(['BREAD', 'GIFT CARD HOLDER']);
+      const r = receipt({ date, total: held.total, tender: held.tender, cardCharge: held.cardCharge, digits: held.cardLastFour });
+      run();
+      expect(matchOf(r)?.t, card).toBe(exact);
+    }
+  });
+
+  it('keeps a fee note, rewards number, gift or balance note out of the card, and links only the one clear bank payment', () => {
+    // LEDG-41: the actual card's amount, one clear bank payment; LEDG-49: only that card's digits support, block or teach a match.
+    const visa = account('Sample Visa', '1111');
+    const checking = account('Sample Checking', '4416');
+    account('Sample Rewards Card', '2222');
+    const slip = (date: string, rows: string[]) => {
+      const parsed = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/2026`, ...rows].join('\n'));
+      return { parsed, id: receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour }) };
+    };
+    // A mask inside a closed fee note is the fee's: the slip has no digits and links the checking charge; a mask after the note is the payment's, so it refuses the account that does not hold 1111 and links the one that does.
+    const noteCharge = charge(checking, '2026-12-01', 50, 'SAMPLE TACOS');
+    const inNote = slip('2026-12-01', ['TOTAL 50.00', 'VISA 50.00 (CARD ****2222 SERVICE CHARGE 2.00)']);
+    charge(checking, '2026-12-04', 57, 'SAMPLE TACOS');
+    const afterNoteWrong = slip('2026-12-04', ['TOTAL 57.00', 'VISA 57.00 (SERVICE CHARGE 2.00) ****1111']);
+    const afterNoteRight = slip('2026-12-08', ['TOTAL 59.00', 'VISA 59.00 (SERVICE CHARGE 2.00) ****1111']);
+    const rightCharge = charge(visa, '2026-12-08', 59, 'SAMPLE TACOS');
+    // A rewards account beside a reprinted amount or before a zero balance is no card; a separate CARD with its own AMOUNT below an authorization line is another payment and leaves the slip for a person.
+    const repeatedCharge = charge(checking, '2026-12-10', 52, 'SAMPLE TACOS');
+    const repeated = slip('2026-12-10', ['TOTAL 52.00', 'VISA 52.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 52.00']);
+    const fuelCharge = charge(checking, '2026-12-12', 44, 'SAMPLE TACOS');
+    const fuel = slip('2026-12-12', ['TOTAL 44.00', 'VISA 44.00', 'FUEL SAVER:', 'ACCOUNT ENDING IN 2222', 'AMOUNT DUE 0.00']);
+    charge(checking, '2026-12-14', 53, 'SAMPLE TACOS');
+    const separate = slip('2026-12-14', ['TOTAL 83.00', 'VISA ****1111 53.00', 'REWARDS:', 'CARD ****2222', 'AUTH: 418273', 'AMOUNT 30.00']);
+    // A gift's own detail stays with it, but a distinct priced mask after the zero is a second bank payment and a purchased gift card before another item stays an item.
+    charge(visa, '2026-12-15', 30, 'SAMPLE TACOS');
+    const closedGift = slip('2026-12-15', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234 20.00', 'CARD ****2222 50.00']);
+    const purchasedCharge = charge(visa, '2026-12-16', 47, 'SAMPLE TACOS');
+    const purchased = slip('2026-12-16', ['GIFT CARD 20.00', 'TACO 27.00 N', 'VISA ****1111 47.00', 'TOTAL DUE 0.00']);
+    // A balance note ends at its own text: a tender after it stays, and one before the price is cut as well.
+    charge(visa, '2026-12-17', 51, 'SAMPLE TACOS');
+    const laterTender = slip('2026-12-17', ['TOTAL 81.00', 'VISA ****1111 51.00 GIFT CARD BALANCE 18.00 MASTERCARD ****2222 30.00']);
+    const earlierCharge = charge(visa, '2026-12-18', 46, 'SAMPLE TACOS');
+    const earlier = slip('2026-12-18', ['TOTAL 46.00', 'PAID BY VISA (STORE CREDIT BALANCE 18.00) ****1111 46.00']);
+    expect(inNote.parsed).toMatchObject({ cardCharge: 50, cardLastFour: null });
+    expect(afterNoteWrong.parsed).toMatchObject({ cardCharge: 57, cardLastFour: '1111' });
+    expect(repeated.parsed).toMatchObject({ cardCharge: 52, cardLastFour: null });
+    expect(fuel.parsed).toMatchObject({ cardCharge: 44, cardLastFour: null });
+    expect(separate.parsed).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(closedGift.parsed).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(purchased.parsed.items.map((i) => i.description)).toEqual(['GIFT CARD', 'TACO']);
+    expect(laterTender.parsed).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(earlier.parsed).toMatchObject({ tender: 'card', cardCharge: 46, cardLastFour: '1111' });
+    run();
+    expect(matchOf(inNote.id)?.t).toBe(noteCharge);
+    expect(evidenceOf(inNote.id)).toBeUndefined();
+    expect(matchOf(afterNoteWrong.id)).toBeUndefined();
+    expect(evidenceOf(afterNoteWrong.id)).toBeUndefined();
+    expect(matchOf(afterNoteRight.id)?.t).toBe(rightCharge);
+    expect(matchOf(repeated.id)?.t).toBe(repeatedCharge);
+    expect(evidenceOf(repeated.id)).toBeUndefined();
+    expect(matchOf(fuel.id)?.t).toBe(fuelCharge);
+    expect(evidenceOf(fuel.id)).toBeUndefined();
+    for (const none of [separate.id, closedGift.id, laterTender.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
+    expect(matchOf(purchased.id)?.t).toBe(purchasedCharge);
+    expect(matchOf(earlier.id)?.t).toBe(earlierCharge);
   });
 
   it('keeps the card paid on a wrapped cash price, so the exact bank payment links and not the same-store grand total', () => {
