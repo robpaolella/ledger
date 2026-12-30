@@ -1039,7 +1039,7 @@ describe('what has to agree', () => {
     account('Sample Rewards Card', '2222');
     const slip = (date: string, rows: string[]) => {
       const parsed = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/2026`, ...rows].join('\n'));
-      return { parsed, id: receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour }) };
+      return { parsed, id: receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour, brand: parsed.cardBrand }) };
     };
     // A second bank payment hidden by authorization or fee text in a gift's heading, by cash before a separately priced CARD row, or by cash on the same row leaves the slip for a person; the eligible charge stays unlinked and teaches nothing.
     charge(visa, '2026-12-12', 36, 'SAMPLE TACOS');
@@ -1063,11 +1063,24 @@ describe('what has to agree', () => {
     const numbered = slip('2026-12-18', ['GIFT CARD 20.00', 'CHARGE 6 SPEAKER 129.00', 'VISA ****1111 149.00', 'TOTAL DUE 0.00']);
     const introducedCharge = charge(checking, '2026-12-19', 74, 'SAMPLE TACOS');
     const introduced = slip('2026-12-19', ['TOTAL 74.00', 'VISA 74.00 (YOUR GIFT CARD BALANCE 18.00 (USD) ****2222)']);
-    charge(checking, '2026-12-20', 18, 'SAMPLE TACOS');
+    charge(visa, '2026-12-20', 18, 'SAMPLE TACOS');
     const balanceIsCharge = charge(visa, '2026-12-20', 76, 'SAMPLE TACOS');
     const balanceIs = slip('2026-12-20', ['TOTAL 76.00', 'VISA ****1111 76.00 YOUR GIFT CARD BALANCE IS $18.00']);
+    // A fee note changes neither the same-row cash refusal nor what is learned; cash back is change, so the card's printed $84 links and the $10 on the same Visa does not.
+    charge(visa, '2026-12-14', 77, 'SAMPLE TACOS');
+    const feeCash = slip('2026-12-14', ['TOTAL 109.00', 'VISA ****1111 77.00 CASH 30.00 SERVICE CHARGE 2.00']);
+    charge(visa, '2026-12-15', 10, 'SAMPLE TACOS');
+    const cashBackCharge = charge(visa, '2026-12-15', 84, 'SAMPLE TACOS');
+    const cashBack = slip('2026-12-15', ['TOTAL 84.00', 'DEBIT ****1111 84.00 CASH BACK 10.00']);
+    // An authorization status row lends no brand: two same-store, same-day, same-amount charges stay a tie when the only Visa word is in the status row.
+    const visaB = account('Sample Visa B', '4417');
+    const other = account('Sample Other', '5522');
+    charge(visaB, '2026-12-13', 21, 'SAMPLE TACOS');
+    charge(other, '2026-12-13', 21, 'SAMPLE TACOS');
+    db.prepare("INSERT INTO receipt_card_evidence (receipt_id, account_id, last_four, brand, how) VALUES (?, ?, '4417', 'VISA', 'picked')").run(receipt({ digits: '4417', state: 'aside' }), visaB);
+    const statusOnly = slip('2026-12-13', ['TACO 21.00 N', 'TOTAL 21.00', 'AUTH: 418273 VISA CREDIT APPROVED']);
     run();
-    for (const none of [sameHeading.id, authGift.id, feeGift.id, cashThenCard.id, sameRowCash.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
+    for (const none of [sameHeading.id, authGift.id, feeGift.id, cashThenCard.id, sameRowCash.id, feeCash.id, statusOnly.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
     expect(matchOf(continued.id)?.t).toBe(continuedCharge);
     expect(evidenceOf(continued.id)).toMatchObject({ a: visa, d: '1111' });
     expect(matchOf(branded.id)?.t).toBe(brandedCharge);
@@ -1078,9 +1091,11 @@ describe('what has to agree', () => {
     expect(evidenceOf(numbered.id)).toMatchObject({ a: visa, d: '1111' });
     expect(matchOf(introduced.id)?.t).toBe(introducedCharge);
     expect(evidenceOf(introduced.id)).toBeUndefined();
+    expect(matchOf(cashBack.id)?.t).toBe(cashBackCharge);
+    expect(evidenceOf(cashBack.id)).toMatchObject({ a: visa, d: '1111' });
     expect(matchOf(balanceIs.id)?.t).toBe(balanceIsCharge);
     expect(evidenceOf(balanceIs.id)).toMatchObject({ a: visa, d: '1111' });
-    for (const split of [sameHeading, authGift, feeGift, cashThenCard, sameRowCash]) expect(split.parsed).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    for (const split of [sameHeading, authGift, feeGift, cashThenCard, sameRowCash, feeCash]) expect(split.parsed).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
     expect(continued.parsed).toMatchObject({ tender: 'card', cardCharge: 65, cardLastFour: '1111' });
     expect(branded.parsed).toMatchObject({ cardCharge: 73, cardLastFour: null });
     expect(credit.parsed).toMatchObject({ tender: 'card', cardCharge: 75, cardLastFour: null });
@@ -1088,6 +1103,8 @@ describe('what has to agree', () => {
     expect(numbered.parsed.items.map((i) => i.description)).toEqual(['GIFT CARD', 'CHARGE 6 SPEAKER']);
     expect(introduced.parsed).toMatchObject({ cardCharge: 74, cardLastFour: null });
     expect(balanceIs.parsed).toMatchObject({ cardCharge: 76, cardLastFour: '1111' });
+    expect(cashBack.parsed).toMatchObject({ tender: 'card', cardCharge: 84, cardLastFour: '1111' });
+    expect(statusOnly.parsed).toMatchObject({ tender: null, cardBrand: null });
   });
 
   it('keeps the card paid on a wrapped cash price, so the exact bank payment links and not the same-store grand total', () => {

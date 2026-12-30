@@ -782,6 +782,9 @@ describe('optional local vision model', () => {
       ['gift-heading-past-authorization', ['TACO 100.00 N', 'VISA ****1111 36.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AUTH: 418273 APPROVED', 'AMOUNT 44.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['card-and-cash-on-one-row', ['TACO 104.00 N', 'TOTAL 104.00', 'VISA ****1111 74.00 CASH 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['authorization-with-card-type-word', ['TACO 75.00 N', 'TOTAL 75.00', 'VISA 75.00', 'AUTH: 418273 VISA CREDIT APPROVED', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 75.00'], ['TACO'], { cardCharge: 75, cardLastFour: null }],
+      ['bare-balance-is-note', ['TACO 76.00 N', 'TOTAL 76.00', 'VISA ****1111 76.00 YOUR GIFT CARD BALANCE IS $18.00'], ['TACO'], { cardCharge: 76, cardLastFour: '1111' }],
+      ['card-cash-and-fee-on-one-row', ['TACO 106.00 N', 'TOTAL 106.00', 'VISA ****1111 74.00 CASH 30.00 SERVICE CHARGE 2.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['card-with-cash-back', ['TACO 84.00 N', 'TOTAL 84.00', 'DEBIT ****1111 84.00 CASH BACK 10.00'], ['TACO'], { cardCharge: 84, cardLastFour: '1111' }],
       ['gift-same-heading-other-price', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AMOUNT 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['gift-payment-with-status-text', ['TACO 80.00 N', 'GIFT CARD 30.00', 'VISA ****1111 50.00', 'APPROVED', 'TOTAL DUE 0.00'], ['TACO'], { cardCharge: 50, cardLastFour: '1111' }],
       ['gift-wrapped-second-card', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****2222', 'AMOUNT 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
@@ -790,7 +793,7 @@ describe('optional local vision model', () => {
       ['holder', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'VISA ****1111 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
     ];
     for (const [name, rows, items, fields] of slips) {
-      const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...rows]);
+      const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...rows], Math.max(1100, 120 + 32 * Math.max(...rows.map((r) => r.length))));
       replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
       const up = await post('editor', [{ name: `${name}.png`, data: picture }]);
       await waitForReads();
@@ -1031,9 +1034,9 @@ describe('optional local vision model', () => {
 });
 
 /** A picture of printed text, large enough for the built-in reader. */
-async function textPicture(lines: string[]): Promise<Buffer> {
+async function textPicture(lines: string[], width = 1100): Promise<Buffer> {
   const text = lines.map((l, i) => `<text x="40" y="${90 + i * 80}" font-family="Courier New, monospace" font-size="52" font-weight="bold">${l}</text>`).join('');
-  return sharp(Buffer.from(`<svg width="1100" height="${150 + lines.length * 80}" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="white"/>${text}</svg>`)).png().toBuffer();
+  return sharp(Buffer.from(`<svg width="${width}" height="${150 + lines.length * 80}" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="white"/>${text}</svg>`)).png().toBuffer();
 }
 
 describe('pages and what was read from them', () => {

@@ -154,7 +154,8 @@ function isAuthStatus(r: string): boolean {
   return AUTH_STATUS_RE.test(r) && !moneyIn(r).length && !namesOwnPayment(r) && !identitiesIn(withoutLabelledIds(r)).digits.length;
 }
 /** A row's text for the tender and due scans: its identifiers and trailing fee note are cut, and authorization status leaves nothing. */
-const tenderText = (l: string): string => (isAuthStatus(l) ? '' : withoutTrailingFee(withoutLabelledIds(l)));
+// A cash-back amount is change handed back, not part of what the card paid, so it never prices the payment.
+const tenderText = (l: string): string => (isAuthStatus(l) ? '' : withoutTrailingFee(withoutLabelledIds(l)).replace(/\s*\bcash\s*back\b.*$/i, ''));
 function isStatusRow(r: string): boolean {
   const bare = withoutLabelledIds(r);
   if (!bare || isFeeRow(r) || isAuthStatus(r)) return true;
@@ -287,7 +288,7 @@ function withoutTrailingFee(line: string): string {
   const identityEnd = (text: string): { digits: number; any: number } => {
     const digits = Math.max(0, ...[...text.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((d) => (d.index ?? 0) + d[0].length));
     // A debit or credit label or a payment word names another payment even when its card and digits are unreadable.
-    const named = [...BRAND_WORDS.map(([, re]) => re), /\b(?:debit|credit|paid|payment)\b/i].map((re) => { const m = re.exec(text); return m ? m.index + m[0].length : 0; });
+    const named = [...BRAND_WORDS.map(([, re]) => re), PAYMENT_LABEL_RE].map((re) => { const m = re.exec(text); return m ? m.index + m[0].length : 0; });
     return { digits, any: Math.max(digits, ...named) };
   };
   // The note opens at its first connector, and a connector before the card's digits ("WITH CARD (****1111)") or right after a payment word ("PAYMENT WITH CARD 30.00") is part of the payment, not the note.
@@ -312,7 +313,7 @@ function withoutTrailingFee(line: string): string {
     && (totalRow || (!BRAND_WORDS.some(([, re]) => re.test(label)) && !new RegExp(CARD_DIGITS_SRC, 'i').test(label)))) return line.slice(0, priceEnd).trim();
   // With no connector to say where the note starts, a later price cannot be told from the payment's, but the card identity before it can: keep every card the row names and drop the prices after the last one.
   // A debit, credit or payment label between the prices opens a second payment: both prices stay, and the row is read as two.
-  if (/\b(?:debit|credit|paid|payment)\b/i.test(label)) return cut;
+  if (PAYMENT_LABEL_RE.test(label)) return cut;
   const ids = identityEnd(between).any;
   return ids > 0 ? line.slice(0, priceEnd + ids).trim() : cut.slice(0, priceEnd);
 }
@@ -362,12 +363,15 @@ function identitiesIn(line: string): { brands: CardBrand[]; digits: string[] } {
   };
 }
 
+/** A word that opens a payment of its own between two prices on one row; cash back is change, not a payment. */
+const PAYMENT_LABEL_RE = /\b(?:debit|credit|paid|payment|cash\b(?!\s*back))\b/i;
+
 /** Two prices with a payment label between them: "VISA ****1111 50.00 PAYMENT BY CARD 30.00" prints two payments on one row. */
 function secondPaymentOnRow(line: string): boolean {
   const prices = [...line.matchAll(MONEY_G)];
   if (prices.length < 2) return false;
   const first = prices[0];
-  return /\b(?:debit|credit|paid|payment|cash\b(?!\s*back))\b/i.test(line.slice((first.index ?? 0) + first[0].length, prices[prices.length - 1].index).replace(/\bpayment\s+processing\b/gi, ' '));
+  return PAYMENT_LABEL_RE.test(line.slice((first.index ?? 0) + first[0].length, prices[prices.length - 1].index).replace(/\bpayment\s+processing\b/gi, ' '));
 }
 
 /** Lines that name two different card brands or two different masked numbers cannot be one card's payment. */
@@ -757,7 +761,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const tail = afterGift ? cardPayments(tenderLines(scanned.slice(settledAt + 1), -1)) : { payments: [], nonBank: null };
   const payments = [...head.payments, ...tail.payments];
   const nonBank = head.nonBank ?? tail.nonBank;
-  const paid = tenderLines(scanned.map(withoutLabelledIds), tenderAfter);
+  const paid = tenderLines(scanned, tenderAfter);
   let brand: CardBrand | null = null;
   let wallet: Wallet | null = null;
   if (payments.length === 1 && !payments[0].ambiguous) {

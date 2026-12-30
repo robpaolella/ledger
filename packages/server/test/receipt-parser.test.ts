@@ -522,6 +522,10 @@ describe('parseReceiptText tender', () => {
     expect(fixed('TOTAL 104.00', 'VISA ****1111 74.00 CASH 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
     expect(fixed('TOTAL 74.00', 'VISA ****1111 74.00 YOUR GIFT CARD BALANCE IS $18.00')).toMatchObject({ tender: 'card', cardCharge: 74, cardLastFour: '1111' });
     expect(fixed('TOTAL 75.00', 'VISA 75.00', 'AUTH: 418273 VISA CREDIT APPROVED', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 75.00')).toMatchObject({ tender: 'card', cardCharge: 75, cardLastFour: null });
+    // A cash amount stays visible through a fee note; cash back is change, not a payment or the card's price; authorization status lends no brand.
+    expect(fixed('TOTAL 106.00', 'VISA ****1111 74.00 CASH 30.00 SERVICE CHARGE 2.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    expect(fixed('TOTAL 84.00', 'DEBIT ****1111 84.00 CASH BACK 10.00')).toMatchObject({ tender: 'card', cardCharge: 84, cardLastFour: '1111' });
+    expect(fixed('TACO 20.00 N', 'TOTAL 20.00', 'AUTH: 418273 VISA CREDIT APPROVED')).toMatchObject({ tender: null, cardBrand: null });
     // A settled gift reads only its own details: another card's wrapped heading or a different price on its mask is a second payment.
     for (const rows of [['CARD ****2222', 'AMOUNT 50.00'], ['CARD ****1234 50.00']]) {
       const wrapped = fixed('TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', ...rows);
