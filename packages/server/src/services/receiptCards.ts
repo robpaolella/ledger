@@ -49,7 +49,10 @@ export function loadCardBook(sqlite: Database.Database, exceptReceipt: number | 
   for (const n of sqlite.prepare('SELECT account_id, last_four FROM account_card_numbers').all() as { account_id: number; last_four: string }[]) {
     add(book.trusted, n.last_four, n.account_id);
   }
-  const evidence = sqlite.prepare('SELECT receipt_id, account_id, last_four, brand, how FROM receipt_card_evidence WHERE receipt_id IS NOT ?')
+  // Digits only the AI model supplied are a hint: evidence an earlier version stored for them teaches nothing here.
+  const evidence = sqlite.prepare(`
+    SELECT e.receipt_id, e.account_id, e.last_four, e.brand, e.how FROM receipt_card_evidence e
+    WHERE e.receipt_id IS NOT ? AND NOT EXISTS (SELECT 1 FROM receipt_fields f WHERE f.receipt_id = e.receipt_id AND f.name = 'cardLastFour' AND f.source = 'ai')`)
     .all(exceptReceipt) as { receipt_id: number; account_id: number; last_four: string; brand: string | null; how: EvidenceHow }[];
   const autoCount = new Map<string, number>();
   for (const e of evidence) {

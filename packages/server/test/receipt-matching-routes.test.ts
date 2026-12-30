@@ -241,8 +241,8 @@ describe('what the review of the first version found', () => {
     const t = charge(johnVisa, '2026-12-19', 25.7, 'SAMPLE TACOS');
     sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note) VALUES (?, 'open', 'manual', 'Check this one')").run(t);
     const r = receipt({ digits: null });
-    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
-    runAutomaticAttach(sqlite); // a link an earlier version made by itself
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    attachReceipt(sqlite, r, t, { by: 'auto' }); // a link an earlier version made by itself
     const detail = await call('viewer', 'GET', `/api/receipts/${r}`);
     expect(detail.body.data).toMatchObject({ match: { matchedBy: 'auto', needsLook: true, reviewOpened: false } });
   });
@@ -257,8 +257,8 @@ describe('what the review of the first version found', () => {
     const t = categorized(johnVisa);
     sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note) VALUES (?, 'open', 'manual', 'Check this one')").run(t);
     const r = receipt({ digits: null });
-    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
-    runAutomaticAttach(sqlite); // a link an earlier version made by itself
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    attachReceipt(sqlite, r, t, { by: 'auto' }); // a link an earlier version made by itself
     expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
     expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: r, transactionId: t, storeName: 'Sample Tacos', reviewOpened: false }]);
     expect((await call('viewer', 'GET', '/api/reviews/count')).body.data).toMatchObject({ open: 0, receiptLooks: 1 });
@@ -269,8 +269,8 @@ describe('what the review of the first version found', () => {
   it('never closes a Review item a person flagged after the match opened its own', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
-    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
-    runAutomaticAttach(sqlite); // a link an earlier version made by itself
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    attachReceipt(sqlite, r, t, { by: 'auto' }); // a link an earlier version made by itself
     expect(sqlite.prepare('SELECT review_opened AS o FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ o: 1 });
     const flagged = await call('editor', 'POST', '/api/reviews/flag', { transactionId: t, note: 'is this the right category?' });
     expect(flagged.status).toBe(201);
@@ -293,8 +293,8 @@ describe('what the review of the first version found', () => {
   it('never closes a Review item a person reopened and re-worded through the public Review update', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
-    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
-    runAutomaticAttach(sqlite); // a link an earlier version made by itself
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    attachReceipt(sqlite, r, t, { by: 'auto' }); // a link an earlier version made by itself
     expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
     const viewerId = (sqlite.prepare("SELECT id FROM users WHERE username = 'viewer'").get() as { id: number }).id;
     const reopened = await call('editor', 'PATCH', `/api/reviews/${t}`, { status: 'open', note: 'Split with the roommate', assigneeId: viewerId });
@@ -307,8 +307,8 @@ describe('what the review of the first version found', () => {
   it('never closes a Review item a person reopened with the status alone, or re-flagged', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
-    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
-    runAutomaticAttach(sqlite); // a link an earlier version made by itself
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    attachReceipt(sqlite, r, t, { by: 'auto' }); // a link an earlier version made by itself
     expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
     expect((await call('editor', 'PATCH', `/api/reviews/${t}`, { status: 'open' })).status).toBe(200);
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
@@ -319,8 +319,8 @@ describe('what the review of the first version found', () => {
     const t = categorized(johnVisa);
     sqlite.prepare("INSERT INTO transaction_reviews (transaction_id, status, reason, note, flagged_by) VALUES (?, 'resolved', 'manual', 'Checked with the bank', 1)").run(t);
     const r = receipt({ digits: null });
-    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
-    runAutomaticAttach(sqlite); // a link an earlier version made by itself
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    attachReceipt(sqlite, r, t, { by: 'auto' }); // a link an earlier version made by itself
     expect(sqlite.prepare('SELECT status, note FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ status: 'resolved', note: 'Checked with the bank' });
     expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: r, reviewOpened: false }]);
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
@@ -355,8 +355,8 @@ describe('what the review of the first version found', () => {
   it('shows in the receipt detail and /looks only what the match still teaches, across a second receipt confirming the number', async () => {
     const t = categorized(johnVisa);
     const first = receipt({ digits: '6650', date: '2026-12-19' });
-    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
-    runAutomaticAttach(sqlite); // a link an earlier version made by itself
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    attachReceipt(sqlite, first, t, { by: 'auto' }); // a link an earlier version made by itself
     const noted = { lastFour: '6650', accountId: johnVisa, accountName: "John's Visa" };
     expect((await call('viewer', 'GET', `/api/receipts/${first}`)).body.data).toMatchObject({ match: { clues: { noted } } });
     expect((await call('viewer', 'GET', '/api/receipts/looks')).body.data).toMatchObject([{ receiptId: first, noted: { lastFour: '6650', accountName: "John's Visa" } }]);
@@ -371,8 +371,8 @@ describe('what the review of the first version found', () => {
   it('keeps a person\'s flag after the account that made it is gone, because the flag ended the receipt\'s ownership', async () => {
     const t = categorized(johnVisa);
     const r = receipt({ digits: null });
-    const { runAutomaticAttach } = await import('../src/services/receiptMatch.js');
-    runAutomaticAttach(sqlite); // a link an earlier version made by itself
+    const { attachReceipt } = await import('../src/services/receiptMatch.js');
+    attachReceipt(sqlite, r, t, { by: 'auto' }); // a link an earlier version made by itself
     expect((await call('editor', 'POST', '/api/reviews/flag', { transactionId: t, note: 'wrong category?' })).status).toBe(201);
     sqlite.prepare('UPDATE transaction_reviews SET flagged_by = NULL WHERE transaction_id = ?').run(t); // what deleting the flagging user leaves
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);

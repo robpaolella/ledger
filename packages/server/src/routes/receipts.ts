@@ -12,7 +12,7 @@ import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
 import { applyFields, replaceItems, resetReading, type FieldValues, type ItemInput } from '../services/receipts.js';
 import { verifiedVision, visionConfig } from '../services/receiptAi.js';
 import {
-  MATCH_AUTO_KEY, attachReceipt, matchReceiptsQuietly, autoMatchOn, confirmReceiptMatch, linkedCardClue, matchContext, pendingLooks, possibleDuplicateOf,
+  MATCH_AUTO_KEY, attachReceipt, confirmReceiptMatch, linkedCardClue, matchContext, pendingLooks, possibleDuplicateOf,
   learnedNote, receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
 } from '../services/receiptMatch.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
@@ -274,7 +274,7 @@ router.get('/looks', (_req: Request, res: Response) => {
 
 // GET /api/receipts/settings — Settings > Receipts (anyone signed in can read)
 router.get('/settings', (_req: Request, res: Response) => {
-  res.json({ data: { matchAuto: autoMatchOn(sqlite) } });
+  res.json({ data: { matchAuto: false } });
 });
 
 // PUT /api/receipts/settings { matchAuto } — receipts are attached by a person's pick only, so turning automatic matching on is refused
@@ -283,7 +283,7 @@ router.put('/settings', requirePermission('transactions.edit'), (req: Request, r
   if (typeof matchAuto !== 'boolean') return res.status(400).json({ error: 'matchAuto must be true or false' });
   if (matchAuto) return res.status(409).json({ error: 'Receipts are attached when you pick the charge; automatic matching is not available.' });
   setConfig(sqlite, MATCH_AUTO_KEY, '0');
-  res.json({ data: { matchAuto: autoMatchOn(sqlite) } });
+  res.json({ data: { matchAuto: false } });
 });
 
 /** Deleting a receipt, or one of its pictures: the uploader, or anyone who can delete transactions. No Edit permission is needed. */
