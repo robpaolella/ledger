@@ -886,19 +886,24 @@ describe('what has to agree', () => {
     }
   });
 
-  it('links the exact charge for a purchased gift card holder before an opening due, whether or not the card names a brand', () => {
-    // LEDG-41: items are purchases and the actual card's amount links one clear charge.
-    const a = account('Sample Checking');
-    for (const [date, small, big, card] of [['2026-12-12', 6, 51, 'CARD ****1111 51.00'], ['2026-12-14', 7, 52, 'VISA ****1111 52.00']] as const) {
+  for (const [date, small, big, card] of [['2026-12-12', 6, 51, 'CARD ****1111 51.00'], ['2026-12-14', 7, 52, 'VISA ****1111 52.00']] as const) {
+    it(`links the exact charge for a purchased gift card holder before an opening due (${card})`, () => {
+      // LEDG-41: items are purchases and the actual card's amount links one clear charge, branded or not.
+      const a = account('Sample Checking');
       charge(a, date, small, 'SAMPLE TACOS');
       const exact = charge(a, date, big, 'SAMPLE TACOS');
       const held = parseReceiptText(['SAMPLE TACOS', `12/${date.slice(8)}/2026`, 'BREAD 45.00 N', `GIFT CARD HOLDER ${small}.00`, `AMOUNT DUE ${big}.00`, card].join('\n'));
-      expect(held.items.map((i) => i.description)).toEqual(['BREAD', 'GIFT CARD HOLDER']);
-      const r = receipt({ date, total: held.total, tender: held.tender, cardCharge: held.cardCharge, digits: held.cardLastFour });
+      expect(held).toMatchObject({ tender: 'card', cardCharge: big, cardLastFour: '1111' });
+      // No total is stored, so only the card's own amount can tell the exact charge from the holder's price.
+      const r = receipt({ date, tender: held.tender, cardCharge: held.cardCharge, digits: held.cardLastFour });
       run();
-      expect(matchOf(r)?.t, card).toBe(exact);
-    }
-  });
+      expect(matchOf(r)?.t).toBe(exact);
+    });
+    it(`stores both purchases for a gift card holder before an opening due (${card})`, () => {
+      const held = parseReceiptText(['SAMPLE TACOS', `12/${date.slice(8)}/2026`, 'BREAD 45.00 N', `GIFT CARD HOLDER ${small}.00`, `AMOUNT DUE ${big}.00`, card].join('\n'));
+      expect(held.items.map((i) => i.description)).toEqual(['BREAD', 'GIFT CARD HOLDER']);
+    });
+  }
 
   it('keeps a fee note, rewards number, gift or balance note out of the card, and links only the one clear bank payment', () => {
     // LEDG-41: the actual card's amount, one clear bank payment; LEDG-49: only that card's digits support, block or teach a match.
@@ -921,7 +926,7 @@ describe('what has to agree', () => {
     const repeated = slip('2026-12-10', ['TOTAL 52.00', 'VISA 52.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 52.00']);
     const fuelCharge = charge(checking, '2026-12-12', 44, 'SAMPLE TACOS');
     const fuel = slip('2026-12-12', ['TOTAL 44.00', 'VISA 44.00', 'FUEL SAVER:', 'ACCOUNT ENDING IN 2222', 'AMOUNT DUE 0.00']);
-    charge(checking, '2026-12-14', 53, 'SAMPLE TACOS');
+    charge(visa, '2026-12-14', 53, 'SAMPLE TACOS');
     const separate = slip('2026-12-14', ['TOTAL 83.00', 'VISA ****1111 53.00', 'REWARDS:', 'CARD ****2222', 'AUTH: 418273', 'AMOUNT 30.00']);
     // A gift's own detail stays with it, but a distinct priced mask after the zero is a second bank payment and a purchased gift card before another item stays an item.
     charge(visa, '2026-12-15', 30, 'SAMPLE TACOS');
@@ -933,6 +938,36 @@ describe('what has to agree', () => {
     const laterTender = slip('2026-12-17', ['TOTAL 81.00', 'VISA ****1111 51.00 GIFT CARD BALANCE 18.00 MASTERCARD ****2222 30.00']);
     const earlierCharge = charge(visa, '2026-12-18', 46, 'SAMPLE TACOS');
     const earlier = slip('2026-12-18', ['TOTAL 46.00', 'PAID BY VISA (STORE CREDIT BALANCE 18.00) ****1111 46.00']);
+    // A mask nested in the note goes with it, a card behind another wrapped CARD heading stays a second payment even at an equal price, and authorization text between a payment and its rewards account changes nothing.
+    const nestedCharge = charge(checking, '2026-12-02', 48, 'SAMPLE TACOS');
+    const nested = slip('2026-12-02', ['TOTAL 48.00', 'VISA 48.00 (CARD (****2222) SERVICE CHARGE 2.00)']);
+    charge(visa, '2026-12-03', 54, 'SAMPLE TACOS');
+    const equalCard = slip('2026-12-03', ['TOTAL 108.00', 'VISA ****1111 54.00', 'REWARDS:', 'CARD ****2222', 'AUTH: 418273', 'AMOUNT 54.00']);
+    const authCharge = charge(checking, '2026-12-05', 55, 'SAMPLE TACOS');
+    const authFirst = slip('2026-12-05', ['TOTAL 55.00', 'VISA 55.00', 'AUTH: 418273', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 55.00']);
+    // A gift's wrapped or repriced neighbour is another bank payment, whatever the mask; a purchase named CHARGE and payment status text change which rows are items, not the payment.
+    charge(visa, '2026-12-19', 31, 'SAMPLE TACOS');
+    const wrappedAfterGift = slip('2026-12-19', ['TACO 100.00 N', 'VISA ****1111 31.00', 'GIFT CARD ****1234 19.00', 'TOTAL DUE 0.00', 'CARD ****2222', 'AMOUNT 50.00']);
+    charge(visa, '2026-12-13', 32, 'SAMPLE TACOS');
+    const repricedAfterGift = slip('2026-12-13', ['TACO 100.00 N', 'VISA ****1111 32.00', 'GIFT CARD ****1234 18.00', 'TOTAL DUE 0.00', 'CARD ****1234 50.00']);
+    const cableCharge = charge(visa, '2026-12-19', 49, 'SAMPLE TACOS');
+    const cable = slip('2026-12-19', ['GIFT CARD 20.00', 'CHARGE CABLE 29.00 N', 'VISA ****1111 49.00', 'TOTAL DUE 0.00']);
+    const approvedCharge = charge(visa, '2026-12-11', 56, 'SAMPLE TACOS');
+    const approved = slip('2026-12-11', ['TACO 86.00 N', 'GIFT CARD 30.00', 'VISA ****1111 56.00', 'APPROVED', 'TOTAL DUE 0.00']);
+    // A balance note takes its own parenthesized mask, and one right after a payment heading leaves the wrapped price to that card.
+    const maskNoteCharge = charge(checking, '2026-12-06', 68, 'SAMPLE TACOS');
+    const maskNote = slip('2026-12-06', ['TOTAL 68.00', 'VISA 68.00 GIFT CARD BALANCE 18.00 (****2222)']);
+    const wrappedNoteCharge = charge(checking, '2026-12-07', 66, 'SAMPLE TACOS');
+    const wrappedNote = slip('2026-12-07', ['TOTAL 66.00', 'PAID BY VISA (STORE CREDIT BALANCE 18.00)', 'AMOUNT 66.00']);
+    expect(nested.parsed).toMatchObject({ cardCharge: 48, cardLastFour: null });
+    expect(equalCard.parsed).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(authFirst.parsed).toMatchObject({ cardCharge: 55, cardLastFour: null });
+    expect(wrappedAfterGift.parsed).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(repricedAfterGift.parsed).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(cable.parsed.items.map((i) => i.description)).toEqual(['GIFT CARD', 'CHARGE CABLE']);
+    expect(approved.parsed.items.map((i) => i.description)).toEqual(['TACO']);
+    expect(maskNote.parsed).toMatchObject({ cardCharge: 68, cardLastFour: null });
+    expect(wrappedNote.parsed).toMatchObject({ tender: 'card', cardCharge: 66, cardLastFour: null });
     expect(inNote.parsed).toMatchObject({ cardCharge: 50, cardLastFour: null });
     expect(afterNoteWrong.parsed).toMatchObject({ cardCharge: 57, cardLastFour: '1111' });
     expect(repeated.parsed).toMatchObject({ cardCharge: 52, cardLastFour: null });
@@ -948,11 +983,20 @@ describe('what has to agree', () => {
     expect(matchOf(afterNoteWrong.id)).toBeUndefined();
     expect(evidenceOf(afterNoteWrong.id)).toBeUndefined();
     expect(matchOf(afterNoteRight.id)?.t).toBe(rightCharge);
+    expect(evidenceOf(afterNoteRight.id)).toMatchObject({ a: visa, d: '1111' });
+    expect(matchOf(nested.id)?.t).toBe(nestedCharge);
+    expect(evidenceOf(nested.id)).toBeUndefined();
+    expect(matchOf(authFirst.id)?.t).toBe(authCharge);
+    expect(evidenceOf(authFirst.id)).toBeUndefined();
+    expect(matchOf(cable.id)?.t).toBe(cableCharge);
+    expect(matchOf(approved.id)?.t).toBe(approvedCharge);
+    expect(matchOf(maskNote.id)?.t).toBe(maskNoteCharge);
+    expect(matchOf(wrappedNote.id)?.t).toBe(wrappedNoteCharge);
     expect(matchOf(repeated.id)?.t).toBe(repeatedCharge);
     expect(evidenceOf(repeated.id)).toBeUndefined();
     expect(matchOf(fuel.id)?.t).toBe(fuelCharge);
     expect(evidenceOf(fuel.id)).toBeUndefined();
-    for (const none of [separate.id, closedGift.id, laterTender.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
+    for (const none of [separate.id, closedGift.id, laterTender.id, equalCard.id, wrappedAfterGift.id, repricedAfterGift.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
     expect(matchOf(purchased.id)?.t).toBe(purchasedCharge);
     expect(matchOf(earlier.id)?.t).toBe(earlierCharge);
   });
