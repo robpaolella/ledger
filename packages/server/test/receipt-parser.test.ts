@@ -510,6 +510,14 @@ describe('parseReceiptText tender', () => {
     expect(fixed('TACO 30.00 N', 'GIFT CARD ****1234 30.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AMOUNT 30.00')).toMatchObject({ tender: 'other', cardCharge: null });
     expect(fixed('VISA ****1111 50.00', 'TOTAL DUE 0.00', 'ENDING IN 1111')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
     expect(fixed('GIFT CARD 20.00', 'CHARGE CABLE 29.00', 'VISA ****1111 49.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['GIFT CARD', 'CHARGE CABLE']);
+    // Authorization or fee text between a gift's heading and its wrapped price, or cash before a separately priced CARD row, leaves the slip split.
+    for (const between of [['AUTH: 418273 APPROVED'], ['SERVICE FEE 2.00']]) {
+      expect(fixed('TACO 100.00 N', 'VISA ****1111 36.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234', ...between, 'AMOUNT 44.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
+    }
+    expect(fixed('TACO 100.00 N', 'VISA ****1111 30.00', 'CASH 20.00', 'TOTAL DUE 0.00', 'CARD 50.00')).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(fixed('TOTAL 62.00', 'VISA 62.00', 'AUTH: 418273 VISA APPROVED', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 62.00')).toMatchObject({ tender: 'card', cardCharge: 62, cardLastFour: null });
+    expect(fixed('TOTAL 69.00', 'VISA 69.00 (YOUR GIFT CARD BALANCE 18.00 (USD) ****2222)')).toMatchObject({ tender: 'card', cardCharge: 69, cardLastFour: null });
+    expect(fixed('GIFT CARD 20.00', 'CHARGE 6 SPEAKER 129.00', 'VISA ****1111 149.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['GIFT CARD', 'CHARGE 6 SPEAKER']);
     // A settled gift reads only its own details: another card's wrapped heading or a different price on its mask is a second payment.
     for (const rows of [['CARD ****2222', 'AMOUNT 50.00'], ['CARD ****1234 50.00']]) {
       const wrapped = fixed('TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', ...rows);

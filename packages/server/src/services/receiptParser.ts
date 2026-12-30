@@ -147,8 +147,19 @@ const LABELLED_ID_SRC = LABEL_SRC + '\\s*:?\\s*'
 const LABELLED_ID_RE = new RegExp(LABELLED_ID_SRC, 'gi');
 const ENDS_WITH_LABEL_RE = new RegExp(`${LABEL_SRC}\\s*:?\\s*$`, 'i');
 /** A label that wraps ("REWARDS ACCOUNT:" then "ENDING IN 2222") is one identifier row, so its number is cut with it. */
+/** Authorization or approval status ("AUTH: 418273 VISA APPROVED") names no payment even when it carries a brand word; fee rows and unpriced text with no card are neutral too. */
+const AUTH_STATUS_RE = /^\s*(?:auth(?:orization)?|approval)\b/i;
+function isStatusRow(r: string): boolean {
+  const bare = withoutLabelledIds(r);
+  if (!bare || isFeeRow(r)) return true;
+  if (moneyIn(r).length || namesOwnPayment(r)) return false;
+  const who = identitiesIn(bare);
+  return !who.digits.length && (AUTH_STATUS_RE.test(r) || !who.brands.length);
+}
 function joinWrappedIds(rows: string[]): string[] {
   const out: string[] = [];
+  const statusCache = new Map<number, boolean>();
+  const statusOnly = (k: number): boolean => { let v = statusCache.get(k); if (v === undefined) { v = isStatusRow(rows[k]); statusCache.set(k, v); } return v; };
   for (let i = 0; i < rows.length; i++) {
     const next = rows[i + 1];
     // Only the label that ends the row can wrap, and only onto a bare number: a priced row or one opening with a card word is a payment of its own.
@@ -158,12 +169,13 @@ function joinWrappedIds(rows: string[]): string[] {
     // A row whose price wraps onto the AMOUNT row below it, past authorization and fee rows, is a payment's heading, not the label's number; ownership that unclear stays with a person.
     // A due row ends the look: an amount printed after it is the bill reprinted, and a row that names its own payment is not this card's price.
     // Authorization status and fee rows name no payment, so the look passes them to the payment before.
-    const statusOnly = (r: string): boolean => !withoutLabelledIds(r) || isFeeRow(r) || (!moneyIn(r).length && !namesOwnPayment(r) && !identitiesIn(withoutLabelledIds(r)).brands.length && !identitiesIn(withoutLabelledIds(r)).digits.length);
+    // Only a row ending in a label can wrap, so the scans below run for those rows alone.
+    if (next === undefined || !label) { out.push(rows[i]); continue; }
     let below = i + 2;
-    while (below < rows.length && statusOnly(rows[below])) below++;
+    while (below < rows.length && statusOnly(below)) below++;
     // An amount that only restates the payment above the label (past authorization text) is that payment's price printed again, unless the label's own row opens with CARD: that is a distinct card heading, whatever it is priced.
     let above = i - 1;
-    while (above >= 0 && statusOnly(rows[above])) above--;
+    while (above >= 0 && statusOnly(above)) above--;
     const restated = above >= 0 && below < rows.length && next !== undefined && !/^\s*card\b/i.test(next) && moneyIn(rows[above]).length > 0 && moneyIn(rows[below]).every((a) => moneyIn(rows[above]).includes(a));
     const cardPriceBelow = next !== undefined && below < rows.length && !restated && !DUE_ROW_RE.test(rows[below]) && !namesOwnPayment(rows[below]) && GENERIC_AMOUNT_RE.test(rows[below]) && new RegExp(MONEY).test(rows[below]);
     if (next !== undefined && label && !new RegExp(MONEY).test(next) && !cardPriceBelow && (rewards || !/^(?:account|acct|card|number|no\b|id\b|code)/i.test(next))) {
@@ -194,8 +206,8 @@ function namesOwnPayment(line: string): boolean {
   return TENDER_RE.test(lead) || BARE_CARD_PAYMENT_RE.test(lead) || new RegExp(CARD_DIGITS_SRC, 'i').test(lead);
 }
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|payment|sale)\b/i;
-/** A row that is only an amount label and its price: "CHARGE CABLE 29.00" opens with the same word but is a product. */
-const AMOUNT_ROW_RE = /^\s*(?:amount|amt|charge|paid|payment|sale)\s*:?\s*(?:-?\$?\s?\d|$)/i;
+/** A row that is an amount label followed at once by its price: "CHARGE CABLE 29.00" and "CHARGE 6 SPEAKER 129.00" open with the same word but are products. */
+const AMOUNT_ROW_RE = new RegExp(`^\\s*(?:amount|amt|charge|paid|payment|sale)\\s*:?\\s*(?:${PRICE}|$)`, 'i');
 const NON_BANK_LABEL_RE = new RegExp(`^(?:${GIFT_ROW}|(?=.*(?:store\\s*credit|\\bcredit\\s+memo\\b)))(?=.*(?:\\bcard\\b|\\bcredit\\b|\\bcertificate\\b|\\bmemo\\b))`, 'i');
 /** A priced line that only says CARD (or ACCT) with a masked number is a card payment too, though it names no brand. */
 const isMaskedCardLine = (line: string): boolean =>
@@ -290,7 +302,7 @@ function withoutTrailingFee(line: string): string {
   return ids > 0 ? line.slice(0, priceEnd + ids).trim() : cut.slice(0, priceEnd);
 }
 /** "PAID BY VISA 50.00 (GIFT CARD BALANCE ****2222)": a gift or store-credit balance after a payment's price is that credit's remaining balance, never the payment's tender, price or card. */
-const BALANCE_LABEL = '(?:remaining\\s+)?(?:gift\\s*(?:card|certificate)|store\\s*credit|credit\\s+memo)\\s+(?:remaining\\s+)?balance\\b';
+const BALANCE_LABEL = '(?:(?:your|the|current|available|new)\\s+)*(?:remaining\\s+)?(?:gift\\s*(?:card|certificate)|store\\s*credit|credit\\s+memo)\\s+(?:remaining\\s+)?balance\\b';
 // A parenthesized note ends at its parenthesis; a bare one takes only the price or mask (parenthesized too) printed right after its label, so a tender after it stays.
 const BALANCE_NOTE_RE = new RegExp(`\\s*${BALANCE_LABEL}(?:\\s*:?\\s*(?:\\(\\s*${CARD_DIGITS_SRC.replace('(\\d{4})', '\\d{4}')}\\s*\\)|${CARD_DIGITS_SRC.replace('(\\d{4})', '\\d{4}')}|${PRICE})){0,2}`, 'i');
 const BALANCE_NOTE_OPEN_RE = new RegExp(`\\s*\\(\\s*${BALANCE_LABEL}`, 'i');
@@ -462,7 +474,7 @@ function cardPayments(lines: string[]): { payments: CardPayment[]; nonBank: 'cas
         continue;
       }
       // A bare "CARD 30.00" under a gift or cash payment is that payment's own detail, not a bank payment.
-      if (nonBank && !labelled && !isCardTenderLine(line) && !namesOwnPayment(line) && (isBareCardRow(line) || isMaskedCardLine(line))
+      if (nonBank && !cashPriced && !labelled && !isCardTenderLine(line) && !namesOwnPayment(line) && (isBareCardRow(line) || isMaskedCardLine(line))
         && (pendingPrice || identitiesIn(line).digits.every((d) => giftDigits.has(d)))) {
         for (const d of line.matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))) giftDigits.add(d[1]);
         pendingPrice = false;
@@ -635,7 +647,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
     // A heading and its wrapped price belong to the gift together: a heading whose price the gift does not own is another payment's.
     for (const i of [...owned]) {
       if (moneyIn(cleaned[i]).length) continue;
-      const j = cleaned.findIndex((l, k) => k > i && !!l);
+      const j = cleaned.findIndex((l, k) => k > i && !!l && !isStatusRow(l));
       if (j > i && AMOUNT_ROW_RE.test(cleaned[j]) && moneyIn(cleaned[j]).length && !owned.has(j)) owned.delete(i);
     }
     return owned;
