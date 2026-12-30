@@ -5,7 +5,7 @@
 - Maker: claude-sonnet-5-5 (Claude Sonnet 5.5), crewmate task for plan part "receipt-plan-design"
 
 ## Status
-**Awaiting Robert's approval.** Nothing here is approved until Robert says so; the build screens (part 6) do not start before then.
+**Approved by Robert** (revision 1, as recorded under Approval). The build screens (part 6) may start from this design.
 
 ## Choices made in the design that the plan did not settle
 Each is open for Robert to change; the default shown is what the prototype draws.
@@ -34,7 +34,7 @@ Each is open for Robert to change; the default shown is what the prototype draws
 ## What was not done
 - No independent critique by a model from another company was run (none available to this task). Robert's own review is the gate; the conductor may add one.
 - No picture-for-picture comparison with live pages: these screens do not exist yet.
-- Screenshots in `screenshots/all` have the prototype bar hidden; `screenshots/approved` will be copied from them when Robert approves.
+- Screenshots in `screenshots/all` have the prototype bar hidden; `screenshots/approved` holds the copies of them that Robert approved, with its checklist in `screenshots/approved/manifest.json`.
 
 ## Approval
-Robert's approval is recorded here when given: (pending)
+Robert approved revision 1 by merging PR #458 into `package/457-receipts` on the merge card for its final version (3b67aa0, merged as b28e066). That merge is the approval, as it was for the Contributions design. The nine calls above stand as drawn, since the approval was given on the design as shown.
