@@ -121,7 +121,7 @@ const CASH_TENDER_RE = new RegExp(`^\\s*${PAID_BY}cash\\b(?!\\s*back)`, 'i');
  * for what the card paid. Without a total or amount-due line the whole text is searched.
  */
 function tenderLines(lines: string[], totalAt: number): string[] {
-  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map((l) => withoutTrailingFee(withoutLabelledIds(l))).filter((l) => l && !isFeeRow(l) && !DUE_ROW_RE.test(l));
+  return (totalAt >= 0 ? lines.slice(totalAt + 1) : lines).map(tenderText).filter((l) => l && !isFeeRow(l) && !DUE_ROW_RE.test(l));
 }
 
 const isCardTenderLine = (line: string): boolean =>
@@ -149,17 +149,31 @@ const ENDS_WITH_LABEL_RE = new RegExp(`${LABEL_SRC}\\s*:?\\s*$`, 'i');
 /** A label that wraps ("REWARDS ACCOUNT:" then "ENDING IN 2222") is one identifier row, so its number is cut with it. */
 /** Authorization or approval status ("AUTH: 418273 VISA APPROVED") names no payment even when it carries a brand word; fee rows and unpriced text with no card are neutral too. */
 const AUTH_STATUS_RE = /^\s*(?:auth(?:orization)?|approval)\b/i;
+/** An authorization row with no price, payment label or card number: its brand or card-type words ("VISA CREDIT APPROVED") describe the approval, not a payment. */
+function isAuthStatus(r: string): boolean {
+  return AUTH_STATUS_RE.test(r) && !moneyIn(r).length && !namesOwnPayment(r) && !identitiesIn(withoutLabelledIds(r)).digits.length;
+}
+/** A row's text for the tender and due scans: its identifiers and trailing fee note are cut, and authorization status leaves nothing. */
+const tenderText = (l: string): string => (isAuthStatus(l) ? '' : withoutTrailingFee(withoutLabelledIds(l)));
 function isStatusRow(r: string): boolean {
   const bare = withoutLabelledIds(r);
-  if (!bare || isFeeRow(r)) return true;
+  if (!bare || isFeeRow(r) || isAuthStatus(r)) return true;
   if (moneyIn(r).length || namesOwnPayment(r)) return false;
-  const who = identitiesIn(bare);
-  return !who.digits.length && (AUTH_STATUS_RE.test(r) || !who.brands.length);
+  return !identitiesIn(bare).digits.length && !identitiesIn(bare).brands.length;
 }
 function joinWrappedIds(rows: string[]): string[] {
   const out: string[] = [];
-  const statusCache = new Map<number, boolean>();
-  const statusOnly = (k: number): boolean => { let v = statusCache.get(k); if (v === undefined) { v = isStatusRow(rows[k]); statusCache.set(k, v); } return v; };
+  // The nearest row below and above each index that is not status text, built once on the first label so a run of AUTH rows is walked once, not once per label.
+  let firstReal: number[] | null = null;
+  let lastReal: number[] = [];
+  const spans = (): void => {
+    if (firstReal) return;
+    const status = rows.map(isStatusRow);
+    firstReal = new Array<number>(rows.length + 1).fill(rows.length);
+    for (let k = rows.length - 1; k >= 0; k--) firstReal[k] = status[k] ? firstReal[k + 1] : k;
+    lastReal = new Array<number>(rows.length);
+    for (let k = 0; k < rows.length; k++) lastReal[k] = status[k] ? (k > 0 ? lastReal[k - 1] : -1) : k;
+  };
   for (let i = 0; i < rows.length; i++) {
     const next = rows[i + 1];
     // Only the label that ends the row can wrap, and only onto a bare number: a priced row or one opening with a card word is a payment of its own.
@@ -171,11 +185,12 @@ function joinWrappedIds(rows: string[]): string[] {
     // Authorization status and fee rows name no payment, so the look passes them to the payment before.
     // Only a row ending in a label can wrap, so the scans below run for those rows alone.
     if (next === undefined || !label) { out.push(rows[i]); continue; }
-    let below = i + 2;
-    while (below < rows.length && statusOnly(below)) below++;
+    // A number cannot wrap onto a priced row or a card-headed one, so those labels need no look past it.
+    if (new RegExp(MONEY).test(next) || (!rewards && /^(?:account|acct|card|number|no\b|id\b|code)/i.test(next))) { out.push(rows[i]); continue; }
+    spans();
+    const below = firstReal![Math.min(i + 2, rows.length)];
     // An amount that only restates the payment above the label (past authorization text) is that payment's price printed again, unless the label's own row opens with CARD: that is a distinct card heading, whatever it is priced.
-    let above = i - 1;
-    while (above >= 0 && statusOnly(above)) above--;
+    const above = i > 0 ? lastReal[i - 1] : -1;
     const restated = above >= 0 && below < rows.length && next !== undefined && !/^\s*card\b/i.test(next) && moneyIn(rows[above]).length > 0 && moneyIn(rows[below]).every((a) => moneyIn(rows[above]).includes(a));
     const cardPriceBelow = next !== undefined && below < rows.length && !restated && !DUE_ROW_RE.test(rows[below]) && !namesOwnPayment(rows[below]) && GENERIC_AMOUNT_RE.test(rows[below]) && new RegExp(MONEY).test(rows[below]);
     if (next !== undefined && label && !new RegExp(MONEY).test(next) && !cardPriceBelow && (rewards || !/^(?:account|acct|card|number|no\b|id\b|code)/i.test(next))) {
@@ -302,7 +317,7 @@ function withoutTrailingFee(line: string): string {
   return ids > 0 ? line.slice(0, priceEnd + ids).trim() : cut.slice(0, priceEnd);
 }
 /** "PAID BY VISA 50.00 (GIFT CARD BALANCE ****2222)": a gift or store-credit balance after a payment's price is that credit's remaining balance, never the payment's tender, price or card. */
-const BALANCE_LABEL = '(?:(?:your|the|current|available|new)\\s+)*(?:remaining\\s+)?(?:gift\\s*(?:card|certificate)|store\\s*credit|credit\\s+memo)\\s+(?:remaining\\s+)?balance\\b';
+const BALANCE_LABEL = '(?:(?:your|the|current|available|new)\\s+)*(?:remaining\\s+)?(?:gift\\s*(?:card|certificate)|store\\s*credit|credit\\s+memo)\\s+(?:remaining\\s+)?balance\\b(?:\\s+is\\b)?';
 // A parenthesized note ends at its parenthesis; a bare one takes only the price or mask (parenthesized too) printed right after its label, so a tender after it stays.
 const BALANCE_NOTE_RE = new RegExp(`\\s*${BALANCE_LABEL}(?:\\s*:?\\s*(?:\\(\\s*${CARD_DIGITS_SRC.replace('(\\d{4})', '\\d{4}')}\\s*\\)|${CARD_DIGITS_SRC.replace('(\\d{4})', '\\d{4}')}|${PRICE})){0,2}`, 'i');
 const BALANCE_NOTE_OPEN_RE = new RegExp(`\\s*\\(\\s*${BALANCE_LABEL}`, 'i');
@@ -352,7 +367,7 @@ function secondPaymentOnRow(line: string): boolean {
   const prices = [...line.matchAll(MONEY_G)];
   if (prices.length < 2) return false;
   const first = prices[0];
-  return /\b(?:debit|credit|paid|payment)\b/i.test(line.slice((first.index ?? 0) + first[0].length, prices[prices.length - 1].index).replace(/\bpayment\s+processing\b/gi, ' '));
+  return /\b(?:debit|credit|paid|payment|cash\b(?!\s*back))\b/i.test(line.slice((first.index ?? 0) + first[0].length, prices[prices.length - 1].index).replace(/\bpayment\s+processing\b/gi, ' '));
 }
 
 /** Lines that name two different card brands or two different masked numbers cannot be one card's payment. */
@@ -623,7 +638,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   }
   let tenderAfter = totalAt;
   // A due row after a printed payment and above no tender closes the bill: it shows a balance left, never the purchase, and the payments above it are the tender. Bank payments on both sides of it cannot be told apart from one bill, so the whole slip is read and left split.
-  const cleaned = lines.map((l) => withoutTrailingFee(withoutLabelledIds(l)));
+  const cleaned = lines.map(tenderText);
   const tenderRow = (i: number): boolean => !!cleaned[i] && !isFeeRow(cleaned[i]) && !DUE_ROW_RE.test(cleaned[i]) && (isCardTenderLine(cleaned[i]) || isMaskedCardLine(cleaned[i]) || namesOwnPayment(cleaned[i]) || isBareCardRow(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]) || NOT_CARD_TENDER_RE.test(cleaned[i]));
   const bankRow = (i: number): boolean => tenderRow(i) && !CASH_TENDER_RE.test(cleaned[i]) && !NOT_CARD_TENDER_RE.test(cleaned[i]);
   // The rows after a due row that belong to a gift above it: its own mask printed again, and, once a zero balance settles the gift (priced, or priced on an amount row below it), its unlabeled amount and card details.
