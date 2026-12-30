@@ -653,6 +653,26 @@ describe('what has to agree', () => {
     run();
     expect(matchOf(hw)).toBeUndefined();
     expect(evidenceOf(hw)).toBeUndefined();
+    // An unreadable Visa before a service-charge note keeps its heading: the exact $47 charge links over $2 and $90 rivals, the repeated gift mask after a zero due links nothing, and a holder over a wrapped unbranded card links the exact $50 charge.
+    charge(a, '2026-11-20', 2, 'SAMPLE TACOS');
+    charge(a, '2026-11-20', 90, 'SAMPLE TACOS');
+    const bare = charge(a, '2026-11-20', 47, 'SAMPLE TACOS');
+    const unreadable = parseReceiptText(['SAMPLE TACOS', '11/20/2026', 'TOTAL 90.00', 'VISA (SERVICE CHARGE 2.00)', 'AMOUNT 47.00'].join('\n'));
+    expect(unreadable).toMatchObject({ total: 90, tender: 'card', cardCharge: 47, cardLastFour: null });
+    const ur = receipt({ date: '2026-11-20', total: unreadable.total, tender: unreadable.tender, cardCharge: unreadable.cardCharge, digits: unreadable.cardLastFour });
+    charge(a, '2026-11-12', 31, 'SAMPLE TACOS');
+    const zero = parseReceiptText(['SAMPLE TACOS', '11/12/2026', 'TACO 31.00 N', 'GIFT CARD ****1234 31.00', 'TOTAL DUE 0.00', 'CARD ****1234 31.00'].join('\n'));
+    const zr = receipt({ date: '2026-11-12', total: zero.total, tender: zero.tender, cardCharge: zero.cardCharge, digits: zero.cardLastFour });
+    charge(a, '2026-11-05', 5, 'SAMPLE TACOS');
+    const wrappedHolder = charge(a, '2026-11-05', 50, 'SAMPLE TACOS');
+    const wh = parseReceiptText(['SAMPLE TACOS', '11/05/2026', 'BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'CARD ****1111', 'AMOUNT 50.00', 'TOTAL 50.00'].join('\n'));
+    const whr = receipt({ date: '2026-11-05', total: wh.total, tender: wh.tender, cardCharge: wh.cardCharge, digits: wh.cardLastFour });
+    run();
+    expect(matchOf(ur)?.t).toBe(bare);
+    expect(evidenceOf(ur)).toBeUndefined();
+    expect(matchOf(zr)).toBeUndefined();
+    expect(evidenceOf(zr)).toBeUndefined();
+    expect(matchOf(whr)?.t).toBe(wrappedHolder);
     // A purchased gift card holder before an opening AMOUNT DUE keeps both purchases, and the separate Visa after it links the exact $50 charge, never the $5 one.
     charge(a, '2026-12-17', 5, 'SAMPLE TACOS');
     const holder = charge(a, '2026-12-17', 50, 'SAMPLE TACOS');
