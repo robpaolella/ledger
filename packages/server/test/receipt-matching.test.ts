@@ -595,14 +595,16 @@ describe('what has to agree', () => {
       expect(matchOf(r)?.t).toBe(paid);
       expect(evidenceOf(r)).toMatchObject({ a, d: '1111' });
     }
-    const date = '2026-12-19';
-    charge(a, date, 2, 'SAMPLE TACOS');
-    const total = charge(a, date, 52, 'SAMPLE TACOS');
-    const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'BREAD 50.00 N', 'TOTAL 52.00 2.00 CREDIT CARD SURCHARGE', 'VISA ****1111'].join('\n'));
-    expect(parsed).toMatchObject({ total: 52, cardCharge: null });
-    const r = receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
-    run();
-    expect(matchOf(r)?.t).toBe(total);
+    for (const [i, label] of ['TOTAL 52.00 2.00 CREDIT CARD SURCHARGE', 'TOTAL 52.00 CREDIT CARD 2.00 SURCHARGE', 'AMOUNT DUE 52.00 CREDIT CARD 2.00 SURCHARGE'].entries()) {
+      const date = new Date(Date.UTC(2026, 10, 30 + i * 7)).toISOString().slice(0, 10);
+      charge(a, date, 2, 'SAMPLE TACOS');
+      const total = charge(a, date, 52, 'SAMPLE TACOS');
+      const parsed = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/${date.slice(0, 4)}`, 'BREAD 50.00 N', label, 'VISA ****1111'].join('\n'));
+      expect(parsed).toMatchObject({ total: 52, cardCharge: null });
+      const r = receipt({ date, total: parsed.total, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });
+      run();
+      expect(matchOf(r)?.t).toBe(total);
+    }
   });
 
   it('keeps a printed payment when a closing balance follows it, with no purchase total invented from the partial payment', () => {
@@ -635,6 +637,7 @@ describe('what has to agree', () => {
     const a = account('Sample Checking');
     charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
     charge(a, '2026-12-19', 30, 'SAMPLE TACOS');
+    charge(a, '2026-12-19', 80, 'SAMPLE TACOS');
     for (const rows of [
       ['TACO 80.00 N', 'PAID BY VISA ****1111 30.00', 'AMOUNT DUE 50.00', 'PAID BY MASTERCARD ****2222 50.00'],
       ['TACO 80.00 N', 'TOTAL 80.00', 'CREDIT CARD ****1111 50.00 DEBIT CARD 30.00 SERVICE CHARGE 2.00'],
@@ -645,6 +648,8 @@ describe('what has to agree', () => {
       ['TACO 80.00 N', 'ENDING IN 1111', 'AMOUNT 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****2222 50.00'],
       ['TACO 80.00 N', 'PAID BY CARD 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****1111 50.00'],
       ['TACO 80.00 N', 'CARD 30.00', 'AMOUNT DUE 50.00', 'PAID BY VISA ****1111 50.00'],
+      ['TACO 80.00 N', 'VISA ****1111 30.00', 'PAID BY MASTERCARD ****2222 50.00', 'TOTAL 80.00'],
+      ['TACO 80.00 N', 'PAID BY GIFT CARD 30.00', 'PAID BY VISA ****1111', 'TOTAL 80.00'],
     ]) {
       const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', ...rows].join('\n'));
       expect(parsed).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
@@ -711,7 +716,7 @@ describe('what has to agree', () => {
     const a = account('Sample Checking', '4416');
     account('Sample Visa', '1111');
     charge(a, '2026-12-19', 50, 'SAMPLE TACOS');
-    for (const tender of [['VISA 50.00 CARD ****1111 INCLUDES SERVICE CHARGE 2.00'], ['VISA 50.00 CARD (****1111) SERVICE CHARGE 2.00'], ['VISA 50.00 CARD (****1111) 2.00 SERVICE CHARGE'], ['VISA 50.00 WITH CARD (****1111) SERVICE CHARGE 2.00'], ['PAID BY CARD', 'AMOUNT 50.00 CARD (****1111) SERVICE CHARGE 2.00'], ['PAID BY CARD 50.00', 'X1111'], ['PAID BY CARD 50.00', 'X 1111'], ['CARD X1111,50.00'], ['VISA X1111,50.00']]) {
+    for (const tender of [['VISA 50.00 CARD ****1111 INCLUDES SERVICE CHARGE 2.00'], ['VISA 50.00 CARD (****1111) SERVICE CHARGE 2.00'], ['VISA 50.00 CARD (****1111) 2.00 SERVICE CHARGE'], ['VISA 50.00 WITH CARD (****1111) SERVICE CHARGE 2.00'], ['PAID BY CARD', 'AMOUNT 50.00 CARD (****1111) SERVICE CHARGE 2.00'], ['PAID BY CARD 50.00', 'X1111'], ['PAID BY CARD 50.00', 'X 1111'], ['CARD X1111,50.00'], ['VISA X1111,50.00'], ['ENDING: 1111', 'AMOUNT 50.00']]) {
       const parsed = parseReceiptText(['SAMPLE TACOS', '12/19/2026', 'TACO 80.00 N', 'TOTAL 80.00', ...tender].join('\n'));
       expect(parsed).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
       const r = receipt({ date: '2026-12-19', total: 80, tender: parsed.tender, cardCharge: parsed.cardCharge, digits: parsed.cardLastFour });

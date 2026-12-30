@@ -739,6 +739,14 @@ describe('optional local vision model', () => {
     const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
     expect(r).toMatchObject({ total: null, cardCharge: 50, cardLastFour: '1111' });
     expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
+    // A gift payment printed without a card number is a payment too.
+    const plain = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY GIFT CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00']);
+    replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+    const up2 = await post('editor', [{ name: 'gift-plain.png', data: plain }]);
+    await waitForReads();
+    const r2 = (await call('viewer', 'GET', `/api/receipts/${up2.body.data.receipts[0].id}`)).body.data;
+    expect(r2).toMatchObject({ cardCharge: 50, cardLastFour: '1111' });
+    expect(r2.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
   });
 
   it('explains a split tender with no purchase total instead of calling the receipt unreadable', async () => {
