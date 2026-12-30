@@ -719,6 +719,21 @@ describe('optional local vision model', () => {
     expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
   });
 
+  it('keeps the card amount but sends a slip with any other payment cue to Needs you, while one plain card is left to attach', async () => {
+    // LEDG-69: fail closed on mixed or uncertain payments; the card's tender line stays the suggested amount.
+    for (const [rows, expected] of [
+      [['TACO 84.00 N', 'TOTAL 84.00', 'DEBIT ****1111 84.00 CASH BACK 10.00'], { tender: 'split', stage: 'needs', reason: 'split_tender', cardCharge: 84 }],
+      [['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 84.00'], { tender: 'card', cardCharge: 84 }],
+    ] as const) {
+      const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...rows], 1300);
+      replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+      const up = await post('editor', [{ name: `${expected.tender}.png`, data: picture }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      expect(r).toMatchObject(expected);
+    }
+  });
+
   it('keeps a payment out of the items when a closing total-due row follows it', async () => {
     // LEDG-41: purchased items classify the purchase; a payment line is never one, whichever way the slip closes.
     const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL DUE 0.00']);

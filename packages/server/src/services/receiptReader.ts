@@ -6,6 +6,7 @@ import sharp from 'sharp';
 import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
+import { mixedPaymentCue } from './receiptPaymentGuard.js';
 import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
@@ -145,6 +146,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     }
     // Parsed in memory only: the raw text of a receipt is not kept.
     const parsed: ParsedReceipt = parseReceiptText(texts.join('\n'));
+    // Fail closed: a card payment that shows any hint of another payment goes to Needs you, with its card amount kept as the suggestion.
+    if ((parsed.tender === 'card' || parsed.tender === null) && mixedPaymentCue(texts.join('\n'))) parsed.tender = 'split';
     let readBy = source === 'pdf' ? 'pdf' : 'builtin';
     const vision = await verifiedVision(sqlite);
 
