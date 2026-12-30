@@ -6,11 +6,12 @@ transactions the entry should not appear. The standalone entry does not add inbo
 
 1. At 390×844, choose **Take photo** on a secure origin. Frame one receipt, take a shot,
    retake, then use it. The advisory light and sharpness checks must never prevent Use anyway.
-   Check the camera indicator goes out during review and after Cancel.
+   Check the camera indicator goes out during review, on leaving the tab, and after Cancel.
+   Return to the tab or rotate the phone: the live guide should remain available.
 2. Switch to **Long receipt** before the first shot. Include the store name in section 1;
    repeat the bottom two lines of each photo at the top of the next. Review three sections,
    move one up/down, retake the middle one, remove/re-add the last. Check both ends before
-   **Done, use 1 receipt**. Reopen the saved receipt through its signed-in API: one receipt,
+   **Done, use 1 receipt**. Dismissing review must keep the photos until you confirm discard. Reopen the saved receipt through its signed-in API: one receipt,
    three pictures in the final order. Do not change any live data or connection settings.
 3. Repeat over plain HTTP from another device (or a non-loopback HTTP hostname). Open camera
    must offer the rear-camera file input; check each photo and the previous-section strip.

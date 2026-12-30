@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -7,13 +7,15 @@ import InlineNotification from '../InlineNotification';
 import ResponsiveModal from '../ResponsiveModal';
 import LiveCamera from './LiveCamera';
 import CheckPhoto from './CheckPhoto';
+import ConfirmDeleteButton from '../ConfirmDeleteButton';
+import SavingReceipts from './SavingReceipts';
 import SectionReview from './SectionReview';
 import FileReview from './FileReview';
 import { FrameDrawing, ModeSwitch, OptionIcon, rule, type Mode } from './GuideParts';
 import type { Shot } from './photos';
 import { ACCEPT, MAX_FILE_BYTES, MAX_PAGES, saveReceipts, type UploadResult } from './uploads';
 
-type Screen = 'menu' | 'live' | 'coach' | 'denied' | 'check' | 'review' | 'files' | 'saving' | 'result';
+type Screen = 'menu' | 'live' | 'coach' | 'denied' | 'check' | 'review' | 'files' | 'saving' | 'result' | 'pause';
 interface CaptureProps { onClose: () => void; onSaved: (receiptIds: number[]) => void }
 
 export default function ReceiptCapture(props: CaptureProps) {
@@ -29,13 +31,21 @@ function Capture({ onClose, onSaved }: CaptureProps) {
   const [fileGroups, setFileGroups] = useState<File[][]>([]), [issue, setIssue] = useState('');
   const [result, setResult] = useState<UploadResult>({ ids: [], issues: [] });
   const [progress, setProgress] = useState({ total: 0, count: 0 });
+  const [dragging, setDragging] = useState(false);
   const [returnTo, setReturnTo] = useState<Screen>('menu');
   const sending = useRef(false), fileInput = useRef<HTMLInputElement>(null), photosInput = useRef<HTMLInputElement>(null), cameraInput = useRef<HTMLInputElement>(null);
   const long = mode === 'long', index = retake ?? shots.length, previous = shots[index - 1];
   const unavailable = useCallback((denied: boolean) => { setNative(true); setScreen(denied ? 'denied' : 'coach'); }, []);
+  useEffect(() => {
+    if (mobile || screen !== 'menu') return;
+    // A missed drop must not navigate away from the signed-in Ledger tab.
+    const keepPage = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
+    window.addEventListener('dragover', keepPage); window.addEventListener('drop', keepPage);
+    return () => { window.removeEventListener('dragover', keepPage); window.removeEventListener('drop', keepPage); };
+  }, [mobile, screen]);
   function camera() {
     setIssue('');
-    if (!native && mobile && window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function') setScreen('live');
+    if (!native && window.isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function') setScreen('live');
     else unavailable(false);
   }
   function leaveCamera() {
@@ -84,17 +94,17 @@ function Capture({ onClose, onSaved }: CaptureProps) {
         {option('camera', 'Take photo', 'Ledger shows you how. Long receipts go in sections.', camera)}
         {option('photos', 'Choose from Photos', 'Pick one or many', () => photosInput.current?.click())}
         {option('file', 'Choose files', 'PDF, screenshot, JPEG, PNG, WebP, HEIC', () => fileInput.current?.click())}
-      </div> : <><div onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); choose(Array.from(e.dataTransfer.files)); }} className="flex flex-col items-center gap-2 rounded-card border-2 border-dashed border-line-strong bg-surface-2 px-5 py-7 text-center">
+      </div> : <><div onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }} onDrop={e => { e.preventDefault(); setDragging(false); choose(Array.from(e.dataTransfer.files)); }} className={`flex flex-col items-center gap-2 rounded-card border-[1.5px] border-dashed px-5 py-7 text-center transition-colors ${dragging ? 'border-primary bg-surface-2' : 'border-line-strong bg-surface hover:border-primary'}`}>
         <span className="text-primary"><OptionIcon kind="file"/></span><strong>Drag receipts here</strong><p className="text-sm text-content-2">JPEG, PNG, WebP, HEIC or PDF · up to 20 files at a time</p>
         <Button className="mt-2" onClick={() => fileInput.current?.click()}>Choose files</Button>
       </div><p className="mt-3 text-sm text-content-2">On your phone, Add receipt also offers the camera and Photos.</p></>}{notice}
     </ResponsiveModal>}
-    {screen === 'live' && mobile && <LiveCamera mode={mode} changeMode={setMode} shots={shots} retake={retake} unavailable={unavailable} onPhoto={check} onClose={leaveCamera} review={() => setScreen('review')}/>}
+    {screen === 'live' && <LiveCamera mode={mode} changeMode={setMode} shots={shots} retake={retake} unavailable={unavailable} onPhoto={check} onClose={leaveCamera} review={() => setScreen('review')}/>}
     {screen === 'denied' && <ResponsiveModal isOpen title="Camera is off for Ledger" description="This browser blocked Ledger from the camera, so the live guide can’t start." onClose={leaveCamera} footer={<div className="grid gap-2"><Button onClick={() => setScreen('coach')}>Use the camera app instead</Button><Button variant="outline" onClick={() => photosInput.current?.click()}>Choose from Photos</Button></div>}>
       <div className="space-y-2 text-sm text-content-2"><strong className="text-content">To turn it on</strong><p>iPhone Safari: open the page menu in the address bar, then Website Settings, Camera, Allow.</p><p>Android Chrome: tap the icon left of the address, then Permissions, Camera, Allow.</p></div>{notice}
     </ResponsiveModal>}
-    {(screen === 'coach' || (screen === 'live' && !mobile)) && <ResponsiveModal isOpen onClose={leaveCamera} title={long && index > 0 ? `Section ${index + 1}` : 'Take a readable photo'} description={previous ? 'Start this photo with these lines at the top:' : 'The live guide needs a camera and a secure (https) address.'} footer={<div className="grid gap-2">
-      {mobile && <Button onClick={() => cameraInput.current?.click()}>Open camera</Button>}
+    {screen === 'coach' && <ResponsiveModal isOpen onClose={leaveCamera} title={long && index > 0 ? `Section ${index + 1}` : 'Take a readable photo'} description={previous ? 'Start this photo with these lines at the top:' : window.isSecureContext ? 'Your phone’s camera opens next. Use the tips below before taking the photo.' : 'Your phone’s camera opens next. Ledger’s live guide needs a secure (https) address.'} footer={<div className="grid gap-2">
+      <Button onClick={() => cameraInput.current?.click()}>Open camera</Button>
       {shots.length > 0 && retake === null && <Button variant="outline" onClick={() => setScreen('review')}>Review {shots.length} {shots.length === 1 ? 'section' : 'sections'}</Button>}
       <Button variant="outline" onClick={() => photosInput.current?.click()}>Choose from Photos</Button>
     </div>}>
@@ -102,9 +112,13 @@ function Capture({ onClose, onSaved }: CaptureProps) {
         {!shots.length && <ModeSwitch mode={mode} change={setMode}/>}<p>{rule(mode)}</p>{long && !index && <p>Start at the top: the store name.</p>}
       </div>{notice}</ResponsiveModal>}
     {screen === 'check' && photo && <CheckPhoto file={photo} section={long ? index + 1 : undefined} use={use} retake={camera}/>}
-    {screen === 'review' && <SectionReview shots={shots} change={setShots} close={onClose} more={() => { setRetake(null); camera(); }} retake={i => { setRetake(i); camera(); }} done={() => save([shots.map(s => s.file)])}/>}
+    {screen === 'review' && <SectionReview shots={shots} change={setShots} close={() => shots.length ? setScreen('pause') : onClose()} more={() => { setRetake(null); camera(); }} retake={i => { setRetake(i); camera(); }} done={() => save([shots.map(s => s.file)])}/>}
+    {screen === 'pause' && <ResponsiveModal isOpen title="Receipt not saved" description="Your photos are still here. Continue reviewing or discard this receipt." onClose={() => setScreen('review')} footer={<div className="grid gap-2">
+      <Button onClick={() => setScreen('review')}>Continue review</Button>
+      <ConfirmDeleteButton variant="block" label="Discard photos" confirmLabel="Confirm discard?" onConfirm={onClose}/>
+    </div>}><p className="text-sm text-content-2">{shots.length} {shots.length === 1 ? 'section' : 'sections'} in this receipt.</p></ResponsiveModal>}
     {screen === 'files' && <FileReview initial={fileGroups} close={() => { setIssue(''); setScreen('menu'); }} save={save}/>}
-    {screen === 'saving' && <ResponsiveModal isOpen onClose={() => {}}><div role="status" className="space-y-3"><h2 className="font-bold">Adding receipts</h2><p>Adding {progress.total === 1 ? '1 file' : `${progress.total} files`} to Receipts…</p><progress className="w-full accent-primary" max={progress.total} value={progress.count || undefined}/></div></ResponsiveModal>}
+    {screen === 'saving' && <SavingReceipts {...progress}/>}
     {screen === 'result' && <ResponsiveModal isOpen title={result.uncertain ? 'Check the upload' : result.ids.length ? 'Some files were not added' : 'No receipt added'} onClose={() => result.ids.length ? onSaved(result.ids) : setScreen(returnTo)} footer={<Button onClick={() => result.ids.length ? onSaved(result.ids) : setScreen(returnTo)}>{result.ids.length ? 'Done' : 'Back to review'}</Button>}>
       {result.ids.length > 0 && <p className="mb-3">Saved {result.ids.length} {result.ids.length === 1 ? 'receipt' : 'receipts'}. Check the saved pages before adding more.</p>}
       <ul className="grid gap-2">{result.issues.map((message, i) => <li key={i}><InlineNotification type="warning" message={message}/></li>)}</ul>

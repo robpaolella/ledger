@@ -18,22 +18,34 @@ export default function LiveCamera({ mode, changeMode, shots, retake, unavailabl
   const [torch, setTorch] = useState<boolean | null>(null);
   useDialogLayer(root, true, onClose);
   useEffect(() => {
-    let closed = false, stream: MediaStream | undefined, interval: number | undefined;
+    let closed = false, running = false, generation = 0;
+    let stream: MediaStream | undefined, interval: number | undefined;
     const el = video.current!;
     active.current = true;
-    const lost = () => { if (!closed) unavailable(false); };
-    const hidden = () => { if (document.hidden) lost(); };
+    const lost = () => { if (!closed && !document.hidden) unavailable(false); };
+    function stop() {
+      generation++; running = false;
+      window.clearInterval(interval);
+      stream?.getVideoTracks().forEach(t => t.removeEventListener('ended', lost));
+      stream?.getTracks().forEach(t => t.stop()); stream = undefined; el.srcObject = null;
+      if (!closed) { setReady(false); setTorch(null); setHint(''); }
+    }
     async function open() {
+      if (closed || running || document.hidden) return;
+      running = true;
+      const session = ++generation;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
-        if (closed) { stream.getTracks().forEach(t => t.stop()); return; }
-        const track = stream.getVideoTracks()[0];
+        const next = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+        // A permission prompt can finish after a lock, another resume, or Cancel.
+        if (session !== generation) { next.getTracks().forEach(t => t.stop()); return; }
+        stream = next;
+        const track = next.getVideoTracks()[0];
         if (!track) { lost(); return; }
         track.addEventListener('ended', lost);
-        el.srcObject = stream;
+        el.srcObject = next;
         await el.play();
-        if (closed) return;
-        setReady(true);
+        if (session !== generation) return;
+        setReady(true); setError('');
         if ((track.getCapabilities?.() as (MediaTrackCapabilities & { torch?: boolean }) | undefined)?.torch) setTorch(false);
         const sample = canvas(320, 1), ctx = context(sample);
         let previous: Uint8Array | undefined;
@@ -46,17 +58,16 @@ export default function LiveCamera({ mode, changeMode, shots, retake, unavailabl
           const pixels = luminance(ctx.getImageData(0, 0, 320, h).data);
           setHint(liveHint(pixels, previous)); previous = pixels;
         }, 300);
-      } catch (e) { if (!closed) unavailable(e instanceof DOMException && e.name === 'NotAllowedError'); }
+      } catch (e) { if (session === generation) unavailable(e instanceof DOMException && e.name === 'NotAllowedError'); }
     }
+    const visibility = () => { if (document.hidden) stop(); else void open(); };
     void open();
-    document.addEventListener('visibilitychange', hidden);
-    window.addEventListener('pagehide', lost);
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', stop); window.addEventListener('pageshow', open);
     return () => {
-      closed = true; active.current = false;
-      window.clearInterval(interval);
-      document.removeEventListener('visibilitychange', hidden); window.removeEventListener('pagehide', lost);
-      stream?.getVideoTracks().forEach(t => t.removeEventListener('ended', lost));
-      stream?.getTracks().forEach(t => t.stop()); el.srcObject = null;
+      closed = true; active.current = false; stop();
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', stop); window.removeEventListener('pageshow', open);
     };
   }, [unavailable]);
 
@@ -79,7 +90,7 @@ export default function LiveCamera({ mode, changeMode, shots, retake, unavailabl
     } catch { if (active.current) { setTorch(null); setError('The camera light is not available.'); } }
   }
   const canReview = long && shots.length > 0 && retake === null;
-  return <div ref={root} role="dialog" aria-modal="true" aria-label="Receipt camera" className="fixed inset-0 z-[100] flex h-dvh flex-col overflow-y-auto bg-black text-white text-sm" style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
+  return <div ref={root} role="dialog" aria-modal="true" aria-label="Receipt camera" className="dark fixed inset-0 z-[100] flex h-dvh flex-col overflow-y-auto bg-black text-white text-sm" style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
     <header className="grid grid-cols-[1fr_auto_1fr] items-center px-3 py-1">
       <button className="min-h-11 justify-self-start px-2" onClick={onClose}>Cancel</button>
       <strong>{retake !== null ? `Retake section ${index + 1}` : long ? `Long receipt · section ${index + 1}` : 'Receipt'}</strong>

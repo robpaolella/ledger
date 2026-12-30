@@ -2,14 +2,14 @@ import { SegmentedControl } from '../primitives';
 
 export type Mode = 'one' | 'long';
 export function ModeSwitch({ mode, change }: { mode: Mode; change: (m: Mode) => void }) {
-  return <SegmentedControl<Mode> className="[&_button]:min-h-11" value={mode} onChange={change} options={[{ value: 'one', label: 'One photo' }, { value: 'long', label: 'Long receipt' }]} />;
+  return <SegmentedControl<Mode> className="[&_button]:min-h-11 justify-self-center" value={mode} onChange={change} options={[{ value: 'one', label: 'One photo' }, { value: 'long', label: 'Long receipt' }]} />;
 }
 export const rule = (mode: Mode) => mode === 'long' ? 'Store name to TOTAL. Repeat 2 lines.' : 'Longer than your phone? Switch to Long receipt.';
 
 export function FrameDrawing() {
-  return <svg viewBox="0 0 280 112" role="img" aria-label="A receipt lying flat with all four edges inside the frame" className="w-full h-28 rounded-md bg-surface-2 text-content-2">
+  return <svg viewBox="0 0 280 112" role="img" aria-label="A receipt lying flat with all four edges inside the frame" className="w-full h-28 rounded-md bg-black/80 text-black">
     <rect x="96" y="7" width="88" height="98" rx="6" fill="none" stroke="var(--primary)" strokeWidth="2" />
-    <path d="M105 14h70v84l-7-3-7 3-7-3-7 3-7-3-7 3-7-3-7 3-7-3-7 3z" fill="var(--surface)" stroke="var(--line-strong)" />
+    <path d="M105 14h70v84l-7-3-7 3-7-3-7 3-7-3-7 3-7-3-7 3-7-3-7 3z" fill="white" stroke="var(--line-strong)" />
     <g stroke="currentColor" strokeWidth="2"><path d="M123 25h34 M115 38h48 M115 47h31m8 0h9 M115 56h28m11 0h9 M115 65h35m4 0h9 M115 78h48" /></g>
   </svg>;
 }
