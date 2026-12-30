@@ -59,6 +59,7 @@ beforeAll(async () => {
     next();
   });
   app.use('/refunds', (await import('../src/routes/refunds.js')).default);
+  app.use('/transactions', (await import('../src/routes/transactions.js')).default);
   app.use('/categories', (await import('../src/routes/categories.js')).default);
   server = app.listen(0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -235,5 +236,47 @@ describe('refund_links on a database that ran the first version of the migration
     migrateRefundLinks(old);
     migrateRefundLinks(old);
     expect(old.prepare('SELECT amount, confidence_before c, review_before r FROM refund_links').all()).toEqual([{ amount: 9.5, c: null, r: null }]);
+  });
+});
+
+describe('None of these from a stale second tab', () => {
+  it('writes nothing once another tab paired or dismissed the credit, and the tab sees the new state', async () => {
+    const { pairNewCredits } = await import('../src/services/refundPairing.js');
+    const a = txn('2026-09-01', 'KITE SHOP', 12, 'Books');
+    txn('2026-09-02', 'KITE SHOP', 12, 'Books');
+    const credit = txn('2026-09-10', 'KITE SHOP', -12, null);
+    pairNewCredits(sqlite, [credit]);
+    const tabA = ((await api('GET', `/refunds/${credit}`)).body.data.candidates as { id: number }[]).map((c) => c.id);
+
+    expect((await api('POST', `/refunds/${credit}/pair`, { purchaseId: a })).status).toBe(201);
+    const before = sqlite.prepare('SELECT COUNT(*) n FROM refund_links').get();
+    expect((await api('POST', `/refunds/${credit}/dismiss`, { candidateIds: tabA })).status).toBe(409);
+    expect(sqlite.prepare('SELECT COUNT(*) n FROM refund_links').get()).toEqual(before);
+    expect((await api('GET', `/refunds/${credit}`)).body.data.state).toBe('paired');
+
+    txn('2026-09-11', 'KITE SHOP', 12, 'Books');
+    const credit2 = txn('2026-09-12', 'KITE SHOP', -12, null);
+    pairNewCredits(sqlite, [credit2]);
+    const shown = ((await api('GET', `/refunds/${credit2}`)).body.data.candidates as { id: number }[]).map((c) => c.id);
+    expect((await api('POST', `/refunds/${credit2}/dismiss`, { candidateIds: shown })).status).toBe(200);
+    const after = sqlite.prepare('SELECT COUNT(*) n FROM refund_links').get();
+    expect((await api('POST', `/refunds/${credit2}/dismiss`, { candidateIds: shown })).status).toBe(409);
+    expect(sqlite.prepare('SELECT COUNT(*) n FROM refund_links').get()).toEqual(after);
+  });
+});
+
+describe('a person refiling a paired credit', () => {
+  it('ends restoration authority even if they pick the copied category again', async () => {
+    const a = txn('2026-10-01', 'RUG BARN', 70, 'Garden');
+    const credit = txn('2026-10-08', 'RUG BARN', -70, 'Books', 0.2);
+    expect((await api('POST', `/refunds/${credit}/pair`, { purchaseId: a })).status).toBe(201);
+    expect(rowOf(credit).c).toBe(cat.Garden);
+    const edit = (categoryId: number) => api('PUT', `/transactions/${credit}`, { categoryId });
+
+    expect((await edit(cat.Pets)).status).toBe(200);
+    expect((await edit(cat.Garden)).status).toBe(200);
+
+    await api('DELETE', `/refunds/${credit}`);
+    expect(rowOf(credit).c).toBe(cat.Garden);
   });
 });

@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { sqlite } from '../db/index.js';
 import { requirePermission, userHasPermission, denyPermission } from '../middleware/permissions.js';
 import { resolveReview } from '../services/reviews.js';
-import { reconcileRefundLinks } from '../services/refundPairing.js';
+import { forgetCopiedCategory, reconcileRefundLinks } from '../services/refundPairing.js';
 import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { unsafeRegexReason } from '../utils/validate.js';
 
@@ -120,6 +120,7 @@ router.post('/', requirePermission('transactions.edit'), (req: Request, res: Res
             // review row is resolved + its notification cleared (keeps the invariant).
             resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
           }
+          forgetCopiedCategory(sqlite, matchIds);
           affected = matchIds.length;
           // A rule can file a paired purchase as a transfer or income, or a credit as a transfer.
           freedMonths = reconcileRefundLinks(sqlite, matchIds);

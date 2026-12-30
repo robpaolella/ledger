@@ -469,6 +469,15 @@ export function linkRefund(
 }
 
 /**
+ * A person refiled these credits: the category a pair copied is now theirs, so Unlink must never
+ * restore over it, even if they later pick the copied category again. Call in the edit's transaction.
+ */
+export function forgetCopiedCategory(sqlite: Database.Database, creditIds: number[]): void {
+  if (creditIds.length === 0) return;
+  sqlite.prepare(`UPDATE refund_links SET category_copied = NULL, review_before = NULL WHERE status = 'linked' AND category_copied IS NOT NULL AND refund_transaction_id IN (${inList(creditIds.length)})`).run(...creditIds);
+}
+
+/**
  * Take a credit back out of its pair. Restores the category pairing replaced
  * (only while the credit still has the one pairing gave it) and, unless `decline`
  * is false, records the pair as declined so Ledger never suggests that purchase
