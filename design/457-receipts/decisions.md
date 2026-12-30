@@ -5,7 +5,7 @@
 - Maker: claude-sonnet-5-5 (Claude Sonnet 5.5), crewmate task for plan part "receipt-plan-design"
 
 ## Status
-**Awaiting Robert's approval.** Nothing here is approved until Robert says so; the build screens (part 6) do not start before then.
+**Approved by Robert's merge of PR #458** (revision 1, final version 3b67aa0), with one held-back part: the AI receipt reader Settings card. Calls 1 and 3 were answered as drawn. Calls 4, 5, 6, 8 and 9 are settled by the accepted plan. See Approval.
 
 ## Choices made in the design that the plan did not settle
 Each is open for Robert to change; the default shown is what the prototype draws.
@@ -34,7 +34,23 @@ Each is open for Robert to change; the default shown is what the prototype draws
 ## What was not done
 - No independent critique by a model from another company was run (none available to this task). Robert's own review is the gate; the conductor may add one.
 - No picture-for-picture comparison with live pages: these screens do not exist yet.
-- Screenshots in `screenshots/all` have the prototype bar hidden; `screenshots/approved` will be copied from them when Robert approves.
+- Screenshots in `screenshots/all` have the prototype bar hidden; `screenshots/approved` holds the copies of them that Robert approved, with its checklist in `screenshots/approved/manifest.json`.
 
 ## Approval
-Robert's approval is recorded here when given: (pending)
+Robert merged PR #458 into `package/457-receipts` on the merge card for its final version (3b67aa0, merged as b28e066). The record treats that merge as the design approval.
+
+Robert's answers, given on the approval card for PR #463:
+- Call 1, where Receipts lives: its own sidebar page after Import, as drawn. Phone: in the menu drawer, with a camera button in the header.
+- Call 3, receipt screen: a page, picture on the left and the read details and match on the right, stacked on phone, as drawn.
+
+Settled by the accepted plan (LEDG-41), not by a separate answer:
+- Call 2, inbox layout: the groups and Status filter replaced the four-tab grid after Robert's first look and his phone feedback.
+- Call 4, desktop adds files with no webcam: the plan takes photos on the phone and files from a computer.
+- Call 5, several files become separate receipts unless combined: the merged intake defaults to one receipt per file.
+- Call 6, two charges that fit with none preselected: matching never attaches on amount alone and refuses ties.
+- Call 8, Receipts panel for people who can edit transactions: the plan says Edit transactions covers matching and correcting.
+- Call 9, delete: the plan lets the uploader or anyone with Delete transactions delete; admin and owner already hold that permission.
+- Item categories without AI: the plan says items wait for the person's pick when no AI is set up.
+
+Held back:
+- The AI receipt reader Settings card (12 pictures in `screenshots/approved/manifest.json`, `excluded`). Its wording predates the approved reader choice: a built-in reader for everyone, with an optional local model for items. It is not approved until its wording matches.
