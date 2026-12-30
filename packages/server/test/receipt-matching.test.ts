@@ -721,6 +721,14 @@ describe('what has to agree', () => {
     const hr = receipt({ date: '2026-12-17', total: held.total, tender: held.tender, cardCharge: held.cardCharge, digits: held.cardLastFour });
     run();
     expect(matchOf(hr)?.t).toBe(holder);
+    // The same slip with a card that names no brand links the exact charge too.
+    charge(a, '2026-12-12', 6, 'SAMPLE TACOS');
+    const heldBare = charge(a, '2026-12-12', 51, 'SAMPLE TACOS');
+    const unbranded = parseReceiptText(['SAMPLE TACOS', '12/12/2026', 'BREAD 45.00 N', 'GIFT CARD HOLDER 6.00', 'AMOUNT DUE 51.00', 'CARD ****1111 51.00'].join('\n'));
+    expect(unbranded.items.map((i) => i.description)).toEqual(['BREAD', 'GIFT CARD HOLDER']);
+    const unbrandedReceipt = receipt({ date: '2026-12-12', total: unbranded.total, tender: unbranded.tender, cardCharge: unbranded.cardCharge, digits: unbranded.cardLastFour });
+    run();
+    expect(matchOf(unbrandedReceipt)?.t).toBe(heldBare);
     // A gift payment, its authorization line and its card detail before a closing TOTAL DUE leave only the taco as an item and match no bank charge.
     charge(a, '2026-12-08', 30, 'SAMPLE TACOS');
     const closing = parseReceiptText(['SAMPLE TACOS', '12/08/2026', 'TACO 30.00 N', 'GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'TOTAL DUE 0.00'].join('\n'));
