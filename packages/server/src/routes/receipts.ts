@@ -277,12 +277,12 @@ router.get('/settings', (_req: Request, res: Response) => {
   res.json({ data: { matchAuto: autoMatchOn(sqlite) } });
 });
 
-// PUT /api/receipts/settings { matchAuto } — "Match receipts automatically"; off stops attaching by itself, nothing else
+// PUT /api/receipts/settings { matchAuto } — receipts are attached by a person's pick only, so turning automatic matching on is refused
 router.put('/settings', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   const { matchAuto } = (req.body ?? {}) as { matchAuto?: unknown };
   if (typeof matchAuto !== 'boolean') return res.status(400).json({ error: 'matchAuto must be true or false' });
-  setConfig(sqlite, MATCH_AUTO_KEY, matchAuto ? '1' : '0');
-  if (matchAuto) matchReceiptsQuietly(sqlite);
+  if (matchAuto) return res.status(409).json({ error: 'Receipts are attached when you pick the charge; automatic matching is not available.' });
+  setConfig(sqlite, MATCH_AUTO_KEY, '0');
   res.json({ data: { matchAuto: autoMatchOn(sqlite) } });
 });
 

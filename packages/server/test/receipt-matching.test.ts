@@ -102,6 +102,8 @@ beforeEach(() => {
   db = fixture();
   handle.current = db;
   nextAccount = 1;
+  // The rules below describe the matcher when automatic attaching is switched on; by default it is off.
+  setConfig(db, MATCH_AUTO_KEY, '1');
 });
 
 describe('a first wallet receipt', () => {
@@ -1282,6 +1284,31 @@ describe('what has to agree', () => {
     expect(suggestionsFor(db, r)).toHaveLength(1);
     setConfig(db, MATCH_AUTO_KEY, '1');
     expect(run().matched).toBe(1);
+  });
+});
+
+describe('confirmation for every receipt', () => {
+  // Captain's direction (LEDG-69): nothing attaches or teaches a card number by itself; a person's pick does, and Undo still works.
+  it('leaves a perfect wallet receipt for a pick, keeps AI-only digits out of what a pick teaches, and undoes a pick', () => {
+    db.prepare("DELETE FROM app_config WHERE key = ?").run(MATCH_AUTO_KEY);
+    const visa = account('Sample Visa', '1111');
+    const t = charge(visa, '2026-12-19', 25.7, 'AplPay TST* SAMPLE TACOS');
+    const r = receipt({ digits: '6650', wallet: 'APPLE PAY' });
+    const guess = receipt({ date: '2026-12-18', total: 31.4, digits: '2222', tender: null });
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'ai')").run(guess);
+    const guessCharge = charge(visa, '2026-12-18', 31.4, 'SAMPLE TACOS');
+    expect(run()).toMatchObject({ matched: 0 });
+    expect(matchOf(r)).toBeUndefined();
+    expect(evidenceOf(r)).toBeUndefined();
+    expect(suggestionsFor(db, r)).toMatchObject([{ transactionId: t }]);
+    expect(stageOf(db, r, { today: TODAY })).toMatchObject({ stage: 'needs', reason: 'pick' });
+    expect(attachReceipt(db, guess, guessCharge, { by: 'manual' })).toMatchObject({ ok: true });
+    expect(evidenceOf(guess)).toBeUndefined();
+    expect(attachReceipt(db, r, t, { by: 'manual' })).toMatchObject({ ok: true });
+    expect(evidenceOf(r)).toMatchObject({ a: visa, d: '6650', how: 'picked' });
+    expect(unmatchReceipt(db, r)).toBe(true);
+    expect(matchOf(r)).toBeUndefined();
+    expect(evidenceOf(r)).toBeUndefined();
   });
 });
 

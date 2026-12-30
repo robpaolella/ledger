@@ -299,9 +299,13 @@ describe('receipt matching when a bank save brings a charge', () => {
   // Intent (LEDG-41 receipt-matching; review of LEDG-45): a receipt read before its charge posted attaches
   // when the charge first arrives through any bank save, including a retry or the Import tab. Each
   // test starts with the charge absent, so only the save can have matched it.
-  const waitingReceipt = () => Number(db.prepare(`
+  // Automatic attaching is off unless switched on; these tests cover when it runs once it is on.
+  const waitingReceipt = () => {
+    db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('receipts.match_auto', '1')").run();
+    return Number(db.prepare(`
     INSERT INTO receipts (state, read_status, store_name, purchase_date, total, tender) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1, 'card')
   `).run().lastInsertRowid);
+  };
   const payload = { transactions: [{ simplefinId: 'sf-hw-1', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] };
 
   it('attaches the waiting receipt when the charge is first saved, even though the charge opens its own Review item', async () => {
@@ -360,6 +364,7 @@ describe('API', () => {
   });
 
   it('matches a waiting receipt when the Import tab commits its charge', async () => {
+    db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('receipts.match_auto', '1')").run();
     const receipt = Number(db.prepare(`
       INSERT INTO receipts (state, read_status, store_name, purchase_date, total, tender) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1, 'card')
     `).run().lastInsertRowid);

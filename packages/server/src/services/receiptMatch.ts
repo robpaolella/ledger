@@ -30,7 +30,12 @@ export const NO_CHARGE_YET_DAYS = 14;
 export const LOOK_FOR_DAYS = 60;
 const AMOUNT_EPS = 0.005;
 
-export const autoMatchOn = (sqlite: Database.Database): boolean => getConfig(sqlite, MATCH_AUTO_KEY) !== '0';
+/** LEDG-69 (captain's direction): every receipt waits for a person's pick, so automatic attaching is off unless the stored setting is '1'; nothing in the app sets it. */
+export const autoMatchOn = (sqlite: Database.Database): boolean => getConfig(sqlite, MATCH_AUTO_KEY) === '1';
+
+/** Digits only the optional AI model supplied are a hint: a person's pick never saves them as the card's verified number. */
+const verifiedDigits = (sqlite: Database.Database, r: ReceiptRow): string | null =>
+  sqlite.prepare("SELECT 1 FROM receipt_fields WHERE receipt_id = ? AND name = 'cardLastFour' AND source = 'ai'").get(r.id) ? null : r.card_last_four;
 
 const DAY = 86_400_000;
 const dayNumber = (ymd: string): number => Math.floor(Date.parse(`${ymd}T00:00:00Z`) / DAY);
@@ -339,8 +344,9 @@ export function attachReceipt(
     // A person choosing this charge again lifts an earlier Undo of the same pair.
     if (opts.by === 'manual') sqlite.prepare('DELETE FROM receipt_match_rejections WHERE receipt_id = ? AND transaction_id = ?').run(receiptId, txnId);
 
-    const recorded = recordEvidence(sqlite, { receiptId, accountId: t.account_id, digits: r.card_last_four, brand: r.card_brand, how });
-    rememberDecision(sqlite, receiptId, how, r.card_last_four);
+    const digits = verifiedDigits(sqlite, r);
+    const recorded = recordEvidence(sqlite, { receiptId, accountId: t.account_id, digits, brand: r.card_brand, how });
+    rememberDecision(sqlite, receiptId, how, digits);
     const noted = recorded && card === 'new';
     // A charge that already has a Review row, open or resolved, keeps it untouched: the match is then listed by pendingLooks alone.
     if (opts.by === 'auto' && !sqlite.prepare('SELECT 1 FROM transaction_reviews WHERE transaction_id = ?').get(txnId)) {
@@ -443,12 +449,13 @@ export function refreshEvidence(sqlite: Database.Database, receiptId: number, op
     if (row.none === 1) { sqlite.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(receiptId); return; }
     // Strength belongs to the digits it was about: evidence or a pick for other digits is not carried to these.
     // An explicit account choice stays, but a number nobody verified is only learned.
-    const kept = row.how && row.seen_digits === r.card_last_four ? row.how : null;
-    const decided = row.decision && row.decision_digits === r.card_last_four ? row.decision : null;
+    const digits = verifiedDigits(sqlite, r);
+    const kept = row.how && row.seen_digits === digits ? row.how : null;
+    const decided = row.decision && row.decision_digits === digits ? row.decision : null;
     // Only the event of a person typing the digits is typing; a field that was typed earlier does not turn a later account move or save into one.
     const how = opts.typedEdit ? 'typed' : kept ?? decided ?? 'auto';
     // Stored strength keeps its evidence valid; only a person typing digits now is a new decision that may lift a refusal another receipt recorded.
-    recordEvidence(sqlite, { receiptId, accountId: row.account_id, digits: r.card_last_four, brand: r.card_brand, how, liftRefusal: !!opts.typedEdit });
+    recordEvidence(sqlite, { receiptId, accountId: row.account_id, digits, brand: r.card_brand, how, liftRefusal: !!opts.typedEdit });
   })();
 }
 

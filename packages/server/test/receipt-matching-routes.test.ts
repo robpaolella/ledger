@@ -78,7 +78,7 @@ afterAll(() => {
 
 beforeEach(() => {
   sqlite.exec('DELETE FROM receipt_matches; DELETE FROM receipt_match_rejections; DELETE FROM receipt_card_refusals; DELETE FROM receipts; DELETE FROM transaction_reviews; DELETE FROM transactions;');
-  sqlite.prepare("DELETE FROM app_config WHERE key = 'receipts.match_auto'").run();
+  sqlite.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('receipts.match_auto', '1')").run();
 });
 
 describe('who may do what', () => {
@@ -168,7 +168,8 @@ describe('when a charge or a setting changes', () => {
     }
   });
 
-  it('stops attaching by itself while Match receipts automatically is off, and catches up when it is turned back on', async () => {
+  it('stops attaching by itself when automatic matching is switched off, refuses to switch it on, and leaves the charge to a person\'s pick', async () => {
+    // Captain's direction (LEDG-69): every receipt waits for confirmation, so the setting can only be turned off.
     const { commitImport } = await import('../src/services/importCommit.js');
     const category = (sqlite.prepare('SELECT id FROM categories LIMIT 1').get() as { id: number }).id;
     const r = receipt({ digits: null });
@@ -177,8 +178,12 @@ describe('when a charge or a setting changes', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
     expect((await call('editor', 'GET', `/api/receipts/${r}/candidates`)).body.data).toHaveLength(1); // still offered to a person
 
-    expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: true })).body.data).toEqual({ matchAuto: true });
-    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 1 });
+    expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: true })).status).toBe(409);
+    expect((await call('viewer', 'GET', '/api/receipts/settings')).body.data).toEqual({ matchAuto: false });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    const t = (sqlite.prepare('SELECT id FROM transactions ORDER BY id DESC LIMIT 1').get() as { id: number }).id;
+    expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(200);
+    expect(sqlite.prepare('SELECT matched_by AS by FROM receipt_matches').get()).toEqual({ by: 'manual' });
     expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: 'yes' })).status).toBe(400);
   });
 
