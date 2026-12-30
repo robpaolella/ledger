@@ -1024,6 +1024,7 @@ export default function TransactionsPage() {
   };
 
   // Inline/panel edit — rebuilds the txn body (preserving splits) and PUTs.
+  const saveSeq = useRef(0);
   const updateTxnField = async (t: Transaction, changes: { description?: string; merchant?: string; categoryId?: number; date?: string; note?: string | null; amount?: number }) => {
     const isSplit = !!(t.splits && t.splits.length > 0);
     let newAmount = t.amount;
@@ -1041,37 +1042,30 @@ export default function TransactionsPage() {
       body.splits = t.splits!.map((s) => ({ id: s.id, categoryId: s.categoryId, amount: s.amount, merchant: s.merchant?.name, note: s.note }));
       body.amount = t.amount;
     } else {
+      // Send only what the person changed: a category the drawer still shows from before a
+      // pending save would otherwise be written back over what the server restored.
       const categoryId = changes.categoryId ?? t.category?.id ?? null;
       const catType = categories.find((c) => c.id === categoryId)?.type ?? t.category?.type ?? 'expense';
       if (changes.amount !== undefined) {
         // Entered (display) amount → stored sign from category, preserving the
         // user's entered sign so refunds/reversals survive.
         newAmount = catType === 'income' ? -changes.amount : changes.amount;
+        body.amount = newAmount;
       }
       // A category-only change is a relabel, not a re-sign: the stored sign
-      // already encodes money direction (positive = out, negative = in)
-      // independent of category, so the amount is left untouched. This keeps
-      // refunds/reversals/withdrawals intact when recategorized.
-      body.categoryId = categoryId;
-      body.amount = newAmount;
+      // already encodes money direction independent of category.
+      if (changes.categoryId !== undefined) body.categoryId = changes.categoryId;
     }
     try {
       await apiFetch(`/transactions/${t.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       setEditCell(null); setCellSearch('');
       if (changes.merchant !== undefined) loadMerchants(); // pick up any newly-created merchant
-      // Merge the committed change into the open panel LOCALLY (no refetch) so an
-      // in-progress edit the user may have started in another field isn't
-      // clobbered by a whole-panel reseed.
+      // Show what the person just typed at once; the category and Review state come from the saved
+      // row below, because a save can also restore a category or open or close a Review item.
+      const seq = ++saveSeq.current;
       if (detail && detail.id === t.id) {
-        const newCat = (!isSplit && changes.categoryId != null)
-          ? categories.find((c) => c.id === changes.categoryId)
-          : undefined;
         setDetail((prev) => {
           if (!prev || prev.id !== t.id) return prev;
-          // The server resolves an open review when the category actually changes
-          // (or on any split save) — mirror that here so the panel's Review section
-          // doesn't stay stale after categorizing a flagged transaction.
-          const reviewResolved = isSplit || (changes.categoryId != null && changes.categoryId !== prev.category?.id);
           return {
             ...prev,
             amount: isSplit ? prev.amount : newAmount,
@@ -1081,25 +1075,21 @@ export default function TransactionsPage() {
             merchant: changes.merchant !== undefined
               ? (changes.merchant.trim() ? { id: prev.merchant?.id ?? -1, name: changes.merchant.trim() } : null)
               : prev.merchant,
-            category: (!isSplit && changes.categoryId != null)
-              ? (newCat ? { id: newCat.id, groupName: newCat.group_name, subName: newCat.sub_name, displayName: newCat.display_name, type: newCat.type } : null)
-              : prev.category,
-            needsReview: reviewResolved ? false : prev.needsReview,
-            review: reviewResolved ? null : prev.review,
           };
         });
-      }
-      // A pair can break or a question open on the server as a side effect of this save: take the
-      // saved category and Review state, leaving the fields the person may be typing in alone.
-      if (detail && detail.id === t.id) {
         try {
           const saved = (await apiFetch<{ data: Transaction }>(`/transactions/${t.id}`)).data;
-          setDetail((prev) => (prev && prev.id === t.id ? {
-            ...prev, amount: saved.amount, category: saved.category, needsReview: saved.needsReview,
-            confidence: saved.confidence, review: saved.review, refundQuestion: saved.refundQuestion,
-          } : prev));
+          // Saves are applied in the order they were made: a newer save will bring its own state.
+          if (seq === saveSeq.current) {
+            setDetail((prev) => (prev && prev.id === t.id ? {
+              ...prev, amount: saved.amount, category: saved.category, needsReview: saved.needsReview,
+              confidence: saved.confidence, review: saved.review, refundQuestion: saved.refundQuestion,
+            } : prev));
+          }
         } catch { /* the list reload below still refreshes the rows */ }
       }
+      loadReviewCount();
+      window.dispatchEvent(new CustomEvent('reviews-changed'));
       await loadTransactions();
       // Offer to learn a durable merchant→category rule when the category changed —
       // unless the user has muted suggestions for this merchant.

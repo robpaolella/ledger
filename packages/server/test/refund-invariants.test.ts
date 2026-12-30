@@ -446,6 +446,21 @@ describe('every credit on an edited purchase is rechecked', () => {
     expect(catOf(c2)).toBe(cat.Misc);
   });
 
+  it('a note saved after an over-cap amount edit, sending only the note, leaves the restored category and Review alone', async () => {
+    const p = add('visa', '2026-09-01', 'NOTE SHOP', 60, 'Furnishings');
+    const c = add('visa', '2026-09-05', 'NOTE SHOP', -30, null);
+    svc.linkRefund(sqlite, { creditId: c, purchaseId: p, by: 'manual' });
+    expect(catOf(c)).toBe(cat.Furnishings);
+    expect((await api('PUT', `/transactions/${c}`, { amount: -90 })).status).toBe(200);
+    expect(linkCount(c)).toBe(0);
+    expect(catOf(c)).toBeNull();
+    expect(review(c)?.status).toBe('open');
+    expect((await api('PUT', `/transactions/${c}`, { note: 'called the store' })).status).toBe(200);
+    expect(catOf(c)).toBeNull();
+    expect(review(c)?.status).toBe('open');
+    expect(sqlite.prepare('SELECT note FROM transactions WHERE id = ?').get(c)).toEqual({ note: 'called the store' });
+  });
+
   it('a credit moved to a transfer category loses its pair', async () => {
     const transferCat = (sqlite.prepare("SELECT id FROM categories WHERE type = 'transfer' LIMIT 1").get() as { id: number }).id;
     const p = add('visa', '2026-09-01', 'LAMP CO', 45, 'Furnishings');
