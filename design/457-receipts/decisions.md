@@ -5,7 +5,7 @@
 - Maker: claude-sonnet-5-5 (Claude Sonnet 5.5), crewmate task for plan part "receipt-plan-design"
 
 ## Status
-**Approved by Robert** (revision 1, as recorded under Approval). The build screens (part 6) may start from this design.
+**Approved by Robert's merge of PR #458** (revision 1, final version 3b67aa0), with exclusions. Not approved: the AI receipt reader Settings card, the Receipts panel location (call 8), the desktop add drop zone (call 4), several files (call 5) and the two-charge pick (call 6). Calls 1, 3 and 9 are also unanswered. See Approval.
 
 ## Choices made in the design that the plan did not settle
 Each is open for Robert to change; the default shown is what the prototype draws.
@@ -37,4 +37,10 @@ Each is open for Robert to change; the default shown is what the prototype draws
 - Screenshots in `screenshots/all` have the prototype bar hidden; `screenshots/approved` holds the copies of them that Robert approved, with its checklist in `screenshots/approved/manifest.json`.
 
 ## Approval
-Robert approved revision 1 by merging PR #458 into `package/457-receipts` on the merge card for its final version (3b67aa0, merged as b28e066). That merge is the approval, as it was for the Contributions design. The nine calls above stand as drawn, since the approval was given on the design as shown.
+Robert merged PR #458 into `package/457-receipts` on the merge card for its final version (3b67aa0, merged as b28e066). The record treats that merge as the design approval.
+
+What the records settle, and what they do not:
+- Settled by Robert's review: the inbox layout (call 2), which changed after his first look and his phone feedback.
+- Settled by the approved plan (LEDG-41): the two Settings switches, and the item category pick when no AI is set up. The plan lets the uploader or anyone with Delete transactions delete; the design also gives admin and owner that right, which the plan does not mention (call 9).
+- Conflict: the AI receipt reader Settings card needs a vision model. LEDG-41's approved reader choice is a built-in reader for everyone, with a local model optional for items. The card is excluded from the approved set until resolved.
+- Not answered by any record: calls 1, 3, 4, 5, 6, 8 and 9. Calls 4, 5, 6 and 8 are excluded from `screenshots/approved/manifest.json`. Calls 1, 3 and 9 are not excluded state by state, because they cross many states; they need Robert's answer.
