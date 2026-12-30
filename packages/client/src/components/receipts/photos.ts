@@ -23,7 +23,8 @@ export async function checkPhoto(file: File): Promise<Shot> {
     const scale = Math.min(1, 1000 / Math.max(image.width, image.height));
     const preview = canvas(image.width * scale, image.height * scale);
     context(preview).drawImage(image, 0, 0, preview.width, preview.height);
-    const strip = canvas(preview.width, preview.height * 0.075);
+    // Leave a little leading above the two baseline rows so the first line is readable.
+    const strip = canvas(preview.width, preview.height * 0.09);
     context(strip).drawImage(preview, 0, preview.height - strip.height, strip.width, strip.height, 0, 0, strip.width, strip.height);
     const s = Math.min(1, 320 / image.width, 640 / image.height);
     const sample = canvas(image.width * s, image.height * s);

@@ -30,6 +30,7 @@ export default function FileReview({ initial, close, save }: { initial: File[][]
       {g.length > 1 && <Button variant="ghost" size="row" onClick={() => { setGroups(groups.flatMap((item, j) => j === i ? item.map(f => [f]) : [item])); setSelected([]); }}>Separate</Button>}
       <Button iconOnly variant="ghost" aria-label={`Remove ${g.map(f => f.name).join(', ')}`} onClick={() => { if (groups.length === 1) close(); else { setGroups(groups.filter((_, j) => i !== j)); setSelected([]); } }}>{ICON.x}</Button>
     </div>)}</div>
-    {groups.length > 1 && <InlineNotification type={overLimit ? 'warning' : 'info'} className="mt-3" message={overLimit ? `A receipt can have up to ${MAX_PAGES} pages.` : 'Two of these are pages of the same receipt? Select both and choose Combine into one receipt.'} />}
+    {overLimit ? <InlineNotification type="warning" className="mt-3" message={`A receipt can have up to ${MAX_PAGES} pages.`}/> : groups.length > 1 &&
+      <div className="mt-3 flex items-start gap-2 rounded-md border border-line bg-surface-2 p-3 text-sm text-content-2"><span aria-hidden="true" className="mt-1 shrink-0">{ICON.link}</span><p>Two of these are pages of the same receipt? Select both and choose <strong className="text-content">Combine into one receipt</strong>.</p></div>}
   </ResponsiveModal>;
 }

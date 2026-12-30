@@ -78,6 +78,10 @@ async function main() {
     await entry(local); await btn('Take photo Ledger shows you how. Long receipts go in sections.').click(); await btn('Long receipt').click();
     await btn('Take photo').click(); await page.getByRole('button',{name:/^Use (section|anyway)$/}).click();
     await page.getByAltText('Bottom lines of the preceding section').waitFor(); await page.waitForFunction(()=>document.querySelector('video')?.readyState >= 2); await page.getByText('Finish when TOTAL and the card line are in',{exact:true}).waitFor(); await shot('phone-live-overlap');
+    assert.equal(await btn('Long receipt').getAttribute('aria-pressed'),'true','Keep modes visible after the first section');
+    await btn('One photo').click(); await page.getByRole('dialog',{name:'Switch to One photo?'}).waitFor(); await shot('phone-switch-confirm');
+    await btn('Keep sections').click(); await page.getByAltText('Bottom lines of the preceding section').waitFor();
+    await page.waitForFunction(()=>document.querySelector('video')?.srcObject?.getVideoTracks()[0]?.readyState==='live');
     const second = await page.locator('video').evaluateHandle(v=>v.srcObject?.getVideoTracks()[0]); await btn('Review').click();
     assert.equal(await second.evaluate(t=>t?.readyState),'ended'); await btn('Close').click();
     await shot('phone-keep-draft'); await btn('Continue review').click(); await page.getByRole('dialog',{name:'One receipt, 1 section'}).waitFor();
@@ -112,6 +116,10 @@ async function main() {
       await page.getByAltText('Photo to check').waitFor(); await page.getByRole('button',{name:/^Use (section|anyway)$/}).click();
     }
     await pickNative(sections[0]); await page.getByAltText('Bottom lines of section 1').waitFor(); await shot('phone-dark-coach-overlap');
+    await btn('Long receipt').click(); assert.equal(await btn('Long receipt').getAttribute('aria-pressed'),'true');
+    await btn('One photo').click(); await btn('Discard and switch').click(); await btn('Confirm discard?').click();
+    assert.equal(await btn('One photo').getAttribute('aria-pressed'),'true'); assert.equal(await btn('Review 1 section').count(),0);
+    await btn('Long receipt').click(); await pickNative(sections[0]);
     await pickNative(sections[1]); await pickNative(sections[2]); await btn('Review 3 sections').click();
     const thumbnails=()=>page.locator('ol img').evaluateAll(imgs=>imgs.map(i=>i.src)); const [top,middle,last]=await thumbnails();
     await btn('Move section 3 up').click(); assert.deepEqual(await thumbnails(),[top,last,middle]); await btn('Move section 2 down').click(); assert.deepEqual(await thumbnails(),[top,middle,last]); await btn('Retake section 2').click();
@@ -122,12 +130,26 @@ async function main() {
     assert.deepEqual(await read(long.receipts[0].id),[[0,430,false],[1,433,false],[2,432,false]]);
     await page.setViewportSize(desktop); await entry(http); assert.equal(await btn('Take photo').count(),0); await shot('desktop-dark-entry'); await btn('Close').click();
     await page.getByTitle(dark ? 'Dark mode' : 'Light mode',{exact:true}).click(); await entry(http); await shot('desktop-light-entry');
+    const posts=[]; page.on('request',r=>{if(r.url().endsWith('/api/receipts') && r.method()==='POST') posts.push(r);});
     const [chooser]=await Promise.all([page.waitForEvent('filechooser'),btn('Choose files').click()]);
     await chooser.setFiles(['image-only.pdf','sample.heic','target-blurred.jpg'].map(n=>path.join(path.dirname(fixture),n)));
     await page.locator('label').filter({hasText:'image-only.pdf'}).click(); await page.locator('label').filter({hasText:'sample.heic'}).click();
-    assert.equal(await page.getByRole('checkbox',{checked:true}).count(),2); await btn('Combine into one receipt').click(); await shot('desktop-grouped-files');
+    assert.equal(await page.getByRole('checkbox',{checked:true}).count(),2); await btn('Combine into one receipt').click(); await btn('Separate').click();
+    assert.equal(await page.getByRole('checkbox').count(),3);
+    await page.locator('label').filter({hasText:'image-only.pdf'}).click(); await page.locator('label').filter({hasText:'sample.heic'}).click(); await btn('Combine into one receipt').click();
+    await page.locator('label').filter({hasText:'target-blurred.jpg'}).locator('img').evaluate(i=>i.decode()); await shot('desktop-grouped-files');
+    assert.equal(posts.length,0,'Choosing, grouping and separating must not upload anything before Add');
     const batches=[]; page.on('response',r=>{if(r.url().endsWith('/api/receipts') && r.request().method()==='POST') batches.push(r.json());});
-    await btn('Add 2 receipts').click(); await page.getByText('2 receipts added. Reading them now.').waitFor(); const stored=await Promise.all(batches);
+    let sendLast; const lastAllowed=new Promise(resolve=>{sendLast=resolve;}); let uploads=0;
+    await page.route('**/api/receipts',async route=>{if(route.request().method()==='POST' && ++uploads===2) await lastAllowed; await route.continue();});
+    await btn('Add 2 receipts').click();
+    try {
+      const list=page.getByRole('list',{name:'Files being added'}); await list.getByText('Uploaded · reading',{exact:false}).waitFor();
+      assert.equal(await list.getByRole('progressbar').count(),2);
+      assert.equal(await list.getByRole('progressbar',{name:'Upload progress: image-only.pdf, sample.heic'}).getAttribute('value'),'100');
+      await list.getByText('target-blurred.jpg',{exact:true}).waitFor(); await shot('desktop-upload-progress');
+    } finally {sendLast();}
+    await page.getByText('2 receipts added. Reading them now.').waitFor(); const stored=await Promise.all(batches);
     assert.deepEqual(stored.map(r=>r.data.receipts[0].files.map(f=>f.kind)),[['pdf','jpeg'],['jpeg']]);
     await entry(http); await page.locator('input[aria-label="Receipt files"]').setInputFiles(path.join(path.dirname(fixture),'sample.heic')); await btn('Add 1 receipt').click();
     await page.getByText(/already in Receipts/).waitFor(); console.log('PASS: guided capture, track cleanup, denial, native file input, ordered retake/remove/reorder, persistent pages, themes, grouped PDF/HEIC/JPEG and duplicate refusal.');

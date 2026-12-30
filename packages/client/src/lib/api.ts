@@ -14,10 +14,26 @@ export class ApiError extends Error {
 
 interface FetchOptions extends RequestInit {
   skipAuth?: boolean;
+  onUploadProgress?: (fraction: number) => void;
+}
+
+// fetch has no upload progress events. Only confirmed multipart uploads opt into
+// XHR; they still share the normal auth headers, status handling and error messages.
+function sendForm(url: string, method: string, headers: Record<string, string>, form: FormData, progress: (fraction: number) => void): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.upload.onprogress = e => { if (e.lengthComputable && e.total) progress(e.loaded / e.total); };
+    xhr.upload.onload = () => progress(1);
+    xhr.onload = () => resolve(new Response(xhr.responseText || null, { status: xhr.status }));
+    xhr.onerror = xhr.onabort = xhr.ontimeout = () => reject(new Error('Upload interrupted'));
+    xhr.open(method, url);
+    for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
+    xhr.send(form);
+  });
 }
 
 export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {
-  const { skipAuth, ...fetchOptions } = options;
+  const { skipAuth, onUploadProgress, ...fetchOptions } = options;
 
   const headers: Record<string, string> = {
     ...(fetchOptions.headers as Record<string, string>),
@@ -37,10 +53,10 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
 
   let response: Response;
   try {
-    response = await fetch(`${BASE_URL}${path}`, {
-      ...fetchOptions,
-      headers,
-    });
+    const url = `${BASE_URL}${path}`;
+    response = await (onUploadProgress && fetchOptions.body instanceof FormData
+      ? sendForm(url, fetchOptions.method || 'POST', headers, fetchOptions.body, onUploadProgress)
+      : fetch(url, { ...fetchOptions, headers }));
   } catch (err) {
     const message = networkErrorMessage(err);
     if (message === null) throw err; // a deliberate abort stays an abort

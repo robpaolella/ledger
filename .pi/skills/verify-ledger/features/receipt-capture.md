@@ -8,7 +8,8 @@ transactions the entry should not appear. The standalone entry does not add inbo
    retake, then use it. The advisory light and sharpness checks must never prevent Use anyway.
    Check the camera indicator goes out during review, on leaving the tab, and after Cancel.
    Return to the tab or rotate the phone: the live guide should remain available.
-2. Switch to **Long receipt** before the first shot. Include the store name in section 1;
+2. Switch to **Long receipt** before the first shot. Both modes stay visible after a section.
+   Switch to One photo, keep the sections, then separately confirm a discard and check the new draft is empty. Include the store name in section 1;
    repeat the bottom two lines of each photo at the top of the next. Review three sections,
    move one up/down, retake the middle one, remove/re-add the last. Check both ends before
    **Done, use 1 receipt**. Dismissing review must keep the photos until you confirm discard. Reopen the saved receipt through its signed-in API: one receipt,
@@ -18,7 +19,8 @@ transactions the entry should not appear. The standalone entry does not add inbo
    Refuse live camera permission on a secure origin: Safari/Chrome help, native camera and
    Photos should still be available. The browser or OS controls the actual camera picker.
 4. At 1440×900, drop or choose JPEG, PNG, WebP, HEIC or PDF files. No camera action appears.
-   Select two files to combine; leave a third separate. Add them and verify two receipts.
+   Select two files to combine, separate and recombine; leave a third separate. No upload should start before Add.
+   Add them and verify progress beside each group, followed by two saved receipts.
    Try a duplicate and check that Ledger does not report it as newly added.
 5. Repeat in the other theme. Check sheets, review controls and the success toast.
 

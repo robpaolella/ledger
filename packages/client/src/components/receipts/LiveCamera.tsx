@@ -105,7 +105,7 @@ export default function LiveCamera({ mode, changeMode, shots, retake, unavailabl
       <div aria-live="polite" className="absolute inset-x-2 bottom-2 text-center"><span className="inline-block rounded-full bg-black/80 px-3 py-1.5">{error || (!ready ? 'Opening camera…' : hint || (long ? 'Finish when TOTAL and the card line are in' : 'Hold steady, then tap the shutter'))}</span></div>
     </div>
     <footer className="shrink-0 px-4 pb-3 text-center">
-      {!shots.length && <ModeSwitch mode={mode} change={changeMode} />}
+      <ModeSwitch mode={mode} change={changeMode} />
       <p className="my-2 text-sm">{rule(mode)}</p>
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
         <span className="flex items-center gap-2 text-xs">{shots.length > 0 && <>{shots[shots.length - 1].preview && <img alt="Last section" className="h-11 w-8 rounded-sm object-cover" src={shots[shots.length - 1].preview!}/>} {shots.length} taken</>}</span>

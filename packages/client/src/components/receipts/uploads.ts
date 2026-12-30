@@ -4,14 +4,16 @@ export const MAX_PAGES = 10;
 export const MAX_FILE_BYTES = 15 * 1024 * 1024;
 export const ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf,.heic,.heif';
 export interface UploadResult { ids: number[]; issues: string[]; uncertain?: boolean }
+export interface RowProgress { state: 'waiting' | 'sending' | 'saving' | 'saved' | 'issue'; percent: number }
 interface Stored { receipts: { id: number }[]; refused: { name: string; reason: string }[] }
 
 // One group is one receipt. Partition big groups below the 60 MiB request limit
 // (including multipart headers); append later chunks to the first saved receipt.
-export async function saveReceipts(groups: File[][], progress: (fileCount: number) => void): Promise<UploadResult> {
+export async function saveReceipts(groups: File[][], progress: (index: number, row: RowProgress) => void): Promise<UploadResult> {
   const ids: number[] = [], issues: string[] = [];
-  let count = 0;
-  for (const group of groups) {
+  for (const [index, group] of groups.entries()) {
+    const total = group.reduce((sum, file) => sum + file.size, 0), issuesBefore = issues.length;
+    let confirmedBytes = 0;
     let id: number | undefined;
     for (let i = 0; i < group.length;) {
       const batch: File[] = [];
@@ -23,8 +25,13 @@ export async function saveReceipts(groups: File[][], progress: (fileCount: numbe
       const form = new FormData();
       if (group.length > 1 && !id) form.append('combine', 'true');
       batch.forEach(f => form.append('files', f));
+      const update = (fraction: number) => progress(index, {
+        state: fraction === 1 ? 'saving' : 'sending',
+        percent: total ? Math.floor(100 * (confirmedBytes + bytes * fraction) / total) : 0,
+      });
+      update(0);
       try {
-        const { data } = await apiFetch<{ data: Stored }>(id ? `/receipts/${id}/files` : '/receipts', { method: 'POST', body: form });
+        const { data } = await apiFetch<{ data: Stored }>(id ? `/receipts/${id}/files` : '/receipts', { method: 'POST', body: form, onUploadProgress: update });
         if (!id) { id = data.receipts[0].id; ids.push(id); }
         issues.push(...data.refused.map(r => `${r.name}: ${r.reason}`));
       } catch (e) {
@@ -35,8 +42,9 @@ export async function saveReceipts(groups: File[][], progress: (fileCount: numbe
           return { ids, issues, uncertain: !(e instanceof ApiError) || e.status === 0 || e.status >= 500 };
         }
       }
-      count += batch.length; progress(count);
+      confirmedBytes += bytes;
     }
+    progress(index, { state: issues.length === issuesBefore ? 'saved' : 'issue', percent: 100 });
   }
   return { ids, issues };
 }

@@ -14,8 +14,8 @@ export function FrameDrawing() {
   </svg>;
 }
 
-export function OptionIcon({ kind }: { kind: 'camera' | 'photos' | 'file' }) {
+export function OptionIcon({ kind }: { kind: 'camera' | 'photos' | 'file' | 'download' }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round">
-    {kind === 'camera' ? <><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></> : kind === 'photos' ? <><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.3"/><path d="m4 18 5-5 3 3 4-6 5 7"/></> : <><path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h7"/></>}
+    {kind === 'download' ? <path d="M12 3v12m-5-5 5 5 5-5 M3 15v5h18v-5"/> : kind === 'camera' ? <><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></> : kind === 'photos' ? <><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.3"/><path d="m4 18 5-5 3 3 4-6 5 7"/></> : <><path d="M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h7"/></>}
   </svg>;
 }
