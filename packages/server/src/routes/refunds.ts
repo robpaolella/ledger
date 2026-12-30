@@ -232,17 +232,26 @@ router.post('/:id/dismiss', requirePermission('transactions.edit'), (req: Reques
     const id = txnId(req);
     const credit = sqlite.prepare('SELECT 1 FROM transactions WHERE id = ? AND amount < 0').get(id);
     if (!credit) return res.status(404).json({ error: 'Credit not found' });
-    const verdict = assessCredit(sqlite, id);
-    // Everything offered is declined with it, so the credit is never asked about again.
-    sqlite.transaction(() => {
-      for (const c of verdict?.candidates ?? []) {
+    const seen = (req.body as { candidateIds?: unknown })?.candidateIds;
+    // The checks and the writes share one transaction, so an answer given from a stale view (another tab paired,
+    // dismissed or changed the list) records nothing. Only the displayed purchases are declined; unseen ones stay linkable.
+    const written = sqlite.transaction(() => {
+      const paired = sqlite.prepare("SELECT 1 FROM refund_links WHERE status = 'linked' AND refund_transaction_id = ?").get(id);
+      const asked = sqlite.prepare("SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open' AND reason = ?").get(id, POSSIBLE_REFUND_REASON);
+      if (paired || !asked) return false;
+      const verdict = assessCredit(sqlite, id);
+      const shown = (verdict?.tier === 'excluded' ? [] : verdict?.candidates ?? []).slice(0, MAX_SUGGESTIONS).map((c) => c.id);
+      if (!Array.isArray(seen) || seen.length !== shown.length || !shown.every((c) => seen.includes(c))) return false;
+      for (const c of shown) {
         sqlite.prepare(`
           INSERT INTO refund_links (purchase_transaction_id, refund_transaction_id, amount, linked_by, status)
           VALUES (?, ?, 0, 'manual', 'declined') ON CONFLICT(purchase_transaction_id, refund_transaction_id) WHERE purchase_transaction_id IS NOT NULL DO NOTHING
-        `).run(c.id, id);
+        `).run(c, id);
       }
       dismissCredit(sqlite, id, req.user!.userId);
+      return true;
     })();
+    if (!written) return res.status(409).json({ error: 'This refund question changed. Look at it again first.' });
     checkBudgetExceededForMonths(sqlite, monthOf(id));
     res.json({ data: { id } });
   } catch (err) {

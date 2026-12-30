@@ -11,7 +11,7 @@ import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
 import { validateSplits, saveSplits, resolveLegMerchantId } from '../services/splits.js';
 import { isValidYmd, likeEscape, clampInt } from '../utils/validate.js';
-import { pairNewCredits, reconcileRefundLinks, releaseRefundsOfPurchases, refundFilterSql, refundTags, refundQuestionIds } from '../services/refundPairing.js';
+import { pairNewCredits, forgetCopiedCategory, reconcileRefundLinks, releaseRefundsOfPurchases, refundFilterSql, refundTags, refundQuestionIds } from '../services/refundPairing.js';
 
 const router = Router();
 
@@ -661,6 +661,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           .where(eq(transactions.id, id))
           .run();
         saveSplits(id, splits, merchantId);
+        forgetCopiedCategory(sqlite, [id]);
         resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
       })();
     } else if (categoryId) {
@@ -686,7 +687,10 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           })
           .where(eq(transactions.id, id))
           .run();
-        if (catChanged) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+        if (catChanged) {
+          forgetCopiedCategory(sqlite, [id]);
+          resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+        }
       })();
     } else {
       // No category or splits change — just update other fields
@@ -945,6 +949,7 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
         affected = result.changes;
         // A bulk category assignment resolves each row's open review (atomically).
         if (updates.categoryId) {
+          forgetCopiedCategory(sqlite, ids);
           for (const id of ids) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
         }
         // A new date or category can break a pair; checked in the same commit as the edit.

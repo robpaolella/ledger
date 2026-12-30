@@ -25,6 +25,12 @@ const api = async (method: string, url: string, body?: unknown) => {
   return { status: res.status, body: (await res.json()) as { data?: any; error?: string; total?: number } }; // eslint-disable-line @typescript-eslint/no-explicit-any
 };
 
+// What the drawer does: answer None of these about the suggestions it displayed.
+const dismiss = async (creditId: number) => {
+  const panel = (await api('GET', `/refunds/${creditId}`)).body.data;
+  return api('POST', `/refunds/${creditId}/dismiss`, { candidateIds: (panel?.candidates ?? []).map((c: { id: number }) => c.id) });
+};
+
 function txn(key: string, date: string, text: string, amount: number, categoryName: string | null) {
   id[key] = Number(sqlite.prepare('INSERT INTO transactions (account_id, date, description, bank_description, category_id, merchant_id, amount) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(visa, date, text, text, categoryName ? cat[categoryName] : null, merchants.resolveMerchantId(text, sqlite), amount).lastInsertRowid);
@@ -146,7 +152,7 @@ describe('answering', () => {
     await api('DELETE', `/refunds/${id.nfRefund}`);
     pairNewCredits(sqlite, [id.nfRefund]);
     expect((await api('GET', `/refunds/${id.nfRefund}`)).body.data.state).toBe('question');
-    expect((await api('POST', `/refunds/${id.nfRefund}/dismiss`)).status).toBe(200);
+    expect((await dismiss(id.nfRefund)).status).toBe(200);
     expect(pairNewCredits(sqlite, [id.nfRefund])).toEqual({ paired: 0, asked: 0 });
     expect((await api('GET', `/refunds/${id.nfRefund}`)).body.data).toMatchObject({ state: 'unpaired' });
   });
