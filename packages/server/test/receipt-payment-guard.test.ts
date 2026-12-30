@@ -17,6 +17,7 @@ describe('fail-closed payment check', () => {
     ['two masked card numbers', slip('TOTAL 84.00', 'CARD ****1111 54.00', 'CARD ****2222 30.00')],
     ['a fee on the payment line', slip('TOTAL 86.00', 'VISA ****1111 84.00 SURCHARGE 2.00')],
     ['two priced payments of one brand', slip('TOTAL 84.00', 'VISA ****1111 54.00 VISA 30.00')],
+    ['two equal Visa payments on one row', slip('TOTAL 84.00', 'VISA ****1111 42.00 VISA 42.00')],
     ['a payment word it does not know', slip('TOTAL 84.00', 'PAID BY ZELLO 84.00')],
   ])('sends %s to Needs you', (_name, text) => {
     expect(mixedPaymentCue(text)).not.toBeNull();
@@ -28,6 +29,8 @@ describe('fail-closed payment check', () => {
     ['a phone wallet', slip('TOTAL 84.00', 'APPLE PAY VISA ****1111 84.00')],
     ['the same card printed twice', slip('TOTAL 84.00', 'VISA ****1111 84.00', 'AMOUNT 84.00 VISA ****1111')],
     ['one payment shown twice with its amount', slip('TOTAL 84.00', 'VISA ****1111 84.00', 'AMOUNT 84.00 VISA ****1111')],
+    ['one payment printed twice with the same number', slip('TOTAL 84.00', 'VISA ****1111 84.00', 'VISA ****1111 84.00')],
+    ['a greeting card item beside one card payment', slip('GREETING CARD 4.00 N', 'TOTAL 84.00', 'VISA ****1111 84.00')],
     ['an approval status', slip('TOTAL 84.00', 'DEBIT CARD ****1111 84.00', 'PAYMENT APPROVED')],
     ['a cashier name', slip('CASHIER ANN', 'TOTAL 84.00', 'MASTERCARD ****2222 84.00')],
     ['a service charge that is not on a payment line', slip('SERVICE CHARGE 4.00', 'TOTAL 88.00', 'VISA ****1111 88.00')],

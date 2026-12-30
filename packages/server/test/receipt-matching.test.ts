@@ -1126,6 +1126,19 @@ describe('what has to agree', () => {
     const twoVisa = slip('2026-12-13', ['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 54.00 VISA 30.00']);
     const repeatCharge = charge(visa, '2026-12-14', 93, 'SAMPLE TACOS');
     const repeated = slip('2026-12-14', ['TACO 93.00 N', 'TOTAL 93.00', 'VISA ****1111 93.00', 'AMOUNT 93.00 VISA ****1111']);
+    // Narrower auto (captain's choice): equal amounts are still two payments, digits only the AI model supplied are a hint, and a card item beside one payment is not a second payment.
+    charge(visa, '2026-12-15', 42, 'SAMPLE TACOS');
+    const equalVisa = slip('2026-12-15', ['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 42.00 VISA 42.00']);
+    charge(visa, '2026-12-16', 94, 'SAMPLE TACOS');
+    const aiDigits = receipt({ date: '2026-12-16', total: 94, tender: null, digits: '1111', brand: null });
+    db.prepare("INSERT INTO receipt_fields (receipt_id, name, source) VALUES (?, 'cardLastFour', 'ai')").run(aiDigits);
+    const greeting = slip('2026-12-17', ['GREETING CARD 4.00 N', 'TACO 80.00 N', 'TOTAL 84.00', 'VISA ****1111 84.00']);
+    run();
+    const greetingCharge = charge(visa, '2026-12-17', 84, 'SAMPLE TACOS');
+    expect(matchOf(greeting.id)).toBeUndefined();
+    run();
+    expect(matchOf(greeting.id)?.t).toBe(greetingCharge);
+    for (const none of [equalVisa.id, aiDigits]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
     run();
     for (const none of [noPayment.id, twoVisa.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
     expect(matchOf(plain.id)?.t).toBe(plainCharge);

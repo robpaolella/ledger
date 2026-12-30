@@ -232,9 +232,17 @@ function repeatOf(sqlite: Database.Database, r: ReceiptRow, opts: { matchedOnly:
   return twin?.id ?? null;
 }
 
+/** Digits or an amount that only the optional AI model supplied are a hint, never proof that a card paid: attaching by itself needs the built-in reader's or a person's evidence. */
+function readAsCardPayment(sqlite: Database.Database, r: ReceiptRow): boolean {
+  if (r.tender === 'card' || r.card_brand || r.wallet) return true;
+  const ai = new Set((sqlite.prepare("SELECT name FROM receipt_fields WHERE receipt_id = ? AND source = 'ai'").all(r.id) as { name: string }[]).map((f) => f.name));
+  return (r.card_charge !== null && !ai.has('cardCharge')) || (!!r.card_last_four && !ai.has('cardLastFour'));
+}
+
 /** The charge this receipt would attach to by itself now (null when none, or when anything is as good). */
 function autoPick(sqlite: Database.Database, r: ReceiptRow, ctx: MatchContext, oldest: string): Candidate | null {
   if (repeatOf(sqlite, r, { matchedOnly: true }) !== null) return null;
+  if (!readAsCardPayment(sqlite, r)) return null;
   const pick = bestOf(candidatesFor(sqlite, r, ctx, true));
   if (!pick) return null;
   // Both ways: the charge must not fit another waiting receipt as well. Receipts past the look-back cannot attach, so they cannot rival.
