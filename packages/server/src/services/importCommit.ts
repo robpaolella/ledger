@@ -5,6 +5,7 @@ import { resolveMerchantId } from '../db/merchants.js';
 import { REVIEW_THRESHOLD } from './categorize.js';
 import { flagReview, defaultAssigneeForTxn } from './reviews.js';
 import { checkBudgetExceededForMonths } from './budgetAlerts.js';
+import { pairNewCredits } from './refundPairing.js';
 
 export interface ImportCommitRow {
   date: string; description: string; note?: string;
@@ -91,6 +92,7 @@ export function commitImport(sqlite: Database.Database, input: ImportCommitInput
 
   // Auto-suggested rows carry confidence/source and land in the review queue
   // below the threshold — same contract as bank sync.
+  const creditIds: number[] = [];
   const insertAll = sqlite.transaction(() => {
     let count = 0;
     for (const t of txns) {
@@ -113,6 +115,7 @@ export function commitImport(sqlite: Database.Database, input: ImportCommitInput
         categorize_source: hasSplits || conf == null ? null : (t.source ?? null),
       }).run();
       const txnId = Number(result.lastInsertRowid);
+      if (t.amount < 0) creditIds.push(txnId);
 
       if (hasSplits) {
         for (const s of t.splits!) {
@@ -143,7 +146,10 @@ export function commitImport(sqlite: Database.Database, input: ImportCommitInput
     return { ok: false, status: 500, error: IMPORT_FAILED_MESSAGE };
   }
 
-  // Imported spending may push categories over budget (internally try/catch).
+  // Credits that refund an earlier purchase are paired or asked about once they are safely stored.
+  pairNewCredits(sqlite, creditIds);
+
+  // Imported spending may push categories over budget (internally try/catch); the credits' final categories count.
   checkBudgetExceededForMonths(sqlite, txns.map((t) => t.date.slice(0, 7)));
 
   return { ok: true, imported: count };

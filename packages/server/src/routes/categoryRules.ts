@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import { sqlite } from '../db/index.js';
 import { requirePermission, userHasPermission, denyPermission } from '../middleware/permissions.js';
 import { resolveReview } from '../services/reviews.js';
+import { reconcileRefundLinks } from '../services/refundPairing.js';
+import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { unsafeRegexReason } from '../utils/validate.js';
 
 const router = Router();
@@ -81,6 +83,7 @@ router.post('/', requirePermission('transactions.edit'), (req: Request, res: Res
     }
 
     let affected = 0;
+    let freedMonths: string[] = [];
     const run = sqlite.transaction(() => {
       // A merchant already has a rule? Replace it so "always categorize X" stays single + current.
       if (matchType === 'merchant') {
@@ -118,10 +121,13 @@ router.post('/', requirePermission('transactions.edit'), (req: Request, res: Res
             resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
           }
           affected = matchIds.length;
+          // A rule can file a paired purchase as a transfer or income, or a credit as a transfer.
+          freedMonths = reconcileRefundLinks(sqlite, matchIds);
         }
       }
     });
     run();
+    if (freedMonths.length) checkBudgetExceededForMonths(sqlite, freedMonths);
 
     res.status(201).json({ data: { affected } });
   } catch (err) {

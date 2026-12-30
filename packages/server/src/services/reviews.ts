@@ -44,7 +44,7 @@ export function uncategorizedTotals(
   `).get(...(owner ? [start, end, owner] : [start, end])) as UncategorizedTotals;
 }
 
-export type ReviewReason = 'auto_uncategorized' | 'auto_low_confidence' | 'manual';
+export type ReviewReason = 'auto_uncategorized' | 'auto_low_confidence' | 'manual' | 'possible_refund';
 
 /**
  * ONE aggregate notification per user ("N transactions assigned to you need
@@ -83,8 +83,10 @@ export function flagReview(
 ): void {
   const { txnId, reason, flaggedBy = null, assigneeId = null, note = null } = opts;
   const prior = sqlite.prepare(
-    "SELECT assignee_id, status FROM transaction_reviews WHERE transaction_id = ?",
-  ).get(txnId) as { assignee_id: number | null; status: string } | undefined;
+    "SELECT assignee_id, status, reason FROM transaction_reviews WHERE transaction_id = ?",
+  ).get(txnId) as { assignee_id: number | null; status: string; reason: string } | undefined;
+  // An open refund question is its own item: a later flag must not overwrite it.
+  if (prior?.status === 'open' && prior.reason === 'possible_refund' && reason !== 'possible_refund') return;
   sqlite.prepare(`
     INSERT INTO transaction_reviews (transaction_id, status, reason, assignee_id, note, flagged_by, resolved_by, resolved_at)
     VALUES (?, 'open', ?, ?, ?, ?, NULL, NULL)
@@ -142,10 +144,15 @@ export function isUncategorized(sqlite: Database.Database, txnId: number): boole
  */
 export function resolveReview(
   sqlite: Database.Database,
-  opts: { txnId: number; resolvedBy?: number | null },
+  opts: { txnId: number; resolvedBy?: number | null; answered?: boolean },
 ): boolean {
-  const { txnId, resolvedBy = null } = opts;
-  if (isUncategorized(sqlite, txnId)) {
+  const { txnId, resolvedBy = null, answered = false } = opts;
+  // A "Possible refund" question closes only when a person answers it (pairing code passes `answered`).
+  if (!answered && sqlite.prepare("SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open' AND reason = 'possible_refund'").get(txnId)) {
+    sqlite.prepare('UPDATE transactions SET needs_review = 1 WHERE id = ?').run(txnId);
+    return false;
+  }
+  if (!answered && isUncategorized(sqlite, txnId)) {
     sqlite.prepare(`
       UPDATE transactions SET needs_review = EXISTS (
         SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open'

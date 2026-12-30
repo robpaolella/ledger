@@ -33,3 +33,17 @@ describe('approve all dialog text', () => {
     expect(approveAllText(rows(0, 1)).body).toMatch(/^1 transaction needs a category/);
   });
 });
+
+describe('approve all dialog text with refund questions', () => {
+  it('says a refund question waits for an answer and is not approved', () => {
+    const t = approveAllText([{ categorized: true }, { categorized: true, asking: true }]);
+    expect(t.approvable).toBe(1);
+    expect(t.body).toBe('1 refund question waits for your answer and stays in the list.');
+  });
+
+  it('does not offer approval when only questions remain', () => {
+    const t = approveAllText([{ categorized: true, asking: true }, { categorized: true, asking: true }]);
+    expect(t.approvable).toBe(0);
+    expect(t.body).toBe('2 refund questions wait for your answer. Pair each credit with its purchase, or choose None of these.');
+  });
+});

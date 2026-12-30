@@ -7,6 +7,7 @@ import { convertToLedgerSign } from './signConversion.js';
 import { detectDuplicates } from './duplicateDetector.js';
 import { detectTransfers } from './transferDetector.js';
 import { linkTransfers } from './transferLinker.js';
+import { pairNewCredits, reconcileRefundLinks } from './refundPairing.js';
 import { WINDOW_DAYS } from './transferMatch.js';
 import { buildCategorizer, REVIEW_THRESHOLD, type CategorizeResult } from './categorize.js';
 import { llmConfig, llmCategorizeBatch, mergeLlmResult, type LlmTxnInput } from './llmCategorize.js';
@@ -423,6 +424,7 @@ export function commitSync(payload: CommitPayload): CommitResult {
     }
   }
 
+  const newCreditIds: number[] = [];
   const commitTxn = sqlite.transaction(() => {
     // Insert transactions
     if (txns && txns.length > 0) {
@@ -463,6 +465,7 @@ export function commitSync(payload: CommitPayload): CommitResult {
         // commit race on the same simplefinId; only the winner counts/flag.
         if (result.changes === 0) continue;
         const newTxnId = Number(result.lastInsertRowid);
+        if (t.amount < 0) newCreditIds.push(newTxnId);
         if (hasSplits) {
           for (const s of t.splits!) {
             insertSplit.run(newTxnId, s.categoryId, s.amount);
@@ -550,21 +553,30 @@ export function commitSync(payload: CommitPayload): CommitResult {
 
   commitTxn();
 
-  // Fresh spending may push categories over budget — sweep the touched months.
-  // (Internally per-month try/catch: an alert failure never fails the commit.)
   if (txns && txns.length > 0) {
-    checkBudgetExceededForMonths(sqlite, txns.map((t) => t.date.slice(0, 7)));
+    const freedMonths: string[] = [];
     // Pair the two legs of any transfer that just landed, so it shows as one row.
     // Never fail the commit over it — the rows are already safely stored.
     try {
       const earliest = txns.map((t) => t.date).sort()[0];
       const since = new Date(new Date(`${earliest}T00:00:00`).getTime() - WINDOW_DAYS * 86400000)
         .toISOString().slice(0, 10);
-      const linked = linkTransfers(sqlite, { since }).linked;
+      // A transfer link can claim a row an earlier refund pair used, so both commit together.
+      const { linked, months } = sqlite.transaction(() => ({
+        linked: linkTransfers(sqlite, { since }).linked,
+        months: reconcileRefundLinks(sqlite),
+      }))();
       if (linked > 0) console.log(`[transfers] linked ${linked} transfer pair(s)`);
+      freedMonths.push(...months);
     } catch (err) {
       console.error('[transfers] linking failed:', err instanceof Error ? err.message : err);
     }
+    // After transfers, so a credit that is one side of a transfer is never read as a refund.
+    const refunds = pairNewCredits(sqlite, newCreditIds);
+    if (refunds.paired + refunds.asked > 0) console.log(`[refunds] paired ${refunds.paired}, asked about ${refunds.asked}`);
+    // Fresh spending may push categories over budget — sweep the touched months, now that refunds have their final categories.
+    // (Internally per-month try/catch: an alert failure never fails the commit.)
+    checkBudgetExceededForMonths(sqlite, [...txns.map((t) => t.date.slice(0, 7)), ...freedMonths]);
   }
 
   return { transactionsImported: txnCount, balancesUpdated: balanceCount, holdingsUpdated: holdingsCount };

@@ -14,7 +14,8 @@ import CurrencyInput from '../components/CurrencyInput';
 import Calendar from '../components/Calendar';
 import Popover from '../components/Popover';
 import PermissionGate from '../components/PermissionGate';
-import { NeedsReviewBadge, NEEDS_REVIEW_HINT } from '../components/badges';
+import { NeedsReviewBadge, NEEDS_REVIEW_HINT, RefundTag, type RefundTagKind } from '../components/badges';
+import RefundSection from '../components/RefundSection';
 import { accountShortName } from '../lib/accounts';
 import { SegmentedControl, VendorAvatar } from '../components/primitives';
 import InlineNotification from '../components/InlineNotification';
@@ -26,7 +27,7 @@ import { ListRow, CategoryTag, GroupHeader } from '../components/ListRow';
 import SplitEditor from '../components/SplitEditor';
 import type { SplitRow } from '../components/SplitEditor';
 import FilterPopover from '../components/FilterPopover';
-import { filtersFromParams, hasUrlFilters, isActiveSort, sortButtonLabel, SORT_OPTIONS, type FilterDraft } from '../components/filterModel';
+import { filtersFromParams, hasUrlFilters, isActiveSort, sortButtonLabel, SORT_OPTIONS, type FilterDraft, type RefundFilter } from '../components/filterModel';
 import DateRangePopover from '../components/DateRangePopover';
 import NoticeStrip, { NoticeChevron } from '../components/NoticeStrip';
 import ManualImportModal from '../components/ManualImportModal';
@@ -96,6 +97,9 @@ interface Transaction {
   category: TransactionCategory | null;
   splits: TransactionSplit[] | null;
   needsReview?: boolean;
+  refundTag?: RefundTagKind | null;
+  /** An open "Possible refund" question: answered in the panel's Refund section, never by Mark reviewed. */
+  refundQuestion?: boolean;
   confidence?: number | null;
   review?: {
     status: string;
@@ -664,6 +668,8 @@ export default function TransactionsPage() {
   const [amountMin, setAmountMin] = useState('');
   const [amountMax, setAmountMax] = useState('');
   const [filterNeedsReview, setFilterNeedsReview] = useState(false);
+  const [filterRefunds, setFilterRefunds] = useState<RefundFilter[]>([]);
+  const [refundCounts, setRefundCounts] = useState<Record<RefundFilter, number> | null>(null);
 
   const [datePreset, setDatePreset] = useState('all');
   const [customStart, setCustomStart] = useState('');
@@ -865,6 +871,7 @@ export default function TransactionsPage() {
       else if (amountValue) params.set('amountValue', amountValue);
     }
     if (filterNeedsReview) params.set('needsReview', '1');
+    if (filterRefunds.length > 0) params.set('refunds', filterRefunds.join(','));
     params.set('sortBy', sortBy);
     params.set('sortOrder', sortOrder);
 
@@ -879,7 +886,7 @@ export default function TransactionsPage() {
       // One message, the Try again card: rows left over from another filter set would pass as current.
       setListStatus('error');
     }
-  }, [getDateRange, debouncedSearch, filterAccount, filterType, filterCategory, filterMerchant, amountOp, amountValue, amountMin, amountMax, filterNeedsReview, limit, sortBy, sortOrder]);
+  }, [getDateRange, debouncedSearch, filterAccount, filterType, filterCategory, filterMerchant, amountOp, amountValue, amountMin, amountMax, filterNeedsReview, filterRefunds, limit, sortBy, sortOrder]);
 
   useEffect(() => {
     const el = pageHeaderRef.current;
@@ -920,6 +927,13 @@ export default function TransactionsPage() {
     } catch { /* non-critical */ }
   }, []);
 
+  const loadRefundCounts = useCallback(async () => {
+    try {
+      const res = await apiFetch<{ data: Record<RefundFilter, number> }>('/refunds/counts');
+      setRefundCounts(res.data);
+    } catch { /* non-critical — the section lists its choices without counts */ }
+  }, []);
+
   const loadUsers = useCallback(async () => {
     try {
       // GET /users `data` is the basic dropdown list: { id, username, display_name }.
@@ -951,16 +965,18 @@ export default function TransactionsPage() {
   };
 
   // Date / Filters overlays — edits are staged in a draft, committed on Apply.
-  const openFilterPopover = () => { setFilterDraft({ account: [...filterAccount], type: filterType, category: [...filterCategory], merchant: [...filterMerchant], op: amountOp, val: amountValue, min: amountMin, max: amountMax, needsReview: filterNeedsReview }); setFilterTab('Categories'); setFilterSearch(''); setSortOpen(false); setFilterOpen(true); };
+  const openFilterPopover = () => { setFilterDraft({ account: [...filterAccount], type: filterType, category: [...filterCategory], merchant: [...filterMerchant], op: amountOp, val: amountValue, min: amountMin, max: amountMax, needsReview: filterNeedsReview, refunds: [...filterRefunds] }); void loadRefundCounts(); setFilterTab('Categories'); setFilterSearch(''); setSortOpen(false); setFilterOpen(true); };
   const applyFilters = () => {
     setFilterAccount(filterDraft.account); setFilterType(filterDraft.type); setFilterCategory(filterDraft.category); setFilterMerchant(filterDraft.merchant);
     setAmountOp(filterDraft.op); setAmountValue(filterDraft.val); setAmountMin(filterDraft.min); setAmountMax(filterDraft.max);
     setFilterNeedsReview(!!filterDraft.needsReview);
+    setFilterRefunds(filterDraft.refunds ?? []);
     setFilterOpen(false);
   };
   const clearDate = () => { setDatePreset('all'); setCustomStart(''); setCustomEnd(''); };
   const clearFilters = () => {
-    setFilterDraft({ account: [], type: 'All', category: [], merchant: [], op: '', val: '', min: '', max: '', needsReview: false });
+    setFilterDraft({ account: [], type: 'All', category: [], merchant: [], op: '', val: '', min: '', max: '', needsReview: false, refunds: [] });
+    setFilterRefunds([]);
     setFilterAccount([]); setFilterType('All'); setFilterCategory([]); setFilterMerchant([]);
     setAmountOp(''); setAmountValue(''); setAmountMin(''); setAmountMax(''); setFilterNeedsReview(false);
   };
@@ -1008,54 +1024,44 @@ export default function TransactionsPage() {
   };
 
   // Inline/panel edit — rebuilds the txn body (preserving splits) and PUTs.
+  const saveSeq = useRef(0);
   const updateTxnField = async (t: Transaction, changes: { description?: string; merchant?: string; categoryId?: number; date?: string; note?: string | null; amount?: number }) => {
     const isSplit = !!(t.splits && t.splits.length > 0);
     let newAmount = t.amount;
-    const body: Record<string, unknown> = {
-      accountId: t.account.id,
-      date: changes.date ?? t.date,
-      description: changes.description ?? t.description,
-      note: changes.note !== undefined ? changes.note : t.note,
-    };
+    // Only what was edited goes out: the route keeps every omitted field, and a copy of the drawer's
+    // older date, description or note would undo a correction an earlier save made.
+    const body: Record<string, unknown> = {};
+    if (changes.date !== undefined) body.date = changes.date;
+    if (changes.description !== undefined) body.description = changes.description;
+    if (changes.note !== undefined) body.note = changes.note;
     if (changes.merchant !== undefined) body.merchant = changes.merchant;
-    if (isSplit) {
-      // Amount + splits are driven by the split modal; other fields still edit.
-      // Carry each leg's id + merchant + note so an upsert-by-id save preserves
-      // per-leg data (and stable ids) when a parent field is edited.
-      body.splits = t.splits!.map((s) => ({ id: s.id, categoryId: s.categoryId, amount: s.amount, merchant: s.merchant?.name, note: s.note }));
-      body.amount = t.amount;
-    } else {
+    // A split parent's legs and total belong to the split modal: resending them from a drawer older
+    // than a finished Unsplit would recreate the legs, so the route keeps them.
+    if (!isSplit) {
+      // Send only what the person changed: a category the drawer still shows from before a
+      // pending save would otherwise be written back over what the server restored.
       const categoryId = changes.categoryId ?? t.category?.id ?? null;
       const catType = categories.find((c) => c.id === categoryId)?.type ?? t.category?.type ?? 'expense';
       if (changes.amount !== undefined) {
         // Entered (display) amount → stored sign from category, preserving the
         // user's entered sign so refunds/reversals survive.
         newAmount = catType === 'income' ? -changes.amount : changes.amount;
+        body.amount = newAmount;
       }
       // A category-only change is a relabel, not a re-sign: the stored sign
-      // already encodes money direction (positive = out, negative = in)
-      // independent of category, so the amount is left untouched. This keeps
-      // refunds/reversals/withdrawals intact when recategorized.
-      body.categoryId = categoryId;
-      body.amount = newAmount;
+      // already encodes money direction independent of category.
+      if (changes.categoryId !== undefined) body.categoryId = changes.categoryId;
     }
     try {
       await apiFetch(`/transactions/${t.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       setEditCell(null); setCellSearch('');
       if (changes.merchant !== undefined) loadMerchants(); // pick up any newly-created merchant
-      // Merge the committed change into the open panel LOCALLY (no refetch) so an
-      // in-progress edit the user may have started in another field isn't
-      // clobbered by a whole-panel reseed.
+      // Show what the person just typed at once; the category and Review state come from the saved
+      // row below, because a save can also restore a category or open or close a Review item.
+      const seq = ++saveSeq.current;
       if (detail && detail.id === t.id) {
-        const newCat = (!isSplit && changes.categoryId != null)
-          ? categories.find((c) => c.id === changes.categoryId)
-          : undefined;
         setDetail((prev) => {
           if (!prev || prev.id !== t.id) return prev;
-          // The server resolves an open review when the category actually changes
-          // (or on any split save) — mirror that here so the panel's Review section
-          // doesn't stay stale after categorizing a flagged transaction.
-          const reviewResolved = isSplit || (changes.categoryId != null && changes.categoryId !== prev.category?.id);
           return {
             ...prev,
             amount: isSplit ? prev.amount : newAmount,
@@ -1065,14 +1071,21 @@ export default function TransactionsPage() {
             merchant: changes.merchant !== undefined
               ? (changes.merchant.trim() ? { id: prev.merchant?.id ?? -1, name: changes.merchant.trim() } : null)
               : prev.merchant,
-            category: (!isSplit && changes.categoryId != null)
-              ? (newCat ? { id: newCat.id, groupName: newCat.group_name, subName: newCat.sub_name, displayName: newCat.display_name, type: newCat.type } : null)
-              : prev.category,
-            needsReview: reviewResolved ? false : prev.needsReview,
-            review: reviewResolved ? null : prev.review,
           };
         });
+        try {
+          const saved = (await apiFetch<{ data: Transaction }>(`/transactions/${t.id}`)).data;
+          // Saves are applied in the order they were made: a newer save will bring its own state.
+          if (seq === saveSeq.current) {
+            setDetail((prev) => (prev && prev.id === t.id ? {
+              ...prev, amount: saved.amount, date: saved.date, category: saved.category, needsReview: saved.needsReview,
+              confidence: saved.confidence, review: saved.review, refundQuestion: saved.refundQuestion,
+            } : prev));
+          }
+        } catch { /* the list reload below still refreshes the rows */ }
       }
+      loadReviewCount();
+      window.dispatchEvent(new CustomEvent('reviews-changed'));
       await loadTransactions();
       // Offer to learn a durable merchant→category rule when the category changed —
       // unless the user has muted suggestions for this merchant.
@@ -1199,12 +1212,8 @@ export default function TransactionsPage() {
     const rows = splitDraft.filter((r) => r.categoryId !== '' && parseFloat(r.amount) > 0);
     // Omit `merchant` so the parent merchant is untouched; the server uses it as
     // the baseline for the NULL-inherit rule on each leg.
+    // Only the split goes out: the date, note and total in an older drawer could undo an earlier save.
     const body = {
-      accountId: detail.account.id,
-      date: detail.date,
-      description: detail.description,
-      note: detail.note,
-      amount: detail.amount,
       splits: rows.map((r) => ({ id: r.id, categoryId: r.categoryId, amount: +(Math.abs(parseFloat(r.amount)) * sign).toFixed(2), merchant: r.merchant, note: r.note })),
     };
     try {
@@ -1229,7 +1238,7 @@ export default function TransactionsPage() {
     try {
       await apiFetch(`/transactions/${detail.id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountId: detail.account.id, date: detail.date, description: detail.description, note: detail.note, amount: detail.amount, categoryId: catId }),
+        body: JSON.stringify({ categoryId: catId }),
       });
       setSplitOpen(false);
       setDetailSplitId(null); detailSplitIdRef.current = null; // back to the single-category parent view
@@ -1255,7 +1264,7 @@ export default function TransactionsPage() {
 
   useEffect(() => { loadMeta(); }, [loadMeta]);
   useEffect(() => { loadUsers(); }, [loadUsers]);
-  useEffect(() => { setLimit(PAGE); }, [datePreset, customStart, customEnd, debouncedSearch, filterAccount, filterType, filterCategory, filterMerchant, amountOp, amountValue, amountMin, amountMax, filterNeedsReview]);
+  useEffect(() => { setLimit(PAGE); }, [datePreset, customStart, customEnd, debouncedSearch, filterAccount, filterType, filterCategory, filterMerchant, amountOp, amountValue, amountMin, amountMax, filterNeedsReview, filterRefunds]);
   useEffect(() => { loadTransactions(); }, [loadTransactions]);
   useEffect(() => { loadReviewCount(); }, [loadReviewCount, transactions]);
   useEffect(() => { detailSplitIdRef.current = detailSplitId; }, [detailSplitId]);
@@ -1489,7 +1498,7 @@ export default function TransactionsPage() {
     : datePreset === 'custom'
       ? (customStart && customEnd ? `${shortDate(customStart)} – ${shortDate(customEnd)}` : customStart ? `From ${shortDate(customStart)}` : customEnd ? `Until ${shortDate(customEnd)}` : 'Custom')
       : (DATE_PRESETS.find((p) => p.value === datePreset)?.label ?? 'Date');
-  const filterCount = filterAccount.length + (filterType !== 'All' ? 1 : 0) + filterCategory.length + filterMerchant.length + (amountOp ? 1 : 0) + (filterNeedsReview ? 1 : 0);
+  const filterCount = filterAccount.length + (filterType !== 'All' ? 1 : 0) + filterCategory.length + filterMerchant.length + (amountOp ? 1 : 0) + (filterNeedsReview ? 1 : 0) + filterRefunds.length;
   const anyActive = search !== '' || datePreset !== 'all' || filterCount > 0;
   const groupedAll = Array.from(
     categories.reduce((m, c) => { if (!m.has(c.group_name)) m.set(c.group_name, []); m.get(c.group_name)!.push(c); return m; }, new Map<string, Category[]>()).entries()
@@ -1618,6 +1627,7 @@ export default function TransactionsPage() {
           <div className="flex-1 min-w-0 flex items-center gap-2 text-[13px] text-content-2 px-2">
             <span className="text-[15px] leading-none">{getCategoryEmoji(split.subName, split.groupName)}</span>
             <span className="truncate">{split.subName}</span>
+            {t.refundTag && split.id === t.splits![0].id && <RefundTag kind={t.refundTag} />}
           </div>
           <div className="flex-1 min-w-0 flex items-center gap-2 text-[13px] text-content-3"><VendorAvatar name={t.account.name} src={t.account.logoUrl || undefined} color={t.account.color || 'var(--c-blue)'} size={18} /><span className="truncate">{accountLabel(t.account)}</span></div>
           <Money amount={split.amount} transfer={split.type === 'transfer'} className="w-[128px] shrink-0 text-right font-bold text-[15px]" />
@@ -1673,6 +1683,7 @@ export default function TransactionsPage() {
           <div className={`group flex items-center gap-2 h-9 px-2 rounded-[8px] border transition-colors text-[13px] text-content-2 ${categoryEditing ? 'border-primary' : isSplit ? 'border-transparent' : 'border-transparent hover:border-line-strong'}`}>
             <span className="text-[15px] leading-none">{emoji}</span>
             <span className="truncate flex-1">{isSplit ? `Split (${t.splits!.length})` : (t.category?.subName ?? 'Uncategorized')}</span>
+            {t.refundTag && !isSplit && <RefundTag kind={t.refundTag} />}
             {t.needsReview && !isSplit && (
               canEdit && !bulkMode
                 ? <NeedsReviewBadge onClick={() => { setEditCell(null); setReviewPopId((id) => (id === t.id ? null : t.id)); }} />
@@ -1683,15 +1694,24 @@ export default function TransactionsPage() {
           {reviewPopId === t.id && (
             <div onClick={(e) => e.stopPropagation()} className="absolute top-9 right-0 z-[60] w-[248px] bg-elevated border border-line-strong rounded-[12px] shadow-md p-3">
               <div className="text-[13px] font-bold text-content">To review</div>
-              <p className="text-[12px] text-content-3 leading-snug mt-1 mb-2.5">{NEEDS_REVIEW_HINT}</p>
-              <button onClick={() => { setReviewPopId(null); void markReviewedById(t.id); }}
-                className="w-full h-9 rounded-[10px] bg-primary text-on-primary font-bold text-[13px] border-none cursor-pointer">
-                Mark reviewed
-              </button>
-              <button onClick={() => { setReviewPopId(null); openDetail(t); }}
-                className="w-full h-8 mt-1.5 rounded-[10px] bg-transparent text-content-2 font-semibold text-[12px] border-none cursor-pointer hover:bg-surface-2">
-                Open details
-              </button>
+              <p className="text-[12px] text-content-3 leading-snug mt-1 mb-2.5">{t.refundQuestion ? 'This credit might refund a purchase. Pair it, or choose None of these, in its Refund section.' : NEEDS_REVIEW_HINT}</p>
+              {t.refundQuestion ? (
+                <button onClick={() => { setReviewPopId(null); openDetail(t); }}
+                  className="w-full h-9 rounded-[10px] bg-primary text-on-primary font-bold text-[13px] border-none cursor-pointer">
+                  Answer refund question
+                </button>
+              ) : (
+                <>
+                  <button onClick={() => { setReviewPopId(null); void markReviewedById(t.id); }}
+                    className="w-full h-9 rounded-[10px] bg-primary text-on-primary font-bold text-[13px] border-none cursor-pointer">
+                    Mark reviewed
+                  </button>
+                  <button onClick={() => { setReviewPopId(null); openDetail(t); }}
+                    className="w-full h-8 mt-1.5 rounded-[10px] bg-transparent text-content-2 font-semibold text-[12px] border-none cursor-pointer hover:bg-surface-2">
+                    Open details
+                  </button>
+                </>
+              )}
             </div>
           )}
           {categoryEditing && (
@@ -1750,6 +1770,7 @@ export default function TransactionsPage() {
                 search={filterSearch} setSearch={setFilterSearch} tab={filterTab} setTab={setFilterTab}
                 onClear={clearFilters} onCancel={() => setFilterOpen(false)} onApply={applyFilters}
                 showNeedsReview
+                refundCounts={refundCounts ?? { need: 0, paired: 0, unpaired: 0 }}
               />
             );
   const nudgeEl = (<>
@@ -2069,7 +2090,7 @@ export default function TransactionsPage() {
                         </span>
                       )}
                     </>}
-                    subtitle={catName ? <CategoryTag color={catGroup ? getCategoryColorHex(catGroup) : undefined}>{catName}</CategoryTag> : <span className="text-content-3">Uncategorized</span>}
+                    subtitle={<>{catName ? <CategoryTag color={catGroup ? getCategoryColorHex(catGroup) : undefined}>{catName}</CategoryTag> : <span className="text-content-3">Uncategorized</span>}{t.refundTag && (!split || split.id === t.splits?.[0]?.id) && <RefundTag kind={t.refundTag} />}</>}
                     amount={<Money amount={split ? split.amount : t.amount} transfer={isTransfer} />}
                     meta={accountShortName(t.account)}
                   />
@@ -2351,6 +2372,15 @@ export default function TransactionsPage() {
                       <textarea value={detailSplitNote} onChange={(e) => setDetailSplitNote(e.target.value)} onFocus={() => { splitFieldFocused.current = 'note'; }} onBlur={commitSplitNote}
                         placeholder="Add notes to this split…"
                         className="w-full min-h-[76px] resize-y p-3 rounded-[11px] bg-surface-2 border border-line text-content text-sm outline-none mb-2" />
+
+                      {/* The refund belongs to the whole purchase, so a leg opened from a tagged row still shows it. */}
+                      {(
+                        <div className="mt-6">
+                          <RefundSection txnId={detail.id} creditAmount={detail.amount} canEdit={canEdit} refreshKey={`${detail.category?.id ?? 0}:${detail.date}:${detail.amount}`}
+                            onChanged={async () => { await refreshDetail(detail.id); loadTransactions(); loadReviewCount(); loadRefundCounts(); window.dispatchEvent(new CustomEvent('reviews-changed')); }}
+                            onOpenTransaction={(id) => { const row = transactions.find((x) => x.id === id); if (row) openDetail(row); else { setDetailSplitId(null); detailSplitIdRef.current = null; void refreshDetail(id); } }} />
+                        </div>
+                      )}
                     </>
                   );
                 }
@@ -2454,6 +2484,10 @@ export default function TransactionsPage() {
                       )}
                     </div>
 
+                    <RefundSection txnId={detail.id} creditAmount={detail.amount} canEdit={canEdit} refreshKey={`${detail.category?.id ?? 0}:${detail.date}:${detail.amount}`}
+                      onChanged={async () => { await refreshDetail(detail.id); loadTransactions(); loadReviewCount(); loadRefundCounts(); window.dispatchEvent(new CustomEvent('reviews-changed')); }}
+                      onOpenTransaction={(id) => { const row = transactions.find((x) => x.id === id); if (row) openDetail(row); else { setDetailSplitId(null); detailSplitIdRef.current = null; void refreshDetail(id); } }} />
+
                     {detail.transfer && (
                       <div className="mb-8">
                         <div className={labelCls}>Transfer</div>
@@ -2492,10 +2526,11 @@ export default function TransactionsPage() {
                             <div className="flex items-center justify-between gap-2 mb-3">
                               <span className="text-[13px] font-semibold" style={{ color: 'var(--warning)' }}>
                                 {detail.review?.reason === 'auto_uncategorized' ? 'Uncategorized on import'
+                                  : detail.review?.reason === 'possible_refund' ? 'Possible refund'
                                   : detail.review?.reason === 'auto_low_confidence' ? 'Low-confidence auto-category'
                                   : 'Marked to review'}
                               </span>
-                              <button onClick={markReviewed} className="h-8 max-md:h-11 px-3 rounded-lg bg-primary text-on-primary font-bold text-[13px] shrink-0">Mark reviewed</button>
+                              {detail.review?.reason !== 'possible_refund' && <button onClick={markReviewed} className="h-8 max-md:h-11 px-3 rounded-lg bg-primary text-on-primary font-bold text-[13px] shrink-0">Mark reviewed</button>}
                             </div>
                             <div className="text-[12px] font-semibold text-content-3 mb-1">Assign to</div>
                             <select value={detail.review?.assignee?.id ?? ''} onChange={(e) => patchReview({ assigneeId: e.target.value ? parseInt(e.target.value, 10) : null })}
