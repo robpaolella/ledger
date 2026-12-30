@@ -148,7 +148,9 @@ function joinWrappedIds(rows: string[]): string[] {
     const next = rows[i + 1];
     // Only the label that ends the row can wrap, and only onto a bare number: a priced row or one opening with a card word is a payment of its own.
     const label = next === undefined ? null : ENDS_WITH_LABEL_RE.exec(rows[i]);
-    if (next !== undefined && label && !new RegExp(MONEY).test(next) && !/^(?:account|acct|card|number|no\b|id\b|code)/i.test(next)) {
+    // A rewards-type label owns its unpriced ACCOUNT or CARD continuation; after any other label a row opening with a card word is a payment's detail.
+    const rewards = label !== null && /\b(?:loyalty|rewards?|member(?:ship)?|club|points?)\b/i.test(label[0]);
+    if (next !== undefined && label && !new RegExp(MONEY).test(next) && (rewards || !/^(?:account|acct|card|number|no\b|id\b|code)/i.test(next))) {
       const joined = `${rows[i]} ${next}`;
       const own = new RegExp(LABELLED_ID_SRC, 'iy');
       own.lastIndex = label.index;
@@ -198,6 +200,8 @@ function isFeeRow(line: string): boolean {
 function withoutTrailingFee(line: string): string {
   const fee = line.search(FEE_ROW_RE);
   const prices = [...line.matchAll(MONEY_G)].filter((m) => (m.index ?? 0) + m[0].length <= fee);
+  // A processing note with no price before it ("VISA ****1111 (PAYMENT PROCESSING FEE 2.00)") leaves the card heading it follows, which the next AMOUNT row prices.
+  if (fee >= 0 && !prices.length && /^payment\s+processing/i.test(line.slice(fee)) && new RegExp(CARD_DIGITS_SRC, 'i').test(line.slice(0, fee))) return line.slice(0, fee).replace(/[\s(]+$/, '');
   if (fee < 0 || !prices.length) return line;
   // The payment's price is the first one on the row; a fee note may print its own amount before or after its label.
   const first = prices[0];
@@ -544,15 +548,22 @@ export function parseReceiptText(text: string): ParsedReceipt {
   // A card detail printed under a gift or cash row is that row's, so a priced gift row starts the tender when such a detail follows it; the detail itself is a start only when no gift row precedes it.
   const detailRow = (i: number): boolean => !!cleaned[i] && ((isBareCardRow(cleaned[i]) && !ITEM_LINE_RE.test(cleaned[i])) || (!NOT_CARD_TENDER_RE.test(cleaned[i]) && MASKED_HEADING_RE.test(cleaned[i])));
   // Grouping skips empty rows (an authorization line cleaned away), fee rows and due rows, so a gift's detail may sit past them.
-  // A generic AMOUNT row prices the gift above it, as in grouping.
-  const nextKept = (i: number): number => {
-    let j = i + 1;
-    while (j < cleaned.length && (!cleaned[j] || isFeeRow(cleaned[j]) || DUE_ROW_RE.test(cleaned[j]) || (GENERIC_AMOUNT_RE.test(cleaned[j]) && !namesOwnPayment(cleaned[j]) && !isNonBankLabel(cleaned[j])))) j++;
-    return j;
-  };
   // Grouping gives a gift only a bare or masked card row that names no brand; "VISA ****1111" after it is a bank payment of its own.
   const ownedDetail = (i: number): boolean => !!cleaned[i] && !isCardTenderLine(cleaned[i]) && !namesOwnPayment(cleaned[i]) && !NOT_CARD_TENDER_RE.test(cleaned[i]) && (isBareCardRow(cleaned[i]) || isMaskedCardLine(cleaned[i]));
-  const giftOwner = (i: number): boolean => tenderRow(i) && NON_BANK_LABEL_RE.test(cleaned[i]) && moneyIn(cleaned[i]).length > 0 && !ITEM_LINE_RE.test(cleaned[i]) && ownedDetail(nextKept(i));
+  // The rows after a priced gift that grouping keeps with it: a generic AMOUNT row (its own card digits included) and then a bare or masked detail. A due row ends the search, so a card after an opening due is its own payment.
+  const ownsDetail = (i: number): boolean => {
+    for (let j = i + 1; j < cleaned.length; j++) {
+      if (!cleaned[j] || isFeeRow(cleaned[j])) continue;
+      if (DUE_ROW_RE.test(cleaned[j])) return false;
+      if (GENERIC_AMOUNT_RE.test(cleaned[j]) && !namesOwnPayment(cleaned[j]) && !isNonBankLabel(cleaned[j])) {
+        if (new RegExp(CARD_DIGITS_SRC, 'i').test(cleaned[j])) return true;
+        continue;
+      }
+      return ownedDetail(j);
+    }
+    return false;
+  };
+  const giftOwner = (i: number): boolean => tenderRow(i) && NON_BANK_LABEL_RE.test(cleaned[i]) && moneyIn(cleaned[i]).length > 0 && !ITEM_LINE_RE.test(cleaned[i]) && ownsDetail(i);
   const paymentRow = (i: number): boolean => tenderRow(i) && (isCardTenderLine(cleaned[i]) || namesOwnPayment(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]) || PAYMENT_WORD_RE.test(cleaned[i])
     || givenPayment(cleaned[i]) || detailRow(i)
     || (NON_BANK_LABEL_RE.test(cleaned[i]) && !moneyIn(cleaned[i]).length) || giftOwner(i));

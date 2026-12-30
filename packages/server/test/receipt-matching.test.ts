@@ -601,8 +601,8 @@ describe('what has to agree', () => {
       expect(matchOf(r)?.t).toBe(paid);
       expect(evidenceOf(r)).toMatchObject({ a, d: '1111' });
     }
-    for (const [i, label] of ['TOTAL 52.00 2.00 CREDIT CARD SURCHARGE', 'TOTAL 52.00 CREDIT CARD 2.00 SURCHARGE', 'TOTAL 52.00 VISA CREDIT CARD 2.00 SURCHARGE', 'TOTAL 52.00 VISA CREDIT CARD ****2222 2.00 SURCHARGE', 'AMOUNT DUE 52.00 VISA CREDIT CARD ****2222 2.00 SURCHARGE', 'TOTAL 52.00 PAYMENT PROCESSING 2.00 FEE', 'AMOUNT DUE 52.00 PAYMENT PROCESSING 2.00 FEE', 'TOTAL 52.00 PAYMENT PROCESSING CARD ****2222 2.00 FEE', 'AMOUNT DUE 52.00 PAYMENT PROCESSING CARD ****2222 2.00 FEE', 'AMOUNT DUE 52.00 CREDIT CARD 2.00 SURCHARGE', 'AMOUNT DUE 52.00 VISA CREDIT CARD 2.00 SURCHARGE'].entries()) {
-      const date = new Date(Date.UTC(2026, 10, 30 + i * 7)).toISOString().slice(0, 10);
+    for (const [i, label] of ['TOTAL 52.00 2.00 CREDIT CARD SURCHARGE', 'TOTAL 52.00 CREDIT CARD 2.00 SURCHARGE', 'TOTAL 52.00 VISA CREDIT CARD 2.00 SURCHARGE', 'TOTAL 52.00 VISA CREDIT CARD ****2222 2.00 SURCHARGE', 'AMOUNT DUE 52.00 VISA CREDIT CARD ****2222 2.00 SURCHARGE', 'TOTAL 52.00 PAYMENT PROCESSING 2.00 FEE', 'AMOUNT DUE 52.00 PAYMENT PROCESSING 2.00 FEE', 'TOTAL 52.00 PAYMENT PROCESSING CARD ****2222 2.00 FEE', 'AMOUNT DUE 52.00 PAYMENT PROCESSING CARD ****2222 2.00 FEE', 'TOTAL 52.00 PAYMENT PROCESSING CARD ****2222 FEE 2.00', 'AMOUNT DUE 52.00 PAYMENT PROCESSING CARD ****2222 FEE 2.00', 'AMOUNT DUE 52.00 CREDIT CARD 2.00 SURCHARGE', 'AMOUNT DUE 52.00 VISA CREDIT CARD 2.00 SURCHARGE'].entries()) {
+      const date = new Date(Date.UTC(2026, 10, 28 + i * 3)).toISOString().slice(0, 10);
       charge(a, date, 2, 'SAMPLE TACOS');
       const total = charge(a, date, 52, 'SAMPLE TACOS');
       const parsed = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/${date.slice(0, 4)}`, 'BREAD 50.00 N', label, 'VISA ****1111'].join('\n'));
@@ -637,6 +637,22 @@ describe('what has to agree', () => {
     expect(matchOf(ir)?.t).not.toBe(five);
     expect(matchOf(ir)).toBeUndefined();
     expect(evidenceOf(ir)).toBeUndefined();
+    // A fee printed after a card heading but before its wrapped amount keeps the card: the exact $50 charge links over $2 and $80 rivals, and 1111 trusted on another account refuses the other account's $50 charge.
+    charge(a, '2026-12-12', 2, 'SAMPLE TACOS');
+    charge(a, '2026-12-12', 80, 'SAMPLE TACOS');
+    const headed = charge(a, '2026-12-12', 50, 'SAMPLE TACOS');
+    const heading = parseReceiptText(['SAMPLE TACOS', '12/12/2026', 'TOTAL 80.00', 'VISA ****1111 (PAYMENT PROCESSING FEE 2.00)', 'AMOUNT 50.00'].join('\n'));
+    expect(heading).toMatchObject({ total: 80, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    const hd = receipt({ date: '2026-12-12', total: heading.total, tender: heading.tender, cardCharge: heading.cardCharge, digits: heading.cardLastFour });
+    run();
+    expect(matchOf(hd)?.t).toBe(headed);
+    expect(evidenceOf(hd)).toMatchObject({ d: '1111' });
+    const elsewhere = account('Sample Savings', '5599');
+    charge(elsewhere, '2026-10-25', 50, 'SAMPLE TACOS');
+    const hw = receipt({ date: '2026-10-25', total: heading.total, tender: heading.tender, cardCharge: heading.cardCharge, digits: heading.cardLastFour });
+    run();
+    expect(matchOf(hw)).toBeUndefined();
+    expect(evidenceOf(hw)).toBeUndefined();
     // A purchased gift card holder before an opening AMOUNT DUE keeps both purchases, and the separate Visa after it links the exact $50 charge, never the $5 one.
     charge(a, '2026-12-17', 5, 'SAMPLE TACOS');
     const holder = charge(a, '2026-12-17', 50, 'SAMPLE TACOS');
@@ -736,7 +752,7 @@ describe('what has to agree', () => {
     expect(matchOf(g)).toBeUndefined();
     expect(evidenceOf(g)).toBeUndefined();
     // The unpriced gift heading and a gift-only slip with its card detail pay no bank charge either, even with a same-store charge of the same amount posted.
-    for (const [i, [rows, amount]] of ([[['GIFT CARD', 'CARD ****1234', 'AMOUNT 80.00 VISA ****1234', 'TOTAL 80.00'], 80], [['GIFT CARD 30.00', 'CARD 30.00', 'TOTAL 30.00'], 30], [['GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'TOTAL 30.00'], 30], [['GIFT CARD 30.00', 'AMOUNT 30.00', 'CARD 30.00', 'TOTAL 30.00'], 30]] as [string[], number][]).entries()) {
+    for (const [i, [rows, amount]] of ([[['GIFT CARD', 'CARD ****1234', 'AMOUNT 80.00 VISA ****1234', 'TOTAL 80.00'], 80], [['GIFT CARD 30.00', 'CARD 30.00', 'TOTAL 30.00'], 30], [['GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'TOTAL 30.00'], 30], [['GIFT CARD 30.00', 'AMOUNT 30.00', 'CARD 30.00', 'TOTAL 30.00'], 30], [['GIFT CARD 30.00', 'AMOUNT 30.00 CARD ****1234', 'TOTAL 30.00'], 30]] as [string[], number][]).entries()) {
       const date = new Date(Date.UTC(2026, 10, 2 + i * 7)).toISOString().slice(0, 10);
       charge(a, date, amount, 'SAMPLE TACOS');
       const slip = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/${date.slice(0, 4)}`, `TACO ${amount}.00 N`, ...rows].join('\n'));
@@ -767,8 +783,9 @@ describe('what has to agree', () => {
     run();
     expect(matchOf(r)?.t).toBe(other);
     expect(evidenceOf(r)).toBeUndefined();
+    account('Sample Rewards Card', '2222');
     // An internal colon and a label wrapped onto the next row are the same rewards number, so each links its exact charge and teaches nothing.
-    for (const [i, rows] of [['REWARDS ACCOUNT: ENDING IN 2222'], ['REWARDS ACCOUNT:', 'ENDING IN 2222'], ['AUTH 418273 REWARDS ACCOUNT:', 'ENDING IN 2222']].entries()) {
+    for (const [i, rows] of [['REWARDS ACCOUNT: ENDING IN 2222'], ['REWARDS ACCOUNT:', 'ENDING IN 2222'], ['AUTH 418273 REWARDS ACCOUNT:', 'ENDING IN 2222'], ['REWARDS:', 'ACCOUNT ENDING IN 2222']].entries()) {
       const date = new Date(Date.UTC(2026, 11, 1 + i * 3)).toISOString().slice(0, 10);
       const wanted = charge(b, date, 50, 'SAMPLE TACOS');
       const slip = parseReceiptText(['SAMPLE TACOS', `${date.slice(5, 7)}/${date.slice(8)}/${date.slice(0, 4)}`, 'TACO 50.00 N', 'TOTAL 50.00', 'VISA 50.00', ...rows].join('\n'));

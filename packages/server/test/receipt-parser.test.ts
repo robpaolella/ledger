@@ -443,6 +443,14 @@ describe('parseReceiptText tender', () => {
     // A label that wraps joins only its own bare number: a priced card row after it is a payment, and a rewards label after an authorization number still wraps.
     expect(fixed('TOTAL 80.00', 'VISA ****1111 50.00', 'AUTH:', 'CARD ****2222 30.00')).toMatchObject({ tender: 'split', cardCharge: null, cardLastFour: null });
     expect(fixed('TACO 50.00 N', 'TOTAL 50.00', 'VISA 50.00', 'AUTH 418273 REWARDS ACCOUNT:', 'ENDING IN 2222')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    // A fee before a card heading's wrapped amount leaves the heading; a rewards label owns its unpriced ACCOUNT row.
+    expect(fixed('TOTAL 80.00', 'VISA ****1111 (PAYMENT PROCESSING FEE 2.00)', 'AMOUNT 50.00')).toMatchObject({ total: 80, tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TOTAL 50.00', 'VISA 50.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    expect(fixed('TOTAL 50.00', 'VISA 50.00', 'REWARDS:', 'CARD ****2222 30.00')).toMatchObject({ tender: 'split', cardCharge: null });
+    const giftDigits = fixed('TACO 30.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00 CARD ****1234', 'TOTAL 30.00');
+    expect(giftDigits).toMatchObject({ tender: 'other', cardCharge: null, cardLastFour: null });
+    expect(fixed('TACO 80.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00 CARD ****1234', 'PAID BY VISA ****1111 50.00', 'TOTAL 80.00').items.map((i) => i.description)).toEqual(['TACO']);
+    expect(fixed('BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'CARD ****1111 50.00').items.map((i) => i.description)).toEqual(['BREAD', 'GIFT CARD HOLDER']);
     // A gift's amount row keeps the detail after it with the gift; a separately named card after an opening due is no gift detail.
     expect(fixed('TACO 30.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00', 'CARD 30.00', 'TOTAL 30.00')).toMatchObject({ tender: 'other', cardCharge: null, cardLastFour: null });
     const closingAmount = fixed('TACO 30.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00', 'CARD 30.00', 'TOTAL DUE 0.00');
