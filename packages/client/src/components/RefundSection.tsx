@@ -68,7 +68,8 @@ export default function RefundSection({ txnId, creditAmount, canEdit, refreshKey
       await load();
       await onChanged();
     } catch (err) {
-      addToast(err instanceof ApiError && err.status === 400 ? err.message : 'Could not update the refund', 'error');
+      if (err instanceof ApiError && err.status === 409) await load();
+      addToast(err instanceof ApiError && (err.status === 400 || err.status === 409) ? err.message : 'Could not update the refund', 'error');
     } finally { setBusy(false); }
   };
   const pair = (p: Purchase) => run(async () => {
@@ -81,7 +82,8 @@ export default function RefundSection({ txnId, creditAmount, canEdit, refreshKey
     return `Refund unlinked${back}`;
   });
   const none = () => run(async () => {
-    await apiFetch(`/refunds/${txnId}/dismiss`, { method: 'POST' });
+    const candidateIds = data?.role === 'credit' && data.state === 'question' ? data.candidates.map((c) => c.id) : [];
+    await apiFetch(`/refunds/${txnId}/dismiss`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ candidateIds }) });
     return 'Kept as a separate credit';
   });
 

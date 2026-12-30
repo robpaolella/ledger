@@ -41,6 +41,12 @@ const api = async (method: string, url: string, body?: unknown) => {
   return { status: res.status, body: (await res.json()) as { data?: any; error?: string } }; // eslint-disable-line @typescript-eslint/no-explicit-any
 };
 
+// What the drawer does: answer None of these about the suggestions it displayed.
+const dismiss = async (creditId: number) => {
+  const panel = (await api('GET', `/refunds/${creditId}`)).body.data;
+  return api('POST', `/refunds/${creditId}/dismiss`, { candidateIds: (panel?.candidates ?? []).map((c: { id: number }) => c.id) });
+};
+
 beforeAll(async () => {
   ({ sqlite } = await import('../src/db/index.js'));
   (await import('../src/db/migrate.js')).runMigrations(sqlite);
@@ -220,7 +226,7 @@ describe('the Possible refund question', () => {
 
     const d = add('visa', '2026-11-24', 'HULU', -17.99, 'Streaming');
     svc.pairNewCredits(sqlite, [d]);
-    expect((await api('POST', `/refunds/${d}/dismiss`)).status).toBe(200);
+    expect((await dismiss(d)).status).toBe(200);
     const reopen = await api('PATCH', `/reviews/${d}`, { status: 'open' });
     expect(reopen.status).toBe(400);
     expect(review(d)?.status).toBe('resolved');
@@ -232,7 +238,7 @@ describe('the Possible refund question', () => {
     sqlite.prepare('UPDATE transactions SET date = ? WHERE id IN (?, ?)').run('2025-01-01', purchaseA, purchaseB);
     const panel = (await api('GET', `/refunds/${lone}`)).body.data;
     expect(panel).toMatchObject({ state: 'question', candidates: [] });
-    expect((await api('POST', `/refunds/${lone}/dismiss`)).status).toBe(200);
+    expect((await dismiss(lone)).status).toBe(200);
     expect(review(lone)?.status).toBe('resolved');
     sqlite.prepare('UPDATE transactions SET date = ? WHERE id = ?').run('2026-10-05', purchaseA);
     sqlite.prepare('UPDATE transactions SET date = ? WHERE id = ?').run('2026-11-05', purchaseB);

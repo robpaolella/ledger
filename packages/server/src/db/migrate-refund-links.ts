@@ -15,7 +15,9 @@ import Database from 'better-sqlite3';
  * suggestions was right" for that credit, which stops Ledger asking again.
  * `category_before` is the credit's category before pairing copied one onto it
  * (NULL when it had none), which Unlink restores while the credit still has
- * `category_copied`, the category pairing gave it. Idempotent.
+ * `category_copied`, the category pairing gave it. `confidence_before` and
+ * `review_before` keep how sure that earlier category was and whether it still
+ * owed a person's review, so Unlink can give both back. Idempotent.
  */
 export function migrateRefundLinks(sqlite: Database.Database): void {
   sqlite.exec(`
@@ -28,6 +30,8 @@ export function migrateRefundLinks(sqlite: Database.Database): void {
       status TEXT NOT NULL DEFAULT 'linked',    -- linked | declined
       category_before INTEGER REFERENCES categories(id) ON DELETE SET NULL,
       category_copied INTEGER REFERENCES categories(id) ON DELETE SET NULL, -- the category pairing gave the credit; NULL when it changed nothing
+      confidence_before REAL,                   -- the credit's category confidence before pairing copied a category
+      review_before INTEGER,                    -- 1 when that earlier category still awaited review
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
       unlinked_at TEXT
     );
@@ -44,4 +48,8 @@ export function migrateRefundLinks(sqlite: Database.Database): void {
     CREATE INDEX IF NOT EXISTS refund_links_purchase_idx
       ON refund_links(purchase_transaction_id) WHERE status = 'linked';
   `);
+  // Databases that ran the first version of this migration lack the two columns.
+  const cols = (sqlite.prepare("PRAGMA table_info('refund_links')").all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes('confidence_before')) sqlite.exec('ALTER TABLE refund_links ADD COLUMN confidence_before REAL');
+  if (!cols.includes('review_before')) sqlite.exec('ALTER TABLE refund_links ADD COLUMN review_before INTEGER');
 }

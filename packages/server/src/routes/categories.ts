@@ -240,8 +240,8 @@ router.put('/:id', requirePermission('categories.edit'), (req: Request, res: Res
       ? { exclude_from_budget: 1 }
       : excludeFromBudget !== undefined && { exclude_from_budget: excludeFromBudget ? 1 : 0 }),
   }).where(eq(categories.id, id)).run();
-  // Pairs and open refund questions on rows now filed as transfers can no longer stand.
-  if (newType === 'transfer' && existing.type !== 'transfer') {
+  // A purchase filed as income or transfer, or a credit filed as a transfer, can no longer be a refund pair (an income-coded credit still can).
+  if ((newType === 'transfer' || newType === 'income') && existing.type !== newType) {
     const ids = (sqlite.prepare('SELECT id FROM transactions WHERE category_id = ?').all(id) as { id: number }[]).map((r) => r.id);
     freedMonths = reconcileRefundLinks(sqlite, ids);
   }

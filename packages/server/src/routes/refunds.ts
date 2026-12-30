@@ -233,14 +233,19 @@ router.post('/:id/dismiss', requirePermission('transactions.edit'), (req: Reques
     const credit = sqlite.prepare('SELECT 1 FROM transactions WHERE id = ? AND amount < 0').get(id);
     if (!credit) return res.status(404).json({ error: 'Credit not found' });
     const verdict = assessCredit(sqlite, id);
-    // Only what the person was shown is declined with it; unseen purchases stay linkable by hand.
-    const shown = (verdict?.tier === 'excluded' ? [] : verdict?.candidates ?? []).slice(0, MAX_SUGGESTIONS);
+    const shown = (verdict?.tier === 'excluded' ? [] : verdict?.candidates ?? []).slice(0, MAX_SUGGESTIONS).map((c) => c.id);
+    // The answer is about the suggestions the person saw. If the list moved since, record nothing and let them look again;
+    // purchases never shown are not declined, so they stay linkable by hand.
+    const seen = (req.body as { candidateIds?: unknown })?.candidateIds;
+    if (!Array.isArray(seen) || seen.length !== shown.length || !shown.every((c) => seen.includes(c))) {
+      return res.status(409).json({ error: 'The suggestions changed. Look at the new list first.' });
+    }
     sqlite.transaction(() => {
       for (const c of shown) {
         sqlite.prepare(`
           INSERT INTO refund_links (purchase_transaction_id, refund_transaction_id, amount, linked_by, status)
           VALUES (?, ?, 0, 'manual', 'declined') ON CONFLICT(purchase_transaction_id, refund_transaction_id) WHERE purchase_transaction_id IS NOT NULL DO NOTHING
-        `).run(c.id, id);
+        `).run(c, id);
       }
       dismissCredit(sqlite, id, req.user!.userId);
     })();

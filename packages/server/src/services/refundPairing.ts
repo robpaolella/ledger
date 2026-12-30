@@ -389,21 +389,34 @@ const categoryTypeOf = (sqlite: Database.Database, id: number): string | null =>
  * returns to Review for that reason; a categorized one whose only open item was the
  * uncategorized flag no longer needs it.
  */
-function closeRefundQuestion(sqlite: Database.Database, creditId: number, userId: number | null): void {
+function closeRefundQuestion(sqlite: Database.Database, creditId: number, userId: number | null, copied = false, owedBefore?: boolean): void {
   const open = sqlite.prepare("SELECT reason FROM transaction_reviews WHERE transaction_id = ? AND status = 'open'").get(creditId) as { reason: string } | undefined;
+  const owed = owedBefore ?? owesCategoryReview(sqlite, creditId);
   if (open?.reason === POSSIBLE_REFUND_REASON) resolveReview(sqlite, { txnId: creditId, resolvedBy: userId, answered: true });
-  // The question replaced any low-confidence category review; answering it must not stand in for confirming the category.
-  const row = sqlite.prepare(`
-    SELECT t.categorize_confidence AS conf FROM transactions t JOIN categories c ON c.id = t.category_id
-    WHERE t.id = ? AND c.type != 'transfer' AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
-  `).get(creditId) as { conf: number | null } | undefined;
+  // The question replaced any low-confidence category review. Answering it must give that review back,
+  // unless the category it was about is gone (copied from the purchase).
+  if (owed && !copied) flagReview(sqlite, { txnId: creditId, reason: 'auto_low_confidence', assigneeId: defaultAssigneeForTxn(sqlite, creditId) });
+  else if (owed && open?.reason === 'auto_low_confidence') resolveReview(sqlite, { txnId: creditId, resolvedBy: userId });
   if (isUncategorized(sqlite, creditId)) {
     flagReview(sqlite, { txnId: creditId, reason: 'auto_uncategorized', assigneeId: defaultAssigneeForTxn(sqlite, creditId) });
-  } else if (row?.conf != null && row.conf < REVIEW_THRESHOLD) {
-    flagReview(sqlite, { txnId: creditId, reason: 'auto_low_confidence', assigneeId: defaultAssigneeForTxn(sqlite, creditId) });
   } else if (open?.reason === 'auto_uncategorized') {
     resolveReview(sqlite, { txnId: creditId, resolvedBy: userId });
   }
+}
+
+/**
+ * Does the credit's own category still await a person's review? True only while a review is open for it
+ * (the low-confidence one, or the refund question that replaced it) and its score is below the bar, so a
+ * category someone marked reviewed is never reopened.
+ */
+function owesCategoryReview(sqlite: Database.Database, creditId: number): boolean {
+  const row = sqlite.prepare(`
+    SELECT t.categorize_confidence AS conf, r.reason FROM transactions t
+    JOIN categories c ON c.id = t.category_id
+    JOIN transaction_reviews r ON r.transaction_id = t.id AND r.status = 'open'
+    WHERE t.id = ? AND c.type != 'transfer' AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+  `).get(creditId) as { conf: number | null; reason: string } | undefined;
+  return !!row && row.conf != null && row.conf < REVIEW_THRESHOLD && (row.reason === 'auto_low_confidence' || row.reason === POSSIBLE_REFUND_REASON);
 }
 
 /**
@@ -434,21 +447,23 @@ export function linkRefund(
     // Re-pairing frees the credit's current purchase first, so the category it
     // had before that pair is what this one remembers.
     unlinkRefund(sqlite, { creditId, decline: false });
-    const own = sqlite.prepare('SELECT category_id FROM transactions WHERE id = ?').get(creditId) as { category_id: number | null };
+    const own = sqlite.prepare('SELECT category_id, categorize_confidence AS conf FROM transactions WHERE id = ?').get(creditId) as { category_id: number | null; conf: number | null };
+    const owed = owesCategoryReview(sqlite, creditId);
     const copy = categoryToCopy(sqlite, purchaseId, credit.amount, creditId);
     const copied = copy != null && copy !== own.category_id;
     sqlite.prepare(`
-      INSERT INTO refund_links (purchase_transaction_id, refund_transaction_id, amount, linked_by, status, category_before, category_copied)
-      VALUES (?, ?, ?, ?, 'linked', ?, ?)
+      INSERT INTO refund_links (purchase_transaction_id, refund_transaction_id, amount, linked_by, status, category_before, category_copied, confidence_before, review_before)
+      VALUES (?, ?, ?, ?, 'linked', ?, ?, ?, ?)
       ON CONFLICT(purchase_transaction_id, refund_transaction_id) WHERE purchase_transaction_id IS NOT NULL DO UPDATE SET
         status = 'linked', linked_by = excluded.linked_by, amount = excluded.amount,
-        category_before = excluded.category_before, category_copied = excluded.category_copied, unlinked_at = NULL
-    `).run(purchaseId, creditId, size, by, own.category_id, copied ? copy : null);
+        category_before = excluded.category_before, category_copied = excluded.category_copied,
+        confidence_before = excluded.confidence_before, review_before = excluded.review_before, unlinked_at = NULL
+    `).run(purchaseId, creditId, size, by, own.category_id, copied ? copy : null, copied ? own.conf : null, copied && owed ? 1 : 0);
     // A "none of these" no longer applies once the credit is paired.
     sqlite.prepare('DELETE FROM refund_links WHERE refund_transaction_id = ? AND purchase_transaction_id IS NULL').run(creditId);
     // The old category's confidence does not describe the copied one.
     if (copied) sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = NULL WHERE id = ?').run(copy, creditId);
-    closeRefundQuestion(sqlite, creditId, userId);
+    closeRefundQuestion(sqlite, creditId, userId, copied, owed);
     return { ok: true as const, categoryId: copied ? copy : own.category_id, copied };
   })();
 }
@@ -460,8 +475,8 @@ export function linkRefund(
  * for this credit again.
  */
 export function unlinkRefund(sqlite: Database.Database, opts: { creditId: number; decline?: boolean }): { purchaseId: number; categoryId: number | null; restored: boolean } | null {
-  const link = sqlite.prepare("SELECT id, purchase_transaction_id AS purchaseId, category_before AS before, category_copied AS copied FROM refund_links WHERE status = 'linked' AND refund_transaction_id = ?")
-    .get(opts.creditId) as { id: number; purchaseId: number; before: number | null; copied: number | null } | undefined;
+  const link = sqlite.prepare("SELECT id, purchase_transaction_id AS purchaseId, category_before AS before, category_copied AS copied, confidence_before AS conf, review_before AS owed FROM refund_links WHERE status = 'linked' AND refund_transaction_id = ?")
+    .get(opts.creditId) as { id: number; purchaseId: number; before: number | null; copied: number | null; conf: number | null; owed: number | null } | undefined;
   if (!link) return null;
   return sqlite.transaction(() => {
     if (opts.decline === false) sqlite.prepare('DELETE FROM refund_links WHERE id = ?').run(link.id);
@@ -469,7 +484,13 @@ export function unlinkRefund(sqlite: Database.Database, opts: { creditId: number
     const now = (sqlite.prepare('SELECT category_id FROM transactions WHERE id = ?').get(opts.creditId) as { category_id: number | null } | undefined)?.category_id ?? null;
     // The stored copy, not the purchase's category today: the purchase may have been refiled since.
     const restored = link.copied != null && now === link.copied;
-    if (restored) sqlite.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(link.before, opts.creditId);
+    if (restored) {
+      sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = ? WHERE id = ?').run(link.before, link.conf, opts.creditId);
+      // Give back the review the earlier category still owed; a category someone confirmed stays confirmed.
+      if (link.owed === 1 && link.before != null && categoryTypeOf(sqlite, opts.creditId) !== 'transfer') {
+        flagReview(sqlite, { txnId: opts.creditId, reason: 'auto_low_confidence', assigneeId: defaultAssigneeForTxn(sqlite, opts.creditId) });
+      }
+    }
     if (isUncategorized(sqlite, opts.creditId)) {
       flagReview(sqlite, { txnId: opts.creditId, reason: 'auto_uncategorized', assigneeId: defaultAssigneeForTxn(sqlite, opts.creditId) });
     }
