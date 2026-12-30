@@ -188,6 +188,23 @@ describe('the automatic pairing switch', () => {
   });
 });
 
+describe('Not paired includes credits that can be linked by hand', () => {
+  it('lists a payment-app credit and an income-coded credit, but not a transfer-category credit', async () => {
+    const incomeCat = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Routes', 'Side income', 'Routes: Side income', 'income')").run().lastInsertRowid);
+    const transferCat = (sqlite.prepare("SELECT id FROM categories WHERE type = 'transfer' LIMIT 1").get() as { id: number }).id;
+    txn('paypalCredit', '2026-12-12', 'PAYPAL INST XFER', -20, null);
+    txn('incomeCredit', '2026-12-13', 'MISFILED STORE REFUND', -21, null);
+    sqlite.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(incomeCat, id.incomeCredit);
+    txn('transferCredit', '2026-12-14', 'MOVE FROM SAVINGS', -22, null);
+    sqlite.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(transferCat, id.transferCredit);
+    const ids = ((await api('GET', '/transactions?refunds=unpaired&limit=500')).body.data as { id: number }[]).map((t) => t.id);
+    expect(ids).toContain(id.paypalCredit);
+    expect(ids).toContain(id.incomeCredit);
+    expect(ids).not.toContain(id.transferCredit);
+    expect((await api('GET', `/refunds/${id.paypalCredit}`)).body.data).toMatchObject({ role: 'credit', state: 'unpaired' });
+  });
+});
+
 describe('the picker in a crowded window', () => {
   it('lists same-seller purchases ahead of thousands of newer unrelated ones', async () => {
     const ins = sqlite.prepare('INSERT INTO transactions (account_id, date, description, bank_description, amount) VALUES (?, ?, ?, ?, 100)');

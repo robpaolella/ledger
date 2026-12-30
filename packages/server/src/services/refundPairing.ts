@@ -640,18 +640,13 @@ function questionNote(sqlite: Database.Database, v: Assessment): string | null {
 
 // ───────────────────────── reading state for the screens ─────────────────────────
 
-/** Texts that mark a credit as money from a person or payment app, never a seller's refund. */
-const RAIL_SQL = `(LOWER(COALESCE({t}.description, '') || ' ' || COALESCE({t}.bank_description, '')) LIKE '%venmo%'
-  OR LOWER(COALESCE({t}.description, '') || ' ' || COALESCE({t}.bank_description, '')) LIKE '%zelle%'
-  OR LOWER(COALESCE({t}.description, '') || ' ' || COALESCE({t}.bank_description, '')) LIKE '%cash app%'
-  OR LOWER(COALESCE({t}.description, '') || ' ' || COALESCE({t}.bank_description, '')) LIKE '%apple cash%'
-  OR LOWER(COALESCE({t}.description, '') || ' ' || COALESCE({t}.bank_description, '')) LIKE '%paypal%')`;
-
 /**
  * SQL for the Refunds filter, over transactions aliased `t`:
  *  need     — a credit with an open "Possible refund" question
  *  paired   — a credit linked to a purchase, or a purchase with a refund linked to it
- *  unpaired — a credit Ledger could pair that is neither paired nor waiting on an answer
+ *  unpaired — a credit that can be linked by hand (any credit not filed or joined as a transfer) that is
+ *             neither paired nor waiting on an answer; credits automatic pairing skips, such as payment apps
+ *             and income-coded credits, are included so a misfiled refund can be found
  */
 export function refundFilterSql(kind: 'need' | 'paired' | 'unpaired', t = 't'): string {
   const need = `EXISTS (SELECT 1 FROM transaction_reviews rq WHERE rq.transaction_id = ${t}.id AND rq.status = 'open' AND rq.reason = '${POSSIBLE_REFUND_REASON}')`;
@@ -661,8 +656,7 @@ export function refundFilterSql(kind: 'need' | 'paired' | 'unpaired', t = 't'): 
   if (kind === 'paired') return `(${asRefund} OR ${asPurchase})`;
   return `(${t}.amount < 0 AND NOT ${asRefund} AND NOT ${need}
     AND NOT EXISTS (SELECT 1 FROM transfer_links tl WHERE tl.status = 'linked' AND (tl.from_transaction_id = ${t}.id OR tl.to_transaction_id = ${t}.id))
-    AND NOT EXISTS (SELECT 1 FROM categories fc WHERE fc.id = ${t}.category_id AND fc.type IN ('transfer', 'income'))
-    AND NOT ${RAIL_SQL.replace(/\{t\}/g, t)})`;
+    AND NOT EXISTS (SELECT 1 FROM categories fc WHERE fc.id = ${t}.category_id AND fc.type = 'transfer'))`;
 }
 
 export function refundCounts(sqlite: Database.Database): { need: number; paired: number; unpaired: number } {
