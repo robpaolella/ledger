@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { useToast } from './context/ToastContext';
@@ -19,6 +19,7 @@ import InvestmentsPage from './pages/InvestmentsPage';
 import ReviewsPage from './pages/ReviewsPage';
 import MobileHeader from './components/MobileHeader';
 import Sidebar from './components/Sidebar';
+import ReceiptCapture from './components/receipts/ReceiptCapture';
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import Spinner from './components/Spinner';
 import { apiFetch } from './lib/api';
@@ -50,6 +51,13 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function CaptureEntry() {
+  const [params, setParams] = useSearchParams();
+  if (params.get('addReceipt') !== '1') return null;
+  const close = () => setParams(current => { const next = new URLSearchParams(current); next.delete('addReceipt'); return next; }, { replace: true });
+  return <ReceiptCapture onClose={close} onSaved={close} />;
+}
+
 function AppShell() {
   const { addToast } = useToast();
 
@@ -71,6 +79,7 @@ function AppShell() {
   return (
     <div className="flex app-shell-height bg-bg font-sans">
       <Sidebar />
+      <CaptureEntry />
 
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto flex flex-col min-h-0">
