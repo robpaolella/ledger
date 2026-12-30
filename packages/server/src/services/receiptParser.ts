@@ -157,11 +157,13 @@ function joinWrappedIds(rows: string[]): string[] {
     const rewards = label !== null && /\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\s*saver)\b/i.test(label[0]);
     // A row whose price wraps onto the AMOUNT row below it, past authorization and fee rows, is a payment's heading, not the label's number; ownership that unclear stays with a person.
     // A due row ends the look: an amount printed after it is the bill reprinted, and a row that names its own payment is not this card's price.
+    // Authorization status and fee rows name no payment, so the look passes them to the payment before.
+    const statusOnly = (r: string): boolean => !withoutLabelledIds(r) || isFeeRow(r) || (!moneyIn(r).length && !namesOwnPayment(r) && !identitiesIn(withoutLabelledIds(r)).brands.length && !identitiesIn(withoutLabelledIds(r)).digits.length);
     let below = i + 2;
-    while (below < rows.length && (!withoutLabelledIds(rows[below]) || isFeeRow(rows[below]))) below++;
+    while (below < rows.length && statusOnly(rows[below])) below++;
     // An amount that only restates the payment above the label (past authorization text) is that payment's price printed again, unless the label's own row opens with CARD: that is a distinct card heading, whatever it is priced.
     let above = i - 1;
-    while (above >= 0 && !withoutLabelledIds(rows[above])) above--;
+    while (above >= 0 && statusOnly(rows[above])) above--;
     const restated = above >= 0 && below < rows.length && next !== undefined && !/^\s*card\b/i.test(next) && moneyIn(rows[above]).length > 0 && moneyIn(rows[below]).every((a) => moneyIn(rows[above]).includes(a));
     const cardPriceBelow = next !== undefined && below < rows.length && !restated && !DUE_ROW_RE.test(rows[below]) && !namesOwnPayment(rows[below]) && GENERIC_AMOUNT_RE.test(rows[below]) && new RegExp(MONEY).test(rows[below]);
     if (next !== undefined && label && !new RegExp(MONEY).test(next) && !cardPriceBelow && (rewards || !/^(?:account|acct|card|number|no\b|id\b|code)/i.test(next))) {
@@ -192,6 +194,8 @@ function namesOwnPayment(line: string): boolean {
   return TENDER_RE.test(lead) || BARE_CARD_PAYMENT_RE.test(lead) || new RegExp(CARD_DIGITS_SRC, 'i').test(lead);
 }
 const GENERIC_AMOUNT_RE = /^\s*(amount|amt|charge|paid|payment|sale)\b/i;
+/** A row that is only an amount label and its price: "CHARGE CABLE 29.00" opens with the same word but is a product. */
+const AMOUNT_ROW_RE = /^\s*(?:amount|amt|charge|paid|payment|sale)\s*:?\s*(?:-?\$?\s?\d|$)/i;
 const NON_BANK_LABEL_RE = new RegExp(`^(?:${GIFT_ROW}|(?=.*(?:store\\s*credit|\\bcredit\\s+memo\\b)))(?=.*(?:\\bcard\\b|\\bcredit\\b|\\bcertificate\\b|\\bmemo\\b))`, 'i');
 /** A priced line that only says CARD (or ACCT) with a masked number is a card payment too, though it names no brand. */
 const isMaskedCardLine = (line: string): boolean =>
@@ -241,8 +245,8 @@ function withoutTrailingFee(line: string): string {
   }
   // A closed note is cut alone, wherever the payment's price falls: the mask or second payment after it stays.
   if (open >= 0) {
-    // The whole closed note goes, even at the row's end: a mask inside it is the fee's, not the payment's.
-    if (close >= 0) return withoutTrailingFee(`${line.slice(0, open).trim()} ${line.slice(close + 1).trim()}`.trim());
+    // The whole note goes, even at the row's end or with its closing parenthesis missing: a mask inside it is the fee's, not the payment's.
+    return withoutTrailingFee(`${line.slice(0, open).trim()} ${close >= 0 ? line.slice(close + 1).trim() : ''}`.trim());
   }
   const heading = line.slice(0, Math.max(fee, 0));
   const named = identitiesIn(heading);
@@ -288,15 +292,30 @@ function withoutTrailingFee(line: string): string {
 /** "PAID BY VISA 50.00 (GIFT CARD BALANCE ****2222)": a gift or store-credit balance after a payment's price is that credit's remaining balance, never the payment's tender, price or card. */
 const BALANCE_LABEL = '(?:remaining\\s+)?(?:gift\\s*(?:card|certificate)|store\\s*credit|credit\\s+memo)\\s+(?:remaining\\s+)?balance\\b';
 // A parenthesized note ends at its parenthesis; a bare one takes only the price or mask (parenthesized too) printed right after its label, so a tender after it stays.
-const BALANCE_NOTE_RE = new RegExp(`\\s*\\(\\s*${BALANCE_LABEL}[^)]*\\)|\\s*${BALANCE_LABEL}(?:\\s*:?\\s*(?:\\(\\s*${CARD_DIGITS_SRC.replace('(\\d{4})', '\\d{4}')}\\s*\\)|${CARD_DIGITS_SRC.replace('(\\d{4})', '\\d{4}')}|${PRICE})){0,2}`, 'i');
+const BALANCE_NOTE_RE = new RegExp(`\\s*${BALANCE_LABEL}(?:\\s*:?\\s*(?:\\(\\s*${CARD_DIGITS_SRC.replace('(\\d{4})', '\\d{4}')}\\s*\\)|${CARD_DIGITS_SRC.replace('(\\d{4})', '\\d{4}')}|${PRICE})){0,2}`, 'i');
+const BALANCE_NOTE_OPEN_RE = new RegExp(`\\s*\\(\\s*${BALANCE_LABEL}`, 'i');
+/** The note's own range: a parenthesized one runs to its matching parenthesis, nested ones included. */
+function balanceNoteRange(line: string): { start: number; end: number } | null {
+  const bare = BALANCE_NOTE_RE.exec(line);
+  const paren = BALANCE_NOTE_OPEN_RE.exec(line);
+  if (paren && (!bare || paren.index <= bare.index)) {
+    let depth = 0;
+    for (let i = paren.index + paren[0].indexOf('('); i < line.length; i++) {
+      if (line[i] === '(') depth++;
+      else if (line[i] === ')' && --depth === 0) return { start: paren.index, end: i + 1 };
+    }
+    return { start: paren.index, end: line.length };
+  }
+  return bare ? { start: bare.index, end: bare.index + bare[0].length } : null;
+}
 function withoutBalanceNote(line: string): string {
   let out = line;
   for (let n = 0; n < 3; n++) {
-    const m = BALANCE_NOTE_RE.exec(out);
-    if (!m || !out.slice(0, m.index).trim()) break;
-    const rest = `${out.slice(0, m.index)} ${out.slice(m.index + m[0].length)}`.trim();
-    // A named payment heading keeps its wrapped price for the next row, so a note after it still goes.
-    if (!new RegExp(MONEY).test(rest) && !namesOwnPayment(rest)) break;
+    const m = balanceNoteRange(out);
+    if (!m || !out.slice(0, m.start).trim()) break;
+    const rest = `${out.slice(0, m.start)} ${out.slice(m.end)}`.trim();
+    // A payment heading keeps its wrapped price for the next row, so a note after it still goes.
+    if (!new RegExp(MONEY).test(rest) && !namesOwnPayment(rest) && !isCardTenderLine(rest) && !isMaskedCardLine(rest)) break;
     out = rest;
   }
   return out;
@@ -603,22 +622,28 @@ export function parseReceiptText(text: string): ParsedReceipt {
     for (let k = before.length - 1; k >= 0 && NOT_CARD_TENDER_RE.test(cleaned[before[k]]); k--) gifts.push(before[k]);
     const masks = new Set(gifts.flatMap((i) => [...cleaned[i].matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((m) => m[1])));
     const zero = moneyIn(cleaned[at]).length > 0 && moneyIn(cleaned[at]).every((a) => Math.abs(a) < 0.005);
-    const settled = zero && gifts.some((i) => moneyIn(cleaned[i]).length > 0 || cleaned.slice(i + 1, at).some((l) => GENERIC_AMOUNT_RE.test(l) && moneyIn(l).length > 0 && !DUE_ROW_RE.test(l)));
+    const settled = zero && gifts.some((i) => moneyIn(cleaned[i]).length > 0 || cleaned.slice(i + 1, at).some((l) => AMOUNT_ROW_RE.test(l) && moneyIn(l).length > 0 && !DUE_ROW_RE.test(l)));
     // A detail is the gift's only when its mask is one the gift printed (or the gift printed none) and its price is one the gift paid: a distinct priced mask is another payment.
-    const amounts = new Set(gifts.flatMap((i) => [...moneyIn(cleaned[i]), ...cleaned.slice(i + 1, at).filter((l) => GENERIC_AMOUNT_RE.test(l)).flatMap(moneyIn)]));
+    const amounts = new Set(gifts.flatMap((i) => [...moneyIn(cleaned[i]), ...cleaned.slice(i + 1, at).filter((l) => AMOUNT_ROW_RE.test(l)).flatMap(moneyIn)]));
     const owned = new Set<number>();
     for (let i = at + 1; i < lines.length; i++) {
       if (!cleaned[i] || isCardTenderLine(cleaned[i]) || namesOwnPayment(cleaned[i])) continue;
       const digits = [...cleaned[i].matchAll(new RegExp(CARD_DIGITS_SRC, 'gi'))].map((m) => m[1]);
       const compatible = digits.every((d) => !masks.size || masks.has(d)) && moneyIn(cleaned[i]).every((a) => amounts.has(a));
-      if ((settled && compatible && (ownedDetail(i) || GENERIC_AMOUNT_RE.test(cleaned[i]))) || (digits.length > 0 && digits.every((d) => masks.has(d)) && moneyIn(cleaned[i]).every((a) => amounts.has(a)))) owned.add(i);
+      if ((settled && compatible && (ownedDetail(i) || AMOUNT_ROW_RE.test(cleaned[i]))) || (digits.length > 0 && digits.every((d) => masks.has(d)) && moneyIn(cleaned[i]).every((a) => amounts.has(a)))) owned.add(i);
+    }
+    // A heading and its wrapped price belong to the gift together: a heading whose price the gift does not own is another payment's.
+    for (const i of [...owned]) {
+      if (moneyIn(cleaned[i]).length) continue;
+      const j = cleaned.findIndex((l, k) => k > i && !!l);
+      if (j > i && AMOUNT_ROW_RE.test(cleaned[j]) && moneyIn(cleaned[j]).length && !owned.has(j)) owned.delete(i);
     }
     return owned;
   };
   const dueLayout = (at: number): 'opening' | 'closing' | 'straddle' => {
     const before = lines.map((_, i) => i).filter((i) => i < at && tenderRow(i));
     // A price counts only on a tender row or on the amount row that follows one; a fee or an item above the payment does not make it complete.
-    const priced = before.length > 0 && cleaned.slice(before[0], at).some((l, k) => moneyIn(l).length > 0 && !isFeeRow(l) && !DUE_ROW_RE.test(l) && (tenderRow(before[0] + k) || GENERIC_AMOUNT_RE.test(l)));
+    const priced = before.length > 0 && cleaned.slice(before[0], at).some((l, k) => moneyIn(l).length > 0 && !isFeeRow(l) && !DUE_ROW_RE.test(l) && (tenderRow(before[0] + k) || AMOUNT_ROW_RE.test(l)));
     const owned = settledGiftRows(at);
     const after = lines.some((_, i) => i > at && tenderRow(i) && !owned.has(i));
     if (!priced) return 'opening';
@@ -641,7 +666,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
         if (moneyIn(cleaned[j]).length > 0 && moneyIn(cleaned[j]).every((a) => Math.abs(a) < 0.005)) continue;
         return false;
       }
-      if (GENERIC_AMOUNT_RE.test(cleaned[j]) && !namesOwnPayment(cleaned[j]) && !isNonBankLabel(cleaned[j])) {
+      if (AMOUNT_ROW_RE.test(cleaned[j]) && !namesOwnPayment(cleaned[j]) && !isNonBankLabel(cleaned[j])) {
         if (new RegExp(CARD_DIGITS_SRC, 'i').test(cleaned[j])) return true;
         continue;
       }
@@ -653,7 +678,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   // Only payment rows, amount rows, fees or unpriced status text may sit between the gift and that balance: a priced, marked item there means the gift row is a purchase.
   const zeroDueAfter = (i: number): boolean => {
     const due = cleaned.findIndex((l, j) => j > i && DUE_ROW_RE.test(l) && moneyIn(l).length > 0 && moneyIn(l).every((a) => Math.abs(a) < 0.005));
-    return due > i && cleaned.slice(i + 1, due).every((l, k) => !l || isFeeRow(l) || !moneyIn(l).length || (GENERIC_AMOUNT_RE.test(l) && !ITEM_LINE_RE.test(l)) || tenderRow(i + 1 + k));
+    return due > i && cleaned.slice(i + 1, due).every((l, k) => !l || isFeeRow(l) || !moneyIn(l).length || (AMOUNT_ROW_RE.test(l) && !ITEM_LINE_RE.test(l)) || tenderRow(i + 1 + k));
   };
   const giftOwner = (i: number): boolean => tenderRow(i) && NON_BANK_LABEL_RE.test(cleaned[i]) && moneyIn(cleaned[i]).length > 0 && !ITEM_LINE_RE.test(cleaned[i]) && (ownsDetail(i) || zeroDueAfter(i));
   const paymentRow = (i: number): boolean => tenderRow(i) && (isCardTenderLine(cleaned[i]) || namesOwnPayment(cleaned[i]) || CASH_TENDER_RE.test(cleaned[i]) || PAYMENT_WORD_RE.test(cleaned[i])
@@ -698,8 +723,11 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const giftRows = settledAt >= 0 ? settledGiftRows(settledAt) : new Set<number>();
   const scanned = lines.map((l, i) => (giftRows.has(i) ? '' : l));
   // The gift above a closing zero owns only the rows settledGiftRows kept; anything else printed after it is read afresh, so a gift never swallows another card's heading or wrapped price.
-  const head = cardPayments(tenderLines(settledAt >= 0 ? scanned.slice(0, settledAt) : scanned, tenderAfter));
-  const tail = settledAt >= 0 ? cardPayments(tenderLines(scanned.slice(settledAt + 1), -1)) : { payments: [], nonBank: null };
+  // Only a gift as the last payment before the zero owns rows past it; after a bank payment the same card's detail continues across the balance.
+  const lastTender = lines.map((_, i) => i).filter((i) => settledAt >= 0 && i < settledAt && tenderRow(i)).pop();
+  const afterGift = lastTender !== undefined && NOT_CARD_TENDER_RE.test(cleaned[lastTender]) && !CASH_TENDER_RE.test(cleaned[lastTender]);
+  const head = cardPayments(tenderLines(afterGift ? scanned.slice(0, settledAt) : scanned, tenderAfter));
+  const tail = afterGift ? cardPayments(tenderLines(scanned.slice(settledAt + 1), -1)) : { payments: [], nonBank: null };
   const payments = [...head.payments, ...tail.payments];
   const nonBank = head.nonBank ?? tail.nonBank;
   const paid = tenderLines(scanned.map(withoutLabelledIds), tenderAfter);

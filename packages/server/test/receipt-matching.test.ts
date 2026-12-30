@@ -893,11 +893,11 @@ describe('what has to agree', () => {
       charge(a, date, small, 'SAMPLE TACOS');
       const exact = charge(a, date, big, 'SAMPLE TACOS');
       const held = parseReceiptText(['SAMPLE TACOS', `12/${date.slice(8)}/2026`, 'BREAD 45.00 N', `GIFT CARD HOLDER ${small}.00`, `AMOUNT DUE ${big}.00`, card].join('\n'));
-      expect(held).toMatchObject({ tender: 'card', cardCharge: big, cardLastFour: '1111' });
       // No total is stored, so only the card's own amount can tell the exact charge from the holder's price.
-      const r = receipt({ date, tender: held.tender, cardCharge: held.cardCharge, digits: held.cardLastFour });
+      const r = receipt({ date, total: null, tender: held.tender, cardCharge: held.cardCharge, digits: held.cardLastFour });
       run();
       expect(matchOf(r)?.t).toBe(exact);
+      expect(held).toMatchObject({ tender: 'card', cardCharge: big, cardLastFour: '1111' });
     });
     it(`stores both purchases for a gift card holder before an opening due (${card})`, () => {
       const held = parseReceiptText(['SAMPLE TACOS', `12/${date.slice(8)}/2026`, 'BREAD 45.00 N', `GIFT CARD HOLDER ${small}.00`, `AMOUNT DUE ${big}.00`, card].join('\n'));
@@ -959,6 +959,31 @@ describe('what has to agree', () => {
     const maskNote = slip('2026-12-06', ['TOTAL 68.00', 'VISA 68.00 GIFT CARD BALANCE 18.00 (****2222)']);
     const wrappedNoteCharge = charge(checking, '2026-12-07', 66, 'SAMPLE TACOS');
     const wrappedNote = slip('2026-12-07', ['TOTAL 66.00', 'PAID BY VISA (STORE CREDIT BALANCE 18.00)', 'AMOUNT 66.00']);
+    // An unfinished note, a status word beside the authorization, an unprefixed balance note and a nested balance mask keep the payment's own amount and digits; a same-card detail after a closing zero stays with its Visa; an unmarked purchase named like a payment stays an item.
+    const openCharge = charge(checking, '2026-12-09', 61, 'SAMPLE TACOS');
+    const openNote = slip('2026-12-09', ['TOTAL 61.00', 'VISA 61.00 (CARD (****2222) SERVICE CHARGE 2.00']);
+    const statusCharge = charge(checking, '2026-12-10', 62, 'SAMPLE TACOS');
+    const status = slip('2026-12-10', ['TOTAL 62.00', 'VISA 62.00', 'AUTH: 418273 APPROVED', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 62.00']);
+    charge(visa, '2026-12-11', 63, 'SAMPLE TACOS');
+    const statusCard = slip('2026-12-11', ['TOTAL 126.00', 'VISA ****1111 63.00', 'REWARDS:', 'CARD ****2222', 'AUTH: 418273 APPROVED', 'AMOUNT 63.00']);
+    charge(visa, '2026-12-12', 64, 'SAMPLE TACOS');
+    const sameHeading = slip('2026-12-12', ['TACO 100.00 N', 'VISA ****1111 36.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AMOUNT 44.00']);
+    const continuedCharge = charge(visa, '2026-12-13', 65, 'SAMPLE TACOS');
+    const continued = slip('2026-12-13', ['TACO 65.00 N', 'VISA ****1111 65.00', 'TOTAL DUE 0.00', 'ENDING IN 1111']);
+    const bareCableCharge = charge(visa, '2026-12-14', 66, 'SAMPLE TACOS');
+    const bareCable = slip('2026-12-14', ['GIFT CARD 20.00', 'CHARGE CABLE 46.00', 'VISA ****1111 66.00', 'TOTAL DUE 0.00']);
+    const unprefixedCharge = charge(visa, '2026-12-15', 67, 'SAMPLE TACOS');
+    const unprefixed = slip('2026-12-15', ['TOTAL 90.00', 'VISA ****1111 (STORE CREDIT BALANCE 18.00)', 'AMOUNT 67.00']);
+    const nestedBalanceCharge = charge(checking, '2026-12-16', 69, 'SAMPLE TACOS');
+    const nestedBalance = slip('2026-12-16', ['TOTAL 69.00', 'VISA 69.00 (GIFT CARD BALANCE 18.00 (USD) ****2222)']);
+    expect(openNote.parsed).toMatchObject({ cardCharge: 61, cardLastFour: null });
+    expect(status.parsed).toMatchObject({ cardCharge: 62, cardLastFour: null });
+    expect(statusCard.parsed).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(sameHeading.parsed).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(continued.parsed).toMatchObject({ tender: 'card', cardCharge: 65, cardLastFour: '1111' });
+    expect(bareCable.parsed.items.map((i) => i.description)).toEqual(['GIFT CARD', 'CHARGE CABLE']);
+    expect(unprefixed.parsed).toMatchObject({ cardCharge: 67, cardLastFour: '1111' });
+    expect(nestedBalance.parsed).toMatchObject({ cardCharge: 69, cardLastFour: null });
     expect(nested.parsed).toMatchObject({ cardCharge: 48, cardLastFour: null });
     expect(equalCard.parsed).toMatchObject({ tender: 'split', cardCharge: null });
     expect(authFirst.parsed).toMatchObject({ cardCharge: 55, cardLastFour: null });
@@ -984,6 +1009,18 @@ describe('what has to agree', () => {
     expect(evidenceOf(afterNoteWrong.id)).toBeUndefined();
     expect(matchOf(afterNoteRight.id)?.t).toBe(rightCharge);
     expect(evidenceOf(afterNoteRight.id)).toMatchObject({ a: visa, d: '1111' });
+    expect(matchOf(openNote.id)?.t).toBe(openCharge);
+    expect(evidenceOf(openNote.id)).toBeUndefined();
+    expect(matchOf(status.id)?.t).toBe(statusCharge);
+    expect(evidenceOf(status.id)).toBeUndefined();
+    for (const none of [statusCard.id, sameHeading.id]) { expect(matchOf(none)).toBeUndefined(); expect(evidenceOf(none)).toBeUndefined(); }
+    expect(matchOf(continued.id)?.t).toBe(continuedCharge);
+    expect(evidenceOf(continued.id)).toMatchObject({ a: visa, d: '1111' });
+    expect(matchOf(bareCable.id)?.t).toBe(bareCableCharge);
+    expect(matchOf(unprefixed.id)?.t).toBe(unprefixedCharge);
+    expect(evidenceOf(unprefixed.id)).toMatchObject({ a: visa, d: '1111' });
+    expect(matchOf(nestedBalance.id)?.t).toBe(nestedBalanceCharge);
+    expect(evidenceOf(nestedBalance.id)).toBeUndefined();
     expect(matchOf(nested.id)?.t).toBe(nestedCharge);
     expect(evidenceOf(nested.id)).toBeUndefined();
     expect(matchOf(authFirst.id)?.t).toBe(authCharge);

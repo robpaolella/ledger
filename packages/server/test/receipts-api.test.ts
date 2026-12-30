@@ -777,6 +777,8 @@ describe('optional local vision model', () => {
       ['gift-priced-mask-second-bank-payment', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234 20.00', 'CARD ****2222 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['purchased-gift-before-item-zero-due', ['GIFT CARD 20.00', 'TACO 30.00 N', 'VISA ****1111 50.00', 'TOTAL DUE 0.00'], ['GIFT CARD', 'TACO'], { cardCharge: 50, cardLastFour: '1111' }],
       ['purchased-charge-cable-zero-due', ['GIFT CARD 20.00', 'CHARGE CABLE 30.00 N', 'VISA ****1111 50.00', 'TOTAL DUE 0.00'], ['GIFT CARD', 'CHARGE CABLE'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['purchased-unmarked-charge-cable', ['GIFT CARD 20.00', 'CHARGE CABLE 29.00', 'VISA ****1111 49.00', 'TOTAL DUE 0.00'], ['GIFT CARD', 'CHARGE CABLE'], { cardCharge: 49, cardLastFour: '1111' }],
+      ['gift-same-heading-other-price', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AMOUNT 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['gift-payment-with-status-text', ['TACO 80.00 N', 'GIFT CARD 30.00', 'VISA ****1111 50.00', 'APPROVED', 'TOTAL DUE 0.00'], ['TACO'], { cardCharge: 50, cardLastFour: '1111' }],
       ['gift-wrapped-second-card', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****2222', 'AMOUNT 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
       ['holder-parenthesized', ['BREAD 45.00 N', 'GIFT CARD (HOLIDAY) HOLDER 5.00', 'CARD ****1111', 'AMOUNT 50.00', 'TOTAL 50.00'], ['BREAD', 'GIFT CARD (HOLIDAY) HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],

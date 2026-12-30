@@ -498,6 +498,18 @@ describe('parseReceiptText tender', () => {
     expect(fixed('TOTAL 50.00', 'VISA 50.00', 'AUTH: 418273', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
     expect(fixed('TOTAL 50.00', 'VISA 50.00 GIFT CARD BALANCE 18.00 (****2222)')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
     expect(fixed('TOTAL 50.00', 'PAID BY VISA (STORE CREDIT BALANCE 18.00)', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    // A note with no closing parenthesis still takes its nested mask; status text beside an authorization number or a fee row never exposes a rewards account; an unprefixed card heading and a nested balance note keep the payment's own price and digits.
+    expect(fixed('TOTAL 50.00', 'VISA 50.00 (CARD (****2222) SERVICE CHARGE 2.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    expect(fixed('TOTAL 55.00', 'VISA 55.00', 'AUTH: 418273 APPROVED', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 55.00')).toMatchObject({ tender: 'card', cardCharge: 55, cardLastFour: null });
+    expect(fixed('TOTAL 55.00', 'VISA 55.00', 'SERVICE FEE 2.00', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 55.00')).toMatchObject({ tender: 'card', cardCharge: 55, cardLastFour: null });
+    expect(fixed('TOTAL 100.00', 'VISA ****1111 50.00', 'REWARDS:', 'CARD ****2222', 'AUTH: 418273 APPROVED', 'AMOUNT 50.00')).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(fixed('TOTAL 80.00', 'VISA ****1111 (STORE CREDIT BALANCE 18.00)', 'AMOUNT 50.00')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('TOTAL 50.00', 'VISA 50.00 (GIFT CARD BALANCE 18.00 (USD) ****2222)')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: null });
+    // A gift's heading and its wrapped price are owned together, a same-card detail after a closing zero stays with its bank payment, and an unmarked purchase named like a payment stays an item.
+    expect(fixed('TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AMOUNT 50.00')).toMatchObject({ tender: 'split', cardCharge: null });
+    expect(fixed('TACO 30.00 N', 'GIFT CARD ****1234 30.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AMOUNT 30.00')).toMatchObject({ tender: 'other', cardCharge: null });
+    expect(fixed('VISA ****1111 50.00', 'TOTAL DUE 0.00', 'ENDING IN 1111')).toMatchObject({ tender: 'card', cardCharge: 50, cardLastFour: '1111' });
+    expect(fixed('GIFT CARD 20.00', 'CHARGE CABLE 29.00', 'VISA ****1111 49.00', 'TOTAL DUE 0.00').items.map((i) => i.description)).toEqual(['GIFT CARD', 'CHARGE CABLE']);
     // A settled gift reads only its own details: another card's wrapped heading or a different price on its mask is a second payment.
     for (const rows of [['CARD ****2222', 'AMOUNT 50.00'], ['CARD ****1234 50.00']]) {
       const wrapped = fixed('TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', ...rows);
