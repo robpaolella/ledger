@@ -16,3 +16,8 @@ Use each listed entry point relevant to the change, including phone navigation.
 Record empty, populated, validation-error and permission-denied states where applicable.
 Fixture transaction, budget, and balance dates span the launch month (through today)
 and its preceding eight months. Use the launch month/year rather than source fixture dates.
+
+**Receipt capture**: open `/?addReceipt=1` in the signed-in sample app. The capture sheet
+returns to its calling page. Inbox screens can mount `ReceiptCapture` directly and use
+`onSaved(receiptIds)` to refresh after a successful or partially successful upload.
+See [receipt capture](receipt-capture.md) for guided, native-picker and file-upload checks.
