@@ -116,20 +116,27 @@ function overlapLength(previous: string[], page: string[]): number {
 }
 /** A fee on a picture after the subtotal's is printed below the subtotal. */
 const markLateFees = (items: ParsedItem[]): ParsedItem[] => items.map((it) => (it.amount > 0 && FEE_LINE_RE.test(it.description) ? { ...it, afterSubtotal: true } : it));
-/** The model reads a page whole, including the lines the page before already showed, and may reword them (MILK as WHOLE MILK): drop one model line per repeated line at the same price
- * that is the same item, by the same words or by a shared word that names it. A word every fee shares does not name it, so a different fee at the same price stays. */
+/** The model reads a page whole, including the lines the page before already showed, and may reword them (MILK as WHOLE MILK). Same-name, same-price lines are paired one to one first, so reply order
+ * never decides which of two same-priced items is the repeat. A repeated line left over takes a reworded line at its price that shares a word naming the item (a word every fee shares does not name it,
+ * so a different fee stays); when several could be it, all of them are left out, so the receipt falls short for a person to settle rather than saving a repeat as a purchase. */
 function withoutOverlap(items: ParsedItem[], repeated: ParsedItem[]): ParsedItem[] {
   const words = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
   const GENERIC = new Set(['fee', 'charge', 'tax', 'tip', 'total', 'subtotal', 'deposit']);
-  const sameItem = (a: string, b: string): boolean => {
-    if (words(a).join(' ') === words(b).join(' ')) return true;
+  const atPrice = (a: ParsedItem, b: ParsedItem): boolean => Math.abs(a.amount - b.amount) <= 0.005;
+  const sameName = (a: string, b: string): boolean => words(a).join(' ') === words(b).join(' ');
+  const sharesName = (a: string, b: string): boolean => {
     const named = new Set(words(a).filter((w) => w.length >= 3 && !GENERIC.has(w)));
     return words(b).some((w) => named.has(w));
   };
   const rest = [...items];
+  const unpaired: ParsedItem[] = [];
   for (const line of repeated) {
-    const at = rest.findIndex((it) => Math.abs(it.amount - line.amount) <= 0.005 && sameItem(it.description, line.description));
-    if (at >= 0) rest.splice(at, 1);
+    const at = rest.findIndex((it) => atPrice(it, line) && sameName(it.description, line.description));
+    if (at >= 0) rest.splice(at, 1); else unpaired.push(line);
+  }
+  for (const line of unpaired) {
+    const likely = rest.filter((it) => atPrice(it, line) && sharesName(it.description, line.description));
+    for (const it of likely) rest.splice(rest.indexOf(it), 1);
   }
   return rest;
 }

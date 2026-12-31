@@ -650,6 +650,32 @@ describe('optional local vision model', () => {
     expect((await call('editor', 'POST', `/api/receipts/${renamedId}/match`, { transactionId: renamedTxn })).status).toBe(200);
     expect((await call('editor', 'POST', `/api/receipts/${renamedId}/split`, {})).status).toBe(409);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(renamedTxn)).toEqual({ n: 0 });
+    // A real purchase that shares a word and price with an exact repeat stays, whichever order the model lists them in: the exact repeat is the repeat.
+    for (const [seed, order] of [[700, ['BABY FOOD', 'DOG FOOD', 'BREAD']], [800, ['DOG FOOD', 'BABY FOOD', 'BREAD']]] as const) {
+      const pics: string[] = [];
+      const food = await readAs(seed, [['FEE MART', 'DOG FOOD 5.00', 'BREAD 3.00'].join('\n'), ['DOG FOOD 5.00', 'BREAD 3.00', 'SUBTOTAL 13.00', 'TAX 2.00', 'TOTAL 15.00', 'VISA ****4242 15.00'].join('\n')],
+        [(body) => { pics.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [{ description: 'DOG FOOD', amount: 5 }, { description: 'BREAD', amount: 3 }] }) }; },
+          (body) => { pics.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: order.map((description) => ({ description, amount: description === 'BREAD' ? 3 : 5 })) }) }; }]);
+      expect(pics).toHaveLength(2);
+      expect(pics[0]).not.toBe(pics[1]);
+      expect(food.detail.items.map((i) => [i.description, i.amount])).toEqual([['DOG FOOD', 5], ['BREAD', 3], ['BABY FOOD', 5]]);
+      expect(food.detail.readError).toBeNull();
+      const foodId = (food.detail as Detail & { id: number }).id;
+      const pets = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Home', 'Pets" + seed + "', 'Home: Pets" + seed + "', 'expense')").run().lastInsertRowid);
+      const kids = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Home', 'Kids" + seed + "', 'Home: Kids" + seed + "', 'expense')").run().lastInsertRowid);
+      for (const [name, category] of [['DOG FOOD', pets], ['BABY FOOD', kids], ['BREAD', bakery]] as const) sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed', taxed = 0 WHERE receipt_id = ? AND description = ?").run(category, foodId, name);
+      sqlite.prepare("UPDATE receipt_items SET taxed = 1 WHERE receipt_id = ? AND description = 'BABY FOOD'").run(foodId);
+      const foodTxn = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'FEE MART', 15)").run(acct).lastInsertRowid);
+      expect((await call('editor', 'POST', `/api/receipts/${foodId}/match`, { transactionId: foodTxn })).status).toBe(200);
+      await call('editor', 'POST', `/api/receipts/${foodId}/split`, {});
+      await vi.waitFor(() => expect(sqlite.prepare('SELECT category_id AS c, amount AS a FROM transaction_splits WHERE transaction_id = ? ORDER BY amount').all(foodTxn)).toEqual([{ c: bakery, a: 3 }, { c: pets, a: 5 }, { c: kids, a: 7 }]));
+    }
+    // Two rewordings that could each be the repeated MILK are both left out rather than one chosen by reply order: the receipt stays short.
+    const competing = await readAs(900, [['FEE MART', 'MILK 5.00', 'BREAD 3.00'].join('\n'), ['MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'VISA ****4242 18.00'].join('\n')],
+      [() => ({ status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }] }) }),
+        () => ({ status: 200, content: JSON.stringify({ items: [{ description: 'WHOLE MILK', amount: 5 }, { description: 'OAT MILK', amount: 5 }, { description: 'BREAD', amount: 3 }] }) })]);
+    expect(competing.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(competing.detail.readError).toMatch(/may be missing/);
     // A different fee of the same price is not the repeated one, whichever order the model lists them in.
     for (const order of [[{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }], [{ description: 'DELIVERY FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }]]) {
       const twoFees = await readAs(order[0].description === 'SERVICE FEE' ? 100 : 200, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],
