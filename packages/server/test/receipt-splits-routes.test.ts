@@ -83,6 +83,7 @@ beforeAll(async () => {
   app.use('/api/receipts', (await import('../src/routes/receipts.js')).default);
   app.use('/api/transactions', (await import('../src/routes/transactions.js')).default);
   app.use('/api/categories', (await import('../src/routes/categories.js')).default);
+  app.use('/api/category-rules', (await import('../src/routes/categoryRules.js')).default);
   app.use('/api/merchants', (await import('../src/routes/merchants.js')).default);
   app.use((await import('../src/middleware/errorHandler.js')).errorHandler);
   server = app.listen(0);
@@ -213,15 +214,24 @@ describe('a person\'s edits through the routes', () => {
     expect(remembered()).toEqual([{ k: 'cereal', c: supplies }, { k: 'deodorant', c: groceries }]);
   });
 
-  it('records a correction when a pick replaces a remembered category, and none when it repeats it', async () => {
+  // A line whose category lives only in the store's memory: nothing is stored on the item itself.
+  async function memoryOnlyPick(pick: number): Promise<{ t: number }> {
     const { r, t } = await splitCharge();
     const bag = (sqlite.prepare("SELECT id FROM receipt_items WHERE description = 'GROCERIES BAG'").get() as { id: number }).id;
-    sqlite.prepare("UPDATE receipt_items SET category_id = NULL, category_source = NULL WHERE id = ?").run(bag);
-    sqlite.prepare("INSERT INTO receipt_item_memory (store_key, item_key, category_id) VALUES ('sample mart', 'groceries bag', ?)").run(groceries);
-    expect((await call('editor', 'PUT', `/api/receipts/${r}/items/${bag}/category`, { categoryId: groceries })).status).toBe(200);
+    sqlite.prepare('UPDATE receipt_items SET category_id = NULL, category_source = NULL WHERE id = ?').run(bag);
+    sqlite.prepare("INSERT OR REPLACE INTO receipt_item_memory (store_key, item_key, category_id) VALUES ('sample mart', 'groceries bag', ?)").run(groceries);
+    expect((await call('editor', 'PUT', `/api/receipts/${r}/items/${bag}/category`, { categoryId: pick })).status).toBe(200);
+    return { t };
+  }
+
+  it('records a correction when a pick replaces the category the store remembers for the item', async () => {
+    const { t } = await memoryOnlyPick(supplies);
+    expect(sqlite.prepare('SELECT corrected_category_id AS c, kind FROM category_feedback WHERE transaction_id = ?').all(t)).toEqual([{ c: supplies, kind: 'split_leg' }]);
+  });
+
+  it('records no correction when a pick repeats the category the store remembers for the item', async () => {
+    const { t } = await memoryOnlyPick(groceries);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM category_feedback WHERE transaction_id = ?').get(t)).toEqual({ n: 0 });
-    expect((await call('editor', 'PUT', `/api/receipts/${r}/items/${bag}/category`, { categoryId: supplies })).status).toBe(200);
-    expect(sqlite.prepare("SELECT corrected_category_id AS c, kind FROM category_feedback WHERE transaction_id = ?").all(t)).toEqual([{ c: supplies, kind: 'split_leg' }]);
   });
 
   it('keeps Undo split and Unmatch working after a category or merchant a replaced split used is deleted or merged', async () => {
@@ -244,5 +254,18 @@ describe('a person\'s edits through the routes', () => {
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
     expect(sqlite.prepare('SELECT category_id AS c, amount AS a, merchant_id AS m FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t))
       .toEqual([{ c: extra, a: 10, m: null }, { c: supplies, a: 12, m: null }]);
+  });
+
+  it('lets go of the earlier category and leaves the rule\'s result alone when a category rule recategorizes a charge a receipt categorized', async () => {
+    const r = receipt([{ d: 'APPLES', amount: 8, category: groceries }, { d: 'BREAD', amount: 12, category: groceries }]);
+    const earlier = Number(sqlite.prepare("INSERT INTO categories (type, group_name, sub_name, display_name, sort_order) VALUES ('expense', 'Fun', 'Rules', 'Rules', 98)").run().lastInsertRowid);
+    const t = charge(22, earlier);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, { replace: true })).status).toBe(200);
+    expect((await call('bulk', 'DELETE', `/api/categories/${earlier}`)).status).toBe(400);
+    expect((await call('bulk', 'POST', '/api/category-rules', { matchType: 'contains', pattern: 'SAMPLE MART', categoryId: supplies, applyToExisting: true })).status).toBe(201);
+    expect((await call('bulk', 'DELETE', `/api/categories/${earlier}`)).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
+    expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: supplies });
   });
 });

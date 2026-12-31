@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { sqlite } from '../db/index.js';
 import { requirePermission, userHasPermission, denyPermission } from '../middleware/permissions.js';
+import { receiptEdited } from '../services/receiptSplit.js';
 import { resolveReview } from '../services/reviews.js';
 import { unsafeRegexReason } from '../utils/validate.js';
 
@@ -113,6 +114,7 @@ router.post('/', requirePermission('transactions.edit'), (req: Request, res: Res
           const upd = sqlite.prepare('UPDATE transactions SET category_id = ? WHERE id = ?');
           for (const id of matchIds) {
             upd.run(categoryId, id);
+            receiptEdited(sqlite, id);
             // Route the needs_review/confidence clear through the service so any open
             // review row is resolved + its notification cleared (keeps the invariant).
             resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });

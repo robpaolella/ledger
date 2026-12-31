@@ -614,6 +614,51 @@ describe('keeping a split current', () => {
     expect(reviewRow(t)).toMatchObject({ status: 'resolved' });
   });
 
+  it('does not take a tip the receipt total already includes a second time', () => {
+    const r = receipt({ total: 25, subtotal: 20, tax: 2, tip: 3, cardCharge: 25, lines: twoParts });
+    const t = charge(28);
+    match(r, t);
+    expect(splitStatus(db, r).state).toBe('differs');
+    expect(applyReceiptSplit(db, r)).toEqual({ ok: false, reason: 'not_ready' });
+    expect(parts(t)).toEqual([]);
+    const paid = charge(25);
+    unmatchReceipt(db, r);
+    match(r, paid);
+    expect(splitStatus(db, r).state).toBe('ready');
+  });
+
+  it('leaves the split\'s Review item with the household member who took it over, even when a corrected item remakes the split', async () => {
+    const r = receipt({ total: 22, tax: 2, lines: twoParts });
+    const t = charge(22, { category: KIDS, confidence: 0.6 });
+    match(r, t);
+    await autoSplitReceipt(db, r);
+    reviewTakenOver(db, t);
+    db.prepare('UPDATE transaction_reviews SET assignee_id = 1 WHERE transaction_id = ?').run(t);
+    const bag = (db.prepare("SELECT id FROM receipt_items WHERE description = 'GROCERIES BAG'").get() as { id: number }).id;
+    pickItemCategory(db, r, bag, KIDS);
+    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
+    autoSplitSoon(db, r);
+    await vi.waitFor(() => expect(parts(t).map((p) => p.c)).toEqual([SUPPLIES, KIDS]));
+    unmatchReceipt(db, r);
+    expect(reviewRow(t)).toMatchObject({ status: 'open' });
+  });
+
+  it('keeps teaching after a reread gives the same lines new ids, even with Split by item automatically off', async () => {
+    const r0 = receipt({ total: 22, tax: 2, lines: twoParts });
+    const t0 = charge(22);
+    match(r0, t0);
+    setConfig(db, SPLIT_AUTO_KEY, '0');
+    expect(applyReceiptSplit(db, r0)).toMatchObject({ ok: true });
+    const lines0 = db.prepare('SELECT position, description, quantity, amount, taxed, category_id, category_source, source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(r0) as Record<string, unknown>[];
+    db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r0);
+    for (const l of lines0) db.prepare('INSERT INTO receipt_items (receipt_id, position, description, quantity, amount, taxed, category_id, category_source, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r0, l.position, l.description, l.quantity, l.amount, l.taxed, l.category_id, l.category_source, l.source);
+    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
+    autoSplitSoon(db, r0);
+    expect(parts(t0)).toHaveLength(2);
+    learnFromCorrection(db, t0, [{ splitId: legId(t0, SUPPLIES), categoryId: KIDS, was: SUPPLIES }]);
+    expect(db.prepare('SELECT item_key AS k, category_id AS c FROM receipt_item_memory').all()).toEqual([{ k: 'deodorant', c: KIDS }]);
+  });
+
   it('keeps teaching after a reread gives the same lines new ids', async () => {
     const r = receipt({ total: 22, tax: 2, lines: twoParts });
     const t = charge(22);

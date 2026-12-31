@@ -176,7 +176,7 @@ const legsOf = (parts: Parts, sign: 1 | -1): SplitInput[] => parts.map((p) => ({
 /**
  * A charge splits by items only when it is what the receipt says was paid by card: the card payment
  * when the receipt prints one, else the total; or that plus a tip the receipt has a line for. A
- * written tip must be exactly what the charge adds to the total; a blank tip line allows any tip up
+ * written tip must be exactly what the charge adds to the total, unless the receipt's total already includes it; a blank tip line allows any tip up
  * to the usual allowance. `charge` is positive.
  */
 export function chargeAgrees(r: ReceiptFacts, charge: number): boolean {
@@ -184,6 +184,8 @@ export function chargeAgrees(r: ReceiptFacts, charge: number): boolean {
   if (paid === null) return false;
   if (Math.abs(charge - paid) <= EPS) return true;
   if (r.tip === null || charge <= paid) return false;
+  // A printed tip the subtotal and tax already add up to is inside the total, so it cannot be charged again.
+  if (r.tip > 0 && r.subtotal !== null && Math.abs(r.subtotal + (r.tax ?? 0) + r.tip - r.total!) <= EPS) return false;
   return r.tip > 0 ? Math.abs(charge - paid - r.tip) <= EPS : charge <= paid * TIP_ALLOWANCE + EPS;
 }
 
@@ -340,6 +342,12 @@ function keepBefore(sqlite: Database.Database, receiptId: number, txn: TxnState)
 }
 
 /**
+ * Whether the split's own Review item was still the split's when a refresh took the split back. The
+ * row's text cannot say: a person reassigning it leaves reason and note as they were.
+ */
+const carriedReview = new Map<number, boolean>();
+
+/**
  * Write the split or the single category. A charge a person set is only replaced when `replace` is true,
  * which only a person asking to use the receipt's split passes.
  */
@@ -380,7 +388,9 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
     // reopened); the split's own earlier item, closed by a refresh, is reopened and stays the split's to close.
     const row = sqlite.prepare('SELECT status, reason, flagged_by, resolved_by, note FROM transaction_reviews WHERE transaction_id = ?').get(txn.id) as
       { status: string; reason: string; flagged_by: number | null; resolved_by: number | null; note: string | null } | undefined;
-    const ownRow = !!row && row.reason === 'auto_low_confidence' && row.flagged_by === null && row.note === REVIEW_NOTE && (row.status === 'open' || row.resolved_by === null);
+    const carried = carriedReview.get(receiptId);
+    carriedReview.delete(receiptId);
+    const ownRow = carried !== false && !!row && row.reason === 'auto_low_confidence' && row.flagged_by === null && row.note === REVIEW_NOTE && (row.status === 'open' || row.resolved_by === null);
     if (!row) {
       flagReview(sqlite, { txnId: txn.id, reason: 'auto_low_confidence', assigneeId: defaultAssigneeForTxn(sqlite, txn.id), note: REVIEW_NOTE });
     } else if (row.status === 'resolved') reopenReview(sqlite, txn.id);
@@ -527,7 +537,7 @@ export async function autoSplitReceipt(sqlite: Database.Database, receiptId: num
  * give the same split, so the new one starts from the charge's original state.
  */
 export function autoSplitSoon(sqlite: Database.Database, receiptId: number): void {
-  if (!splitAutoOn(sqlite)) return;
+  const auto = splitAutoOn(sqlite);
   const l = load(sqlite, receiptId);
   if (!l) return;
   if (l.match.split_json && l.txn) {
@@ -538,7 +548,7 @@ export function autoSplitSoon(sqlite: Database.Database, receiptId: number): voi
         : p ? JSON.stringify([[p.parts[0].categoryId]]) : null;
       const was = made.kind === 'split' ? JSON.stringify(made.legs!.map((g) => [g.categoryId, g.amount, g.note])) : JSON.stringify([[made.categoryId]]);
       if (now === was) {
-        // A reread or corrected line list gives the same allocation new row ids; keep learning pointed at them.
+        // A reread or corrected line list gives the same allocation new row ids; keep learning pointed at them, switch on or off.
         if (p) {
           if (made.kind === 'category') made.rows = p.parts[0].items.map((i) => i.rowId);
           else made.legs!.forEach((g, k) => { g.rows = p.parts[k].items.map((i) => i.rowId); });
@@ -546,9 +556,13 @@ export function autoSplitSoon(sqlite: Database.Database, receiptId: number): voi
         }
         return;
       }
+      // With the switch off nobody re-splits by themselves; the split a person applied stands as it is.
+      if (!auto) return;
+      carriedReview.set(receiptId, made.flagged);
       undoReceiptSplit(sqlite, receiptId);
     }
   }
+  if (!auto) return;
   void autoSplitReceipt(sqlite, receiptId);
 }
 
