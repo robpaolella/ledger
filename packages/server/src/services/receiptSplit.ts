@@ -420,7 +420,7 @@ export type ApplyResult =
 const recoveryPending = (sqlite: Database.Database, txnId: number): boolean =>
   !!sqlite.prepare('SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?').get(txnId);
 
-/** Whether the next start will try to give that charge its earlier split back (it needs a verified safety copy first, and leaves a charge a person edited as it is); otherwise its saved records stay as they are, which no restart changes. */
+/** Whether the next start will attempt to give that charge its earlier split back. The attempt still needs a verified safety copy, an untouched charge and balanced saved rows, and otherwise leaves the charge and records as they are; a record that is not eligible stays as it is, which no restart changes. */
 export const recoveryRetryable = (sqlite: Database.Database, txnId: number): boolean =>
   !!sqlite.prepare(`SELECT 1 FROM (${RECOVERABLE_UNMATCHED}) WHERE transaction_id = ?`).get(txnId);
 
@@ -440,7 +440,7 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
   return sqlite.transaction((): ApplyResult => {
     const l = load(sqlite, receiptId);
     if (!l || !l.txn) return { ok: false, reason: 'not_matched' };
-    // Until the next boot gives the charge back what an older Unmatch left on it, no receipt may write to it over that saved earlier split.
+    // While an older Unmatch's saved earlier split is pending for the charge (the next start only attempts to give it back), no receipt may write to it over that saved earlier split.
     if (recoveryPending(sqlite, l.txn.id)) return { ok: false, reason: recoveryRetryable(sqlite, l.txn.id) ? 'recovery_pending' : 'recovery_held' };
     // An explicit apply is a person's ask, so it also makes a split they undid before.
     const status = splitStatus(sqlite, receiptId, { explicit: true });
@@ -524,9 +524,10 @@ function restoreEarlier(sqlite: Database.Database, receiptId: number | null, txn
 
 /**
  * Older code unmatches without restoring, and the database keeps what it was told to forget in
- * receipt_split_unmatched (migrate-receipt-splits.ts). After an upgrade the charge gets what Unmatch
- * would have given it: its earlier category or split back if it still reads as the receipt wrote it,
- * and a charge a person has edited since is left as they left it. Either way the saved rows go.
+ * receipt_split_unmatched (migrate-receipt-splits.ts). After an upgrade, recovery attempts to give the
+ * charge what Unmatch would have: its earlier category or split back if it is eligible (RECOVERABLE_UNMATCHED)
+ * and still reads as the receipt wrote it. A charge a person has edited since is left as they left it,
+ * and a record that is not eligible stays held.
  */
 export function recoverUnmatchedSplits(sqlite: Database.Database): number {
   const rows = sqlite.prepare(`${RECOVERABLE_UNMATCHED} ORDER BY u.id`).all() as { id: number; receipt_id: number | null; transaction_id: number; split_json: string }[];
@@ -558,7 +559,7 @@ export function undoReceiptSplit(sqlite: Database.Database, receiptId: number, o
     if (made && recoveryPending(sqlite, l.txn.id)) {
       sqlite.prepare('INSERT OR IGNORE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, ?)').run(receiptId, l.txn.id, l.match.split_json);
     } else if (made) restoreEarlier(sqlite, receiptId, l.txn, made, opts.userId ?? null);
-    // A charge with a pending record keeps its saved rows through this receipt's own Undo and Unmatch: a restart gives them back only when recovery is retryable (recoveryRetryable); an unresolved hold keeps the charge and the rows as they are.
+    // A charge with a pending record keeps its saved rows through this receipt's own Undo and Unmatch: a retryable record (recoveryRetryable) is only attempted again at the next start, which may still leave the charge as it is, and an unresolved hold keeps the charge and the rows as they are.
     sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ? AND transaction_id = ? AND NOT EXISTS (SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?)').run(receiptId, l.txn.id, l.txn.id);
     sqlite.prepare('UPDATE receipt_matches SET split_kind = NULL, split_json = NULL, split_declined = ? WHERE receipt_id = ?').run(opts.decline ? 1 : 0, receiptId);
     return !!made || !!opts.decline;

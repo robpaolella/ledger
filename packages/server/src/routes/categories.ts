@@ -269,11 +269,11 @@ router.delete('/:id', requirePermission('categories.delete'), (req: Request, res
   const heldRows = saved(true);
   const undoRows = saved(false);
   if (undoRows > 0) {
-    res.status(400).json({ error: `Cannot delete this category: ${undoRows} earlier categor${undoRows === 1 ? 'y' : 'ies'} saved so a receipt's split can be undone still use it. Unmatching or undoing that receipt's split frees them.` });
+    res.status(400).json({ error: `Cannot delete this category: ${undoRows} earlier categor${undoRows === 1 ? 'y' : 'ies'} Ledger saved for a receipt's split still use it. Ledger keeps them so Undo split can put them back, and an Undo that restores them leaves them in use.` });
     return;
   }
   if (heldRows > 0) {
-    res.status(400).json({ error: `Cannot delete this category: Ledger is holding ${heldRows} saved earlier categor${heldRows === 1 ? 'y' : 'ies'} for a charge until it can safely put that charge's earlier split back, and they cannot be moved. Deleting the charge frees them.` });
+    res.status(400).json({ error: `Cannot delete this category: Ledger is keeping ${heldRows} saved earlier categor${heldRows === 1 ? 'y' : 'ies'} that it may still need to put an earlier split back, or cannot yet match to a charge, so the category stays in use.` });
     return;
   }
   for (const [what, q] of blockers) {

@@ -310,7 +310,7 @@ export function unmatchReceipt(sqlite: Database.Database, receiptId: number, opt
     const m = sqlite.prepare('SELECT transaction_id FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as { transaction_id: number } | undefined;
     if (!m) return false;
     closeReceiptReview(sqlite, receiptId, m.transaction_id, opts.userId ?? null);
-    // What the receipt made on the charge goes with the link and the earlier state returns, unless a person edited the charge since or an earlier split is held for it (undoReceiptSplit); then the charge stays as it is.
+    // undoReceiptSplit tries to put the earlier state back and leaves the charge as it is when a person edited it, its rows no longer balance or read as the receipt wrote them, or an earlier split is held for it.
     undoReceiptSplit(sqlite, receiptId, { userId: opts.userId ?? null });
     sqlite.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(receiptId);
     sqlite.prepare('INSERT OR IGNORE INTO receipt_match_rejections (receipt_id, transaction_id) VALUES (?, ?)').run(receiptId, m.transaction_id);

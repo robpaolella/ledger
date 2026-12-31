@@ -144,15 +144,20 @@ describe('Undo split and Unmatch while an earlier split is still held', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_split_unmatched WHERE transaction_id = ?').get(t)).toEqual({ n: 1 });
   });
 
-  it('explains that a category held for a charge cannot be moved, and that deleting the charge frees it', async () => {
+  it('explains that a category Ledger is keeping for a charge, or for rows it cannot match to one, stays in use without pointing at a remedy', async () => {
     const { r, t } = await heldSplit();
     const held = Number(sqlite.prepare("INSERT INTO categories (type, group_name, sub_name, display_name, sort_order) VALUES ('expense', 'Fun', 'Held', 'Held', 97)").run().lastInsertRowid);
     sqlite.prepare("INSERT INTO receipt_split_before (receipt_id, transaction_id, kind, category_id, amount) VALUES (?, ?, 'category', ?, 0)").run(r, t, held);
     const res = await call('bulk', 'DELETE', `/api/categories/${held}`);
     expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/holding 1 saved earlier category for a charge/);
-    expect(res.body.error).toMatch(/cannot be moved/);
-    expect(res.body.error).not.toMatch(/move them first/);
+    expect(res.body.error).toMatch(/keeping 1 saved earlier category that it may still need/);
+    expect(res.body.error).not.toMatch(/move them|deleting the charge|frees/i);
+    const loose = Number(sqlite.prepare("INSERT INTO categories (type, group_name, sub_name, display_name, sort_order) VALUES ('expense', 'Fun', 'Loose', 'Loose', 96)").run().lastInsertRowid);
+    sqlite.prepare("INSERT INTO receipt_split_before (receipt_id, transaction_id, kind, category_id, amount) VALUES (?, NULL, 'category', ?, 0)").run(r, loose);
+    const unidentified = await call('bulk', 'DELETE', `/api/categories/${loose}`);
+    expect(unidentified.status).toBe(400);
+    expect(unidentified.body.error).toMatch(/keeping 1 saved earlier category .*cannot yet match to a charge/);
+    expect(unidentified.body.error).not.toMatch(/deleting the charge|frees/i);
   });
 
   it('gives no notice when nothing is held', async () => {
@@ -308,13 +313,17 @@ describe('a person\'s edits through the routes', () => {
 
     const blocked = await call('bulk', 'DELETE', `/api/categories/${extra}`);
     expect(blocked.status).toBe(400);
-    expect(blocked.body.error).toMatch(/Unmatching or undoing that receipt's split frees them/);
+    expect(blocked.body.error).toMatch(/still use it\. Ledger keeps them so Undo split can put them back/);
+    expect(blocked.body.error).not.toMatch(/frees them|move them/);
     expect((await call('bulk', 'POST', '/api/merchants/merge', { sourceId: shop, targetId: shop2 })).status).toBe(200);
     expect((await call('bulk', 'DELETE', `/api/merchants/${shop2}`)).status).toBe(200);
 
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
     expect(sqlite.prepare('SELECT category_id AS c, amount AS a, merchant_id AS m FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t))
       .toEqual([{ c: extra, a: 10, m: null }, { c: supplies, a: 12, m: null }]);
+    const inUse = await call('bulk', 'DELETE', `/api/categories/${extra}`);
+    expect(inUse.status).toBe(400);
+    expect(inUse.body.error).toMatch(/1 split legs/);
   });
 
   it('lets go of the earlier category and leaves the rule\'s result alone when a category rule recategorizes a charge a receipt categorized', async () => {
