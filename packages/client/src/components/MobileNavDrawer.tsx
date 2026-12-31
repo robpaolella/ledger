@@ -5,6 +5,7 @@ import { useTheme } from '../context/ThemeContext';
 import LedgerLogo from './LedgerLogo';
 import { NAV_ITEMS, icons } from '../lib/navItems';
 import { useOpenReviewCount } from '../hooks/useOpenReviewCount';
+import { useReceiptsNeedingYou } from '../hooks/useReceiptsNeedingYou';
 
 const moonIcon = <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>;
 const sunIcon = <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/></svg>;
@@ -20,6 +21,8 @@ export default function MobileNavDrawer({ open, onClose }: { open: boolean; onCl
   const location = useLocation();
   const navigate = useNavigate();
   const reviewCount = useOpenReviewCount();
+  const receiptCount = useReceiptsNeedingYou();
+  const badgeFor = (to: string) => (to === '/reviews' ? reviewCount : to === '/receipts' ? receiptCount : 0);
 
   // Close after any navigation and on Escape.
   useEffect(() => { onClose(); }, [location.pathname, location.search, onClose]);
@@ -60,8 +63,8 @@ export default function MobileNavDrawer({ open, onClose }: { open: boolean; onCl
               <NavLink key={item.to} to={item.to} className={rowCls(active)}>
                 <span className="shrink-0 flex [&>svg]:w-5 [&>svg]:h-5">{item.icon}</span>
                 <span className="flex-1">{item.label}</span>
-                {item.to === '/reviews' && reviewCount > 0 && (
-                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-on-primary text-[11px] font-bold inline-flex items-center justify-center">{reviewCount}</span>
+                {badgeFor(item.to) > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-on-primary text-[11px] font-bold inline-flex items-center justify-center">{badgeFor(item.to)}</span>
                 )}
               </NavLink>
             );
