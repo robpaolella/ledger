@@ -1426,6 +1426,19 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       expect(db.prepare('SELECT note FROM transactions WHERE id = ?').get(t)).toEqual({ note: 'bought for the school' });
     });
 
+    it('keeps both saved allocations when the household edits a charge that holds a pending record and a live replacement, through Undo and a restart', () => {
+      const x = replaced();
+      const rows = savedRows(x.t);
+      db.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(SUPPLIES, x.t);
+      receiptEdited(db, x.t);
+      expect(savedRows(x.t)).toEqual(rows);
+      undoReceiptSplit(db, x.r2, { decline: true });
+      expect(recoverUnmatchedSplits(db)).toBe(0);
+      expect(savedRows(x.t)).toEqual(rows);
+      expect(txn(x.t).c).toBe(SUPPLIES);
+      expect(count('receipt_split_unmatched')).toBe(2);
+    });
+
     it('tells the person when Undo or Unmatch left a held charge as it is', () => {
       const x = replaced();
       expect(leavesChargeHeld(db, x.r2)).toBe(true);

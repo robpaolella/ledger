@@ -132,6 +132,18 @@ describe('Undo split and Unmatch while an earlier split is still held', () => {
     expect(legs(t)).toEqual(shown);
   });
 
+  it('keeps the saved earlier rows when the household edits the held charge through the transaction route', async () => {
+    const { r, t } = await heldSplit();
+    sqlite.prepare("INSERT INTO receipt_split_before (receipt_id, transaction_id, kind, category_id, amount) VALUES (?, ?, 'category', ?, 0)").run(r, t, groceries);
+    const rows = () => sqlite.prepare('SELECT receipt_id AS r, kind, category_id AS c, amount AS a, note FROM receipt_split_before WHERE transaction_id = ? ORDER BY id').all(t);
+    const before = rows();
+    expect(before.length).toBeGreaterThan(0);
+    expect((await call('editor', 'PUT', `/api/transactions/${t}`, { categoryId: supplies })).status).toBe(200);
+    expect(legs(t)).toEqual([]);
+    expect(rows()).toEqual(before);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_split_unmatched WHERE transaction_id = ?').get(t)).toEqual({ n: 1 });
+  });
+
   it('gives no notice when nothing is held', async () => {
     const { r } = await splitCharge();
     const res = await call('editor', 'DELETE', `/api/receipts/${r}/split`);

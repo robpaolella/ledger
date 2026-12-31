@@ -1,12 +1,14 @@
 import Database from 'better-sqlite3';
 
 /**
- * Migration: splitting a matched charge by its receipt's items. It adds five columns to receipt_matches,
- * one to receipt_items, three tables, four indexes and two triggers. It rewrites no existing receipt, charge or
- * match, so it is safe on a fresh database, on a v1.0.2 upgrade and on one the earlier receipt migrations already
- * ran on. A second boot changes no data: it only recreates the two triggers. (A table an earlier development build
- * made with a cascade on the receipt is rebuilt once with all its rows, and in that same first run rows saved
- * without their charge are tied to it when that is certain; later boots never tie them.)
+ * Migration: splitting a matched charge by its receipt's items. It adds five columns to receipt_matches and one to
+ * receipt_items, creates three tables (receipt_item_memory, receipt_split_before, receipt_split_unmatched) with
+ * their indexes, a one-row-at-a-time write guard table (receipt_split_writing), and installs the triggers described
+ * below. It rewrites no receipt, charge or match. On first run it can also tie saved earlier rows to their charge when
+ * that is certain, and rebuild a table an earlier development build made with a cascade on the receipt, keeping
+ * every row. It is safe on a fresh database, on a v1.0.2 upgrade and on one the earlier receipt migrations ran on.
+ * A later boot adds nothing and ties no rows (it drops and recreates the triggers), but recovery described at
+ * the end can still change a charge on a boot after the first when a record is still owed its restore.
  *
  *  - receipt_item_memory: the category a person (or a reviewed split) gave an item at a store, so
  *    the same item at the same store is categorized without asking again. Both keys are the

@@ -296,7 +296,8 @@ export function receiptEdited(sqlite: Database.Database, txnId: number): void {
   if (!m || !t || untouched(t, JSON.parse(m.split_json))) return;
   sqlite.prepare("UPDATE receipt_matches SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = ?").run(txnId);
   // Undo will never restore over a hand edit, so what it would have restored no longer holds any category or merchant.
-  sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ? AND transaction_id = ?').run(m.receipt_id, txnId);
+  // A charge with a pending record keeps its saved rows: they may be the earlier split that record is still owed.
+  sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ? AND transaction_id = ? AND NOT EXISTS (SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?)').run(m.receipt_id, txnId, txnId);
 }
 
 // ── Status ──────────────────────────────────────────────────────────────────────────────────────

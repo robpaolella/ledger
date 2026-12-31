@@ -509,7 +509,7 @@ router.post('/:id/match', requirePermission('transactions.edit'), (req: Request,
   res.json({ data: detail(id) });
 });
 
-// The screens show `notice` instead of the ordinary success message when a response carries it (`held: true`).
+// Response contract: when Ledger leaves a held charge as it is, the response carries `held: true` and a `notice`, which a screen should show in place of its ordinary success message.
 const HELD_UNDO_NOTICE = 'The receipt is still matched to this charge, but it no longer splits it. Ledger left the charge\'s category and split as they are, because it is still holding an earlier split saved for the charge. You can edit the charge yourself.';
 const HELD_UNMATCH_NOTICE = 'The receipt no longer claims this charge, but Ledger left its category and split as they are, because it is still holding an earlier split saved for the charge. You can edit the charge yourself.';
 
