@@ -692,6 +692,12 @@ describe('optional local vision model', () => {
     expect(slip.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3]]);
     expect(slip.detail.readError).toBeNull();
     expect(slip.asked).toBe(0);
+    // The repeated lines print the amount again as approval and terminal figures, which the reader treats as a possible second payment and so keeps no card details: that stays as it was.
+    const plainSlip = await readAs(1001, [['SLIP MART', 'MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 8.00', 'TAX 0.50', 'TOTAL 8.50', 'VISA ****4242 8.50'].join('\n'),
+      ['TOTAL 8.50', 'VISA ****4242 8.50', 'APPROVED', 'AUTH CODE 123456', 'TERMINAL 00012', 'CUSTOMER COPY'].join('\n')]);
+    expect(plainSlip.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(plainSlip.detail).toMatchObject({ cardCharge: 8.5, cardLastFour: '4242', readError: null });
+    expect(plainSlip.asked).toBe(0);
     // A picture that repeats only SUBTOTAL and TAX still holds the fee the text missed below them: the bill is $4 short of the lines and tax, so that picture is asked and the fee is stored once below the subtotal, with nothing else of the card slip sent as items.
     const shortPictures: string[] = [];
     const repeatOnly = await readAs(1100, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'TAX 2.00'].join('\n'), ['SUBTOTAL 20.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'].join('\n')],
@@ -701,6 +707,13 @@ describe('optional local vision model', () => {
     expect(shortPictures[0]).not.toBe(shortPictures[1]);
     expect(repeatOnly.detail.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, true]]);
     expect(repeatOnly.detail.readError).toBeNull();
+    const repeatOnlyId = (repeatOnly.detail as Detail & { id: number }).id;
+    sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed', taxed = NULL WHERE receipt_id = ? AND description = 'DEODORANT'").run(aisle, repeatOnlyId);
+    sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed', taxed = NULL WHERE receipt_id = ? AND description <> 'DEODORANT'").run(bakery, repeatOnlyId);
+    const repeatOnlyTxn = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'FEE MART', 26)").run(acct).lastInsertRowid);
+    expect((await call('editor', 'POST', `/api/receipts/${repeatOnlyId}/match`, { transactionId: repeatOnlyTxn })).status).toBe(200);
+    await call('editor', 'POST', `/api/receipts/${repeatOnlyId}/split`, {});
+    await vi.waitFor(() => expect(sqlite.prepare('SELECT category_id AS c, amount AS a FROM transaction_splits WHERE transaction_id = ? ORDER BY amount').all(repeatOnlyTxn)).toEqual([{ c: aisle, a: 6.5 }, { c: bakery, a: 19.5 }]));
     // A different fee of the same price is not the repeated one, whichever order the model lists them in.
     for (const order of [[{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }], [{ description: 'DELIVERY FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }]]) {
       const twoFees = await readAs(order[0].description === 'SERVICE FEE' ? 100 : 200, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],
