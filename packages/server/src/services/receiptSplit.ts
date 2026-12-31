@@ -317,6 +317,8 @@ export interface SplitStatus {
   preview: { categoryId: number; amount: number; note: string }[] | null;
   /** The person-set category or split a receipt split would replace. */
   replaces: boolean;
+  /** With state 'recovering': whether the next start gives the charge its earlier split back (false: the saved records stay until a person decides). */
+  retry?: boolean;
 }
 
 /** A refund receipt's lines are read as positive, whichever way the receipt prints them, since its credit is what they add up to. */
@@ -367,7 +369,7 @@ export function splitStatus(sqlite: Database.Database, receiptId: number, opts: 
   const bare = (state: SplitState, extra: Partial<SplitStatus> = {}): SplitStatus => ({ state, items: [], pickItems: [], preview: null, replaces: false, ...extra });
   const l = load(sqlite, receiptId);
   if (!l || !l.txn) return bare('not_matched');
-  if (recoveryPending(sqlite, l.txn.id)) return bare('recovering');
+  if (recoveryPending(sqlite, l.txn.id)) return bare('recovering', { retry: recoveryRetryable(sqlite, l.txn.id) });
   const { receipt, match, rows, txn } = l;
   const made: Made | null = match.split_json ? JSON.parse(match.split_json) : null;
   if (made && untouched(txn, made)) return bare(made.kind === 'split' ? 'applied' : 'categorized');
@@ -390,8 +392,9 @@ export function splitStatus(sqlite: Database.Database, receiptId: number, opts: 
 }
 
 /** Why a matched receipt belongs under Needs you for its split, or null. With Split by item automatically off, only a split taken back for an unsupported charge. */
-export function splitHold(sqlite: Database.Database, receiptId: number): 'split_pick' | 'split_differs' | null {
+export function splitHold(sqlite: Database.Database, receiptId: number): 'split_pick' | 'split_differs' | 'split_recovering' | null {
   const l = load(sqlite, receiptId);
+  if (l?.txn && recoveryPending(sqlite, l.txn.id)) return 'split_recovering';
   // A split taken back for an unsupported charge stays visible however the charge reads now (a person's own allocation may be back on it).
   if (l?.txn && l.match.split_unsupported === 1 && !chargeSupported(sqlite, l as Loaded & { txn: TxnState })) return 'split_differs';
   if (!splitAutoOn(sqlite)) return null;
@@ -404,11 +407,15 @@ export function splitHold(sqlite: Database.Database, receiptId: number): 'split_
 
 export type ApplyResult =
   | { ok: true; kind: 'split' | 'category' }
-  | { ok: false; reason: 'not_matched' | 'not_ready' | 'person_set' | 'recovery_pending' };
+  | { ok: false; reason: 'not_matched' | 'not_ready' | 'person_set' | 'recovery_pending' | 'recovery_held' };
 
 /** A charge an older Unmatch left a split to give back: no receipt may write to it, nor delete what is saved for it, until recovery runs. */
 const recoveryPending = (sqlite: Database.Database, txnId: number): boolean =>
   !!sqlite.prepare('SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?').get(txnId);
+
+/** Whether the next start will give that charge its earlier split back; otherwise its saved records stay until a person decides, which no restart changes. */
+export const recoveryRetryable = (sqlite: Database.Database, txnId: number): boolean =>
+  !!sqlite.prepare(`SELECT 1 FROM (${RECOVERABLE_UNMATCHED}) WHERE transaction_id = ?`).get(txnId);
 
 /** Keep what the charge reads now, so Undo split and Unmatch can put it back. */
 function keepBefore(sqlite: Database.Database, receiptId: number, txn: TxnState): void {
@@ -427,7 +434,7 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
     const l = load(sqlite, receiptId);
     if (!l || !l.txn) return { ok: false, reason: 'not_matched' };
     // Until the next boot gives the charge back what an older Unmatch left on it, no receipt may write to it over that saved earlier split.
-    if (recoveryPending(sqlite, l.txn.id)) return { ok: false, reason: 'recovery_pending' };
+    if (recoveryPending(sqlite, l.txn.id)) return { ok: false, reason: recoveryRetryable(sqlite, l.txn.id) ? 'recovery_pending' : 'recovery_held' };
     // An explicit apply is a person's ask, so it also makes a split they undid before.
     const status = splitStatus(sqlite, receiptId, { explicit: true });
     if (status.state === 'handled' && !opts.replace) return { ok: false, reason: 'person_set' };
@@ -528,7 +535,8 @@ export function undoReceiptSplit(sqlite: Database.Database, receiptId: number, o
     const l = load(sqlite, receiptId);
     if (!l || !l.txn) return false;
     const made: Made | null = l.match.split_json ? JSON.parse(l.match.split_json) : null;
-    if (made) restoreEarlier(sqlite, receiptId, l.txn, made, opts.userId ?? null);
+    // A charge with a pending record is not rewritten: what the receipt made on it may hide the allocation recovery has to give back.
+    if (made && !recoveryPending(sqlite, l.txn.id)) restoreEarlier(sqlite, receiptId, l.txn, made, opts.userId ?? null);
     // A charge an older Unmatch left pending keeps its saved rows through this receipt's own Undo and Unmatch until the next boot gives them back.
     sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ? AND transaction_id = ? AND NOT EXISTS (SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?)').run(receiptId, l.txn.id, l.txn.id);
     sqlite.prepare('UPDATE receipt_matches SET split_kind = NULL, split_json = NULL, split_declined = ? WHERE receipt_id = ?').run(opts.decline ? 1 : 0, receiptId);

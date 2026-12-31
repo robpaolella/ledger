@@ -503,7 +503,7 @@ export function receiptChangedQuietly(sqlite: Database.Database, receiptId: numb
 // ── Where a receipt stands ──────────────────────────────────────────────────────────────────────
 
 export type Stage = 'needs' | 'waiting' | 'matched' | 'aside';
-export type StageReason = 'reading' | 'unreadable' | 'pick' | 'paid_cash' | 'not_card' | 'split_tender' | 'possible_duplicate' | 'no_charge_yet' | 'waiting_for_bank' | 'split_pick' | 'split_differs' | null;
+export type StageReason = 'reading' | 'unreadable' | 'pick' | 'paid_cash' | 'not_card' | 'split_tender' | 'possible_duplicate' | 'no_charge_yet' | 'waiting_for_bank' | 'split_pick' | 'split_differs' | 'split_recovering' | null;
 
 /**
  * The inbox group a receipt belongs in and why, derived from the receipt and the charges now in

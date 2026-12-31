@@ -30,17 +30,16 @@ import Database from 'better-sqlite3';
  *
  * Rolling back to code from before this migration: that code's Unmatch deletes the match without
  * restoring the charge, so a delete of a match that still holds a receipt-made split copies what it
- * held into receipt_split_unmatched (receipt_split_unmatched_keep), one row per receipt and charge (two receipts can leave one charge pending), and nothing is
- * deleted with the match. Deleting the receipt afterwards leaves the pending row and the saved rows
- * (their receipt becomes null); deleting a receipt that was not unmatched drops its saved rows
- * (receipt_split_before_receipt_deleted; rows tied to no charge are kept). The older code's category delete fails on the foreign key to a
- * kept snapshot while it stands (a 500 that changes nothing). On the next boot after the upgrade, and
- * only once the verified safety copy exists, recoverUnmatchedSplits (services/receiptSplit.ts) gives the
- * charge what Unmatch would have: the earlier category or split returns if the charge still reads as the
- * receipt wrote it, a charge a person edited is left alone, a Review item is left as it is (older code
- * never recorded who took it over), and the saved rows go. If the copy fails nothing changes, and until
- * recovery runs no receipt may write to that charge nor delete its saved rows. Saved rows nothing can
- * tie to a charge (RECOVERABLE_UNMATCHED) are never touched. Deleting the charge drops everything with it.
+ * held into receipt_split_unmatched (receipt_split_unmatched_keep), one record per receipt and charge, and nothing is
+ * deleted with the match. Deleting a receipt keeps its pending record and its saved rows (the receipt link becomes null);
+ * deleting one that was not unmatched drops its saved rows (receipt_split_before_receipt_deleted; rows tied to no charge are kept).
+ * The older code's category delete fails on the foreign key to a kept snapshot while it stands (a 500 that changes nothing).
+ * On the next boot after the upgrade, and only once the verified safety copy exists, recoverUnmatchedSplits
+ * (services/receiptSplit.ts) gives a charge what Unmatch would have: the earlier category or split returns if the charge still
+ * reads as the receipt wrote it, a charge a person edited is left alone, a Review item is left as it is (older code never
+ * recorded who took it over), and the saved rows go. Recovery acts only on a charge with exactly one record and no other
+ * receipt's split on it (RECOVERABLE_UNMATCHED); anything else stays untouched, still holding the charge against receipt writes,
+ * and so does an unrecoverable record: saved rows nothing can tie to a charge never change. Deleting the charge drops everything with it.
  */
 function addColumn(sqlite: Database.Database, table: string, column: string, definition: string): void {
   const have = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
@@ -69,7 +68,7 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
     );
   `);
   const hadKey = (sqlite.prepare('PRAGMA table_info(receipt_split_before)').all() as { name: string }[]).some((c) => c.name === 'transaction_id');
-  const rebuilt = rebuildIfCascading(sqlite, 'receipt_split_before', `
+  rebuildIfCascading(sqlite, 'receipt_split_before', `
     CREATE TABLE receipt_split_before_new (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       receipt_id INTEGER REFERENCES receipts(id) ON DELETE SET NULL,
@@ -111,10 +110,10 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_receipt_split_before_merchant ON receipt_split_before(merchant_id);
     CREATE INDEX IF NOT EXISTS idx_receipt_split_before_txn ON receipt_split_before(transaction_id);
   `);
-  // Once, when rows first learn their charge: a snapshot taken before that belongs to the charge the receipt's current split was made on,
-  // else to the one charge an older Unmatch left pending for it. Later splits could never be told apart from it, so a second boot
-  // leaves rows still unowned exactly as they are, and recovery and receipt deletion leave them alone.
-  if (!hadKey || rebuilt) sqlite.exec(`
+  // Once, when the column first appears: a snapshot taken before that belongs to the charge the receipt's current split was made on,
+  // else to the one charge an older Unmatch left pending for it. Later splits could never be told apart from it, so any later boot
+  // (and a table rebuild) leaves rows still unowned exactly as they are, and recovery and receipt deletion leave them alone.
+  if (!hadKey) sqlite.exec(`
     UPDATE receipt_split_before SET transaction_id = COALESCE(
       (SELECT transaction_id FROM receipt_matches m WHERE m.receipt_id = receipt_split_before.receipt_id AND m.split_json IS NOT NULL),
       (SELECT MIN(transaction_id) FROM receipt_split_unmatched u WHERE u.receipt_id = receipt_split_before.receipt_id
@@ -125,7 +124,7 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
     CREATE TRIGGER receipt_split_unmatched_keep BEFORE DELETE ON receipt_matches
     WHEN OLD.split_json IS NOT NULL AND EXISTS (SELECT 1 FROM transactions WHERE id = OLD.transaction_id) AND EXISTS (SELECT 1 FROM receipts WHERE id = OLD.receipt_id)
     BEGIN
-      INSERT OR REPLACE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (OLD.receipt_id, OLD.transaction_id, OLD.split_json);
+      INSERT OR IGNORE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (OLD.receipt_id, OLD.transaction_id, OLD.split_json);
     END;
     CREATE TRIGGER receipt_split_before_receipt_deleted BEFORE DELETE ON receipts
     BEGIN
@@ -136,10 +135,13 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
 }
 
 /** Tables an earlier development build made with the receipt's rows cascading away are rebuilt so a pending restore outlives its receipt. */
-function rebuildIfCascading(sqlite: Database.Database, table: string, create: string, copy: string, extra: string[]): boolean {
+function rebuildIfCascading(sqlite: Database.Database, table: string, create: string, copy: string, extra: string[]): void {
   const fks = sqlite.prepare(`PRAGMA foreign_key_list(${table})`).all() as { table: string; on_delete: string }[];
   const old = fks.find((f) => f.table === 'receipts');
-  if (!old || old.on_delete === 'SET NULL') return false;
+  // An earlier build also made the pending table unique on the charge alone, which could only keep one of two receipts' records.
+  const onlyChargeUnique = (sqlite.prepare(`PRAGMA index_list(${table})`).all() as { name: string; unique: number }[])
+    .some((ix) => ix.unique === 1 && (sqlite.prepare(`PRAGMA index_info(${ix.name})`).all() as { name: string }[]).map((c) => c.name).join() === 'transaction_id');
+  if (!onlyChargeUnique && (!old || old.on_delete === 'SET NULL')) return;
   const have = new Set((sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
   const cols = [copy, ...extra.filter((c) => have.has(c))].join(', ');
   sqlite.transaction(() => {
@@ -148,15 +150,17 @@ function rebuildIfCascading(sqlite: Database.Database, table: string, create: st
     sqlite.exec(`DROP TABLE ${table}`);
     sqlite.exec(`ALTER TABLE ${table}_new RENAME TO ${table}`);
   })();
-  return true;
 }
 
 /**
- * A charge an older Unmatch left pending whose saved rows can be given back: some row is tied to the charge, or the earlier
- * allocation was empty. Rows nothing could tie to a charge stay put untouched, since restoring "nothing" would strip the
- * receipt's allocation and lose them.
+ * A pending record whose saved rows can be given back. Only a charge with exactly one record qualifies, and only while no other
+ * receipt's split is on it: with two records, or a replacement already written, nothing says which saved allocation is the
+ * household's, so they all stay as they are. Its rows are the ones tied to this receipt and charge, or the earlier allocation
+ * was empty. Rows nothing could tie to a charge are never touched: restoring "nothing" would strip the receipt's allocation and lose them.
  */
 export const RECOVERABLE_UNMATCHED = `
   SELECT u.* FROM receipt_split_unmatched u
-  WHERE EXISTS (SELECT 1 FROM receipt_split_before b WHERE b.transaction_id = u.transaction_id)
-     OR NOT EXISTS (SELECT 1 FROM receipt_split_before b WHERE b.receipt_id IS u.receipt_id AND b.transaction_id IS NULL)`;
+  WHERE (SELECT COUNT(*) FROM receipt_split_unmatched x WHERE x.transaction_id = u.transaction_id) = 1
+    AND NOT EXISTS (SELECT 1 FROM receipt_matches m WHERE m.transaction_id = u.transaction_id AND m.split_json IS NOT NULL)
+    AND (EXISTS (SELECT 1 FROM receipt_split_before b WHERE b.receipt_id IS u.receipt_id AND b.transaction_id = u.transaction_id)
+      OR NOT EXISTS (SELECT 1 FROM receipt_split_before b WHERE b.receipt_id IS u.receipt_id AND b.transaction_id IS NULL))`;

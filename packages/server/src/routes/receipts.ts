@@ -519,6 +519,7 @@ router.post('/:id/split', requirePermission('transactions.edit'), (req: Request,
     if (done.reason === 'not_matched') return res.status(409).json({ error: 'Match this receipt to a charge first' });
     if (done.reason === 'person_set') return res.status(409).json({ error: 'This charge already has a category or split you set; use the receipt\'s split instead to replace it' });
     if (done.reason === 'recovery_pending') return res.status(409).json({ error: 'This charge is waiting to get its earlier category or split back, which Ledger does the next time it starts; the receipt can split it after that' });
+    if (done.reason === 'recovery_held') return res.status(409).json({ error: 'This charge still holds a category or split saved from before, and Ledger cannot tell which one is right, so it leaves the charge as it is; the receipt cannot split it' });
     return res.status(409).json({ error: 'This receipt cannot be split yet: every item needs a category and the charge has to match the receipt' });
   }
   res.json({ data: detail(id) });
