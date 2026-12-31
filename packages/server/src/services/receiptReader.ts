@@ -305,7 +305,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       // The lines do not add up, or the receipt prints too little to tell: the model also reads the
       // pages that did give lines, and what it finds extra is kept only if that makes the receipt add up.
       for (let i = 0; vision && i < scans.length; i++) {
-        if (!askedPages.has(i) && (scans[i].items.length || scans[i].overlap.length)) await askModel(i);
+        if (!askedPages.has(i) && (scans[i].items.length || scans[i].repeated)) await askModel(i);
       }
       const merged = scans.flatMap((scan, i) => mergePage(scan.items, aiPages.get(i) ?? []));
       if (addsUp(merged) === true && (!billShort(base) || !billShort(merged))) items = merged;

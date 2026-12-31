@@ -692,6 +692,15 @@ describe('optional local vision model', () => {
     expect(slip.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3]]);
     expect(slip.detail.readError).toBeNull();
     expect(slip.asked).toBe(0);
+    // A picture that repeats only SUBTOTAL and TAX still holds the fee the text missed below them: the bill is $4 short of the lines and tax, so that picture is asked and the fee is stored once below the subtotal, with nothing else of the card slip sent as items.
+    const shortPictures: string[] = [];
+    const repeatOnly = await readAs(1100, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'TAX 2.00'].join('\n'), ['SUBTOTAL 20.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'].join('\n')],
+      [(body) => { shortPictures.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [] }) }; },
+        (body) => { shortPictures.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [{ description: 'SERVICE FEE', amount: 4 }] }) }; }]);
+    expect(shortPictures).toHaveLength(2);
+    expect(shortPictures[0]).not.toBe(shortPictures[1]);
+    expect(repeatOnly.detail.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, true]]);
+    expect(repeatOnly.detail.readError).toBeNull();
     // A different fee of the same price is not the repeated one, whichever order the model lists them in.
     for (const order of [[{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }], [{ description: 'DELIVERY FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }]]) {
       const twoFees = await readAs(order[0].description === 'SERVICE FEE' ? 100 : 200, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],
