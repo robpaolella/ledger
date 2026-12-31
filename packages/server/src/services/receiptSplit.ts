@@ -535,8 +535,11 @@ export function undoReceiptSplit(sqlite: Database.Database, receiptId: number, o
     const l = load(sqlite, receiptId);
     if (!l || !l.txn) return false;
     const made: Made | null = l.match.split_json ? JSON.parse(l.match.split_json) : null;
-    // A charge with a pending record is not rewritten: what the receipt made on it may hide the allocation recovery has to give back.
-    if (made && !recoveryPending(sqlite, l.txn.id)) restoreEarlier(sqlite, receiptId, l.txn, made, opts.userId ?? null);
+    // A charge with a pending record is not rewritten, and a replacement's own record is journaled beside it before its marker goes:
+    // two records are what keeps recovery from restoring one allocation over the other.
+    if (made && recoveryPending(sqlite, l.txn.id)) {
+      sqlite.prepare('INSERT OR IGNORE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, ?)').run(receiptId, l.txn.id, l.match.split_json);
+    } else if (made) restoreEarlier(sqlite, receiptId, l.txn, made, opts.userId ?? null);
     // A charge an older Unmatch left pending keeps its saved rows through this receipt's own Undo and Unmatch until the next boot gives them back.
     sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ? AND transaction_id = ? AND NOT EXISTS (SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?)').run(receiptId, l.txn.id, l.txn.id);
     sqlite.prepare('UPDATE receipt_matches SET split_kind = NULL, split_json = NULL, split_declined = ? WHERE receipt_id = ?').run(opts.decline ? 1 : 0, receiptId);

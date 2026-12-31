@@ -23,16 +23,20 @@ import Database from 'better-sqlite3';
  *  - receipt_split_before: the category (one 'category' row) or split legs (one 'leg' row each) the
  *    charge had before the receipt replaced them, which Undo split and Unmatch put back. They are real
  *    rows, not JSON, so deleting a category or merchant they name is refused or repointed
- *    like any other reference instead of leaving a snapshot that can no longer be restored; each is
- *    tied to the charge it was taken from (transaction_id), so a receipt matched to another charge never
- *    touches it, and it goes with that charge or the receipt, and when Unmatch or a hand edit ends the
- *    receipt's claim on that charge.
+ *    like any other reference instead of leaving a snapshot that can no longer be restored; a row is
+ *    tied to the charge it was taken from (transaction_id) except rows an earlier build saved without one, which stay
+ *    unidentified and are never touched. A receipt matched to another charge never touches a tied row. A tied row goes with its
+ *    charge, or with its receipt unless a pending record keeps it, and when Unmatch, Undo or a hand edit ends the receipt's
+ *    claim on that charge (unless the charge has a pending record).
  *
+ * Everything below the added columns runs as one transaction.
  * Rolling back to code from before this migration: that code's Unmatch deletes the match without
  * restoring the charge, so a delete of a match that still holds a receipt-made split copies what it
  * held into receipt_split_unmatched (receipt_split_unmatched_keep), one record per receipt and charge, and nothing is
  * deleted with the match. Deleting a receipt keeps its pending record and its saved rows (the receipt link becomes null);
- * deleting one that was not unmatched drops its saved rows (receipt_split_before_receipt_deleted; rows tied to no charge are kept).
+ * deleting one that was not unmatched drops its saved rows (receipt_split_before_receipt_deleted; rows tied to no charge are kept), except that a receipt
+ * whose split sits on a charge that already has a pending record is journaled there first, so the replacement and the earlier split both stay on record.
+ * Undo, Unmatch and refresh of such a receipt do the same (undoReceiptSplit), and a charge with two or more records is never restored.
  * The older code's category delete fails on the foreign key to a kept snapshot while it stands (a 500 that changes nothing).
  * On the next boot after the upgrade, and only once the verified safety copy exists, recoverUnmatchedSplits
  * (services/receiptSplit.ts) gives a charge what Unmatch would have: the earlier category or split returns if the charge still
@@ -53,6 +57,11 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
   addColumn(sqlite, 'receipt_matches', 'review_owned', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(sqlite, 'receipt_matches', 'split_unsupported', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(sqlite, 'receipt_items', 'after_subtotal', 'INTEGER NOT NULL DEFAULT 0');
+  // Schema, first-time ownership and triggers commit together: a stop between them would leave the charge key present with nothing ever tying the rows to it.
+  sqlite.transaction(() => migrateReceiptSplitTables(sqlite))();
+}
+
+function migrateReceiptSplitTables(sqlite: Database.Database): void {
   // Triggers go first: the tables below are rebuilt when an earlier development build made them with a cascade on the receipt.
   sqlite.exec(`
     DROP TRIGGER IF EXISTS receipt_split_before_cleanup;
@@ -128,6 +137,10 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
     END;
     CREATE TRIGGER receipt_split_before_receipt_deleted BEFORE DELETE ON receipts
     BEGIN
+      INSERT OR IGNORE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json)
+        SELECT m.receipt_id, m.transaction_id, m.split_json FROM receipt_matches m
+        WHERE m.receipt_id = OLD.id AND m.split_json IS NOT NULL
+          AND EXISTS (SELECT 1 FROM receipt_split_unmatched u WHERE u.transaction_id = m.transaction_id AND u.receipt_id IS NOT m.receipt_id);
       DELETE FROM receipt_split_before WHERE receipt_id = OLD.id AND transaction_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM receipt_split_unmatched u WHERE u.receipt_id = OLD.id AND u.transaction_id = receipt_split_before.transaction_id);
     END;
