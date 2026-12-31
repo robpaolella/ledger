@@ -435,6 +435,14 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
   if ('items' in body) {
     if (!Array.isArray(body.items) || body.items.length > 200) return res.status(400).json({ error: 'items must be a list of up to 200 lines' });
     items = [];
+    const stored = (sqlite.prepare('SELECT description, amount FROM receipt_items WHERE receipt_id = ? AND after_subtotal = 1 ORDER BY position').all(id) as { description: string; amount: number }[])
+      .map((r) => ({ key: `${r.description.trim().toLowerCase()}|${Math.round(r.amount * 100)}` }));
+    const takeStoredPosition = (description: string, amount: number): boolean => {
+      const at = stored.findIndex((r) => r.key === `${description.trim().slice(0, 200).toLowerCase()}|${Math.round(amount * 100)}`);
+      if (at < 0) return false;
+      stored.splice(at, 1);
+      return true;
+    };
     for (const raw of body.items as Record<string, unknown>[]) {
       const amount = toFinite(raw?.amount);
       if (typeof raw?.description !== 'string' || !raw.description.trim() || amount === null || Math.abs(amount) > 1_000_000) {
@@ -447,8 +455,10 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
       const quantity = raw.quantity == null ? null : toFinite(raw.quantity);
       if (raw.taxed != null && typeof raw.taxed !== 'boolean') return res.status(400).json({ error: 'taxed must be true, false or empty' });
       if (raw.afterSubtotal != null && typeof raw.afterSubtotal !== 'boolean') return res.status(400).json({ error: 'afterSubtotal must be true, false or empty' });
+      // An omitted position is unknown, not "above": the same fee keeps where the receipt printed it, so a rewritten list cannot turn a late fee into one the subtotal counts.
+      const known = raw.afterSubtotal == null ? takeStoredPosition(raw.description, Math.round(amount * 100) / 100) : raw.afterSubtotal;
       items.push({
-        afterSubtotal: raw.afterSubtotal === true,
+        afterSubtotal: known,
         description: raw.description.trim().slice(0, 200), quantity, amount: Math.round(amount * 100) / 100,
         taxed: (raw.taxed as boolean | null | undefined) ?? null, categoryId, categorySource: categoryId ? 'typed' : null,
       });

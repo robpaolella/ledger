@@ -378,6 +378,43 @@ describe('a person\'s edits through the routes', () => {
     }
   });
 
+  it('keeps where a fee was printed when the item list is sent again without that detail, so a missing item never becomes tax', async () => {
+    const sameLines = (cat: boolean) => [
+      { description: 'DEODORANT', amount: 5, categoryId: cat ? supplies : null }, { description: 'GROCERIES BAG', amount: 15, categoryId: cat ? groceries : null },
+      { description: 'SERVICE FEE', amount: 4 },
+    ];
+    const fee = (r: number, subtotal: number) => {
+      sqlite.prepare("UPDATE receipts SET total = 30, subtotal = ?, tax = NULL WHERE id = ?").run(subtotal, r);
+      sqlite.prepare("UPDATE receipt_items SET after_subtotal = 1 WHERE receipt_id = ? AND description = 'SERVICE FEE'").run(r);
+    };
+    const lines = [{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }, { d: 'SERVICE FEE', amount: 4 }];
+    const mark = (r: number) => (sqlite.prepare("SELECT after_subtotal AS late FROM receipt_items WHERE receipt_id = ? AND description = 'SERVICE FEE'").get(r) as { late: number }).late;
+    // A $4 item the reader missed under a $24 subtotal: rewriting the same lines must not let the $4 fee stand for it.
+    const short = receipt(lines);
+    fee(short, 24);
+    const t1 = charge(30);
+    await call('editor', 'POST', `/api/receipts/${short}/match`, { transactionId: t1 });
+    expect((await call('editor', 'PATCH', `/api/receipts/${short}`, { items: sameLines(true) })).status).toBe(200);
+    expect(mark(short)).toBe(1);
+    await call('editor', 'POST', `/api/receipts/${short}/split`, {});
+    await vi.waitFor(async () => expect((await call('editor', 'GET', `/api/receipts/${short}`)).body.data).toMatchObject({ stage: 'needs', reason: 'split_differs' }));
+    expect(legs(t1)).toEqual([]);
+    // A complete bill already split keeps the same legs when its list is rewritten.
+    const whole = receipt(lines);
+    fee(whole, 20);
+    const t2 = charge(30);
+    await call('editor', 'POST', `/api/receipts/${whole}/match`, { transactionId: t2 });
+    await vi.waitFor(() => expect(legs(t2)).toHaveLength(2));
+    const before = legs(t2);
+    expect(before.map((l) => [l.c, l.a])).toEqual([[supplies, 7.5], [groceries, 22.5]]);
+    expect((await call('editor', 'PATCH', `/api/receipts/${whole}`, { items: sameLines(true) })).status).toBe(200);
+    expect(mark(whole)).toBe(1);
+    expect(legs(t2)).toEqual(before);
+    // Saying where the fee sits is a correction: the list may move it.
+    expect((await call('editor', 'PATCH', `/api/receipts/${whole}`, { items: sameLines(true).map((i) => ({ ...i, afterSubtotal: false })) })).status).toBe(200);
+    expect(mark(whole)).toBe(0);
+  });
+
   it('takes a split back when a correction clears every item with automatic splitting off, keeping a person\'s earlier category and hand edits apart', async () => {
     expect((await call('editor', 'PUT', '/api/receipts/settings', { splitAuto: false })).status).toBe(200);
     try {

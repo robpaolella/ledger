@@ -557,13 +557,13 @@ describe('optional local vision model', () => {
     await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' });
     const visionRequests = () => (asked as { messages: { images?: string[] }[] }[]).filter((b) => b.messages[1]?.images?.length).length;
     // One text per picture; several pictures are combined into one receipt, read in page order.
-    const readAs = async (seed: number, text: string | string[]): Promise<{ detail: Detail; asked: number }> => {
+    const readAs = async (seed: number, text: string | string[], modelReplies: typeof replies = []): Promise<{ detail: Detail; asked: number }> => {
       const texts = Array.isArray(text) ? text : [text];
       const pictures = await Promise.all(texts.map(async (_, k) => ({ name: `fees${seed}-${k}.png`, data: await sharp(fixture('target-clean.png')).extend({ top: 40 + seed + 7 * k, background: '#ffffff' }).png().toBuffer() })));
       const up = await post('editor', pictures, '/api/receipts', texts.length > 1 ? { combine: 'true' } : {});
       const id = up.body.data.receipts[0].id;
       await waitForReads();
-      replies = [];
+      replies = modelReplies;
       const before = visionRequests();
       let page = 0;
       await readReceipt(sqlite, id, { ocr: async () => texts[page++] });
@@ -586,6 +586,27 @@ describe('optional local vision model', () => {
     const sectionsShort = await readAs(4, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'].join('\n')]);
     expect(sectionsShort.asked).toBeGreaterThan(0);
     expect(sectionsShort.detail.readError).toMatch(/may be missing/);
+    // A long receipt's pictures repeat their two joining lines: the repeated fee and subtotal count once.
+    const overlap = await readAs(5, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'].join('\n')]);
+    expect(overlap.detail.items.map((i) => [i.amount, i.afterSubtotal])).toEqual([[5, false], [15, false], [4, false]]);
+    expect(overlap.detail.readError).toBeNull();
+    expect(overlap.asked).toBe(0);
+    // Two separate fees of one price, with only one line between the pictures in common, are both kept.
+    const twoFees = await readAs(6, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 28.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'].join('\n')]);
+    expect(twoFees.detail.items.map((i) => i.amount)).toEqual([5, 15, 4, 4]);
+    expect(twoFees.detail.readError).toBeNull();
+    // The model recovers the fee the second picture's text missed: it is below the subtotal the first picture printed.
+    const recovered = await readAs(7, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00'].join('\n'), ['TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'].join('\n')],
+      [() => ({ status: 200, content: JSON.stringify({ items: [{ description: 'SERVICE FEE', amount: 4 }] }) })]);
+    expect(recovered.detail.items.map((i) => [i.amount, i.afterSubtotal])).toEqual([[5, false], [15, false], [4, true]]);
+    expect(recovered.detail.readError).toBeNull();
+    expect(recovered.asked).toBe(1);
+    // Repeated lines on a recovered page are the receipt's once too: the model read the second picture whole, repeats included.
+    const recoveredOverlap = await readAs(8, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],
+      [() => ({ status: 200, content: JSON.stringify({ items: [] }) }), () => ({ status: 200, content: JSON.stringify({ total: 26, items: [{ description: 'SERVICE FEE', amount: 4 }] }) })]);
+    expect(recoveredOverlap.asked).toBe(2);
+    expect(recoveredOverlap.detail.items.map((i) => [i.amount, i.afterSubtotal])).toEqual([[5, false], [15, false], [4, false]]);
+    expect(recoveredOverlap.detail.readError).toBeNull();
   });
 
   it('keeps the built-in result when the model fails or answers with junk', async () => {
