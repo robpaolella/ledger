@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { RECOVERABLE_UNMATCHED } from './migrate-receipt-splits.js';
 
 /**
- * A safety copy of the database, taken before the two startup migrations that
- * delete rows (migrateTransferCategoryDedupe, migrateSavingsRetire) run for the
- * first time on a database that still needs them.
+ * A safety copy of the database, taken before the startup steps that delete rows
+ * (migrateTransferCategoryDedupe, migrateSavingsRetire, and recoverUnmatchedSplits when
+ * an older Unmatch left a split to give back) run for the first time on a database that
+ * still needs them.
  *
  * The copy is made with VACUUM INTO, which reads through the open connection, so
  * writes still sitting in the `-wal` file are included. Copying `ledger.db`
@@ -62,7 +64,7 @@ export function destructiveMigrationsMayRun(db: Database.Database): boolean {
 
 /** Exactly what recoverUnmatchedSplits acts on: a charge an older Unmatch left with its earlier split still saved. */
 export function unmatchedSplitsPending(db: Database.Database): boolean {
-  return hasTable(db, 'receipt_split_unmatched') && db.prepare('SELECT 1 FROM receipt_split_unmatched LIMIT 1').get() !== undefined;
+  return hasTable(db, 'receipt_split_unmatched') && db.prepare(`SELECT 1 FROM (${RECOVERABLE_UNMATCHED}) LIMIT 1`).get() !== undefined;
 }
 
 const stamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');

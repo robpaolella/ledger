@@ -1207,11 +1207,86 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       match(r, t);
       await autoSplitReceipt(db, r);
       expect(reviewRow(t)).toMatchObject({ status: 'open', note: 'Split by receipt items' });
-      db.prepare('UPDATE transaction_reviews SET assignee_id = 1 WHERE transaction_id = ?').run(t);
+      db.exec("INSERT INTO users (id, username, role) VALUES (2, 'sample-member', 'member')");
+      db.prepare('UPDATE transaction_reviews SET assignee_id = 2 WHERE transaction_id = ?').run(t);
       db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
       recoverUnmatchedSplits(db);
       expect(txn(t).c).toBe(KIDS);
       expect(reviewRow(t)).toMatchObject({ status: 'open', note: 'Split by receipt items' });
+      expect(db.prepare('SELECT assignee_id AS a FROM transaction_reviews WHERE transaction_id = ?').get(t)).toEqual({ a: 2 });
+    });
+
+    it('keeps the saved earlier split through the same receipt matched again, its Undo split and Unmatch, and any other receipt, until the upgrade gives it back', () => {
+      const { r, t } = rolledBack();
+      const other = receipt({ total: 22, tax: 2, lines });
+      match(r, t);
+      undoReceiptSplit(db, r, { decline: true });
+      unmatchReceipt(db, r);
+      match(other, t);
+      expect(applyReceiptSplit(db, other, { replace: true })).toEqual({ ok: false, reason: 'not_ready' });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE transaction_id = ?').get(t)).toEqual({ n: 2 });
+      expect(count('receipt_split_unmatched')).toBe(1);
+      unmatchReceipt(db, other);
+      expect(recoverUnmatchedSplits(db)).toBe(1);
+      expect(legsOf(t)).toEqual(earlier);
+    });
+
+    it('gives the charge its earlier split back after the receipt itself was deleted, and drops the rows of a receipt deleted in the ordinary way', () => {
+      const { r, t } = rolledBack();
+      db.prepare('DELETE FROM receipts WHERE id = ?').run(r);
+      expect(count('receipt_split_before')).toBe(2);
+      expect(recoverUnmatchedSplits(db)).toBe(1);
+      expect(legsOf(t)).toEqual(earlier);
+      expect(count('receipt_split_before')).toBe(0);
+      const r2 = receipt({ total: 22, tax: 2, lines });
+      const t2 = charge(22, { category: KIDS });
+      match(r2, t2);
+      applyReceiptSplit(db, r2, { replace: true });
+      expect(count('receipt_split_before')).toBe(1);
+      db.prepare('DELETE FROM receipts WHERE id = ?').run(r2);
+      expect(count('receipt_split_before')).toBe(0);
+      expect(count('receipt_split_unmatched')).toBe(0);
+    });
+
+    it('ties rows saved before they knew their charge to the charge an older Unmatch left, not to the one matched since, and leaves rows nothing identifies', () => {
+      const { r, t } = rolledBack();
+      match(r, charge(22));
+      db.prepare('UPDATE receipt_split_before SET transaction_id = NULL').run();
+      migrateReceiptSplits(db);
+      expect(db.prepare('SELECT DISTINCT transaction_id AS t FROM receipt_split_before').all()).toEqual([{ t }]);
+      expect(recoverUnmatchedSplits(db)).toBe(1);
+      expect(legsOf(t)).toEqual(earlier);
+
+      const again = rolledBack();
+      const second = charge(22);
+      db.prepare("INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, '{}')").run(again.r, second);
+      db.prepare('UPDATE receipt_split_before SET transaction_id = NULL').run();
+      migrateReceiptSplits(db);
+      expect(recoverUnmatchedSplits(db)).toBe(0);
+      expect(count('receipt_split_before')).toBe(2);
+      expect(legsOf(again.t)).not.toEqual(earlier);
+    });
+
+    it('rebuilds tables an earlier build made with the receipt cascading, keeping their rows and charges', () => {
+      const { r, t } = rolledBack();
+      db.exec(`
+        DROP TRIGGER receipt_split_unmatched_keep; DROP TRIGGER receipt_split_before_receipt_deleted;
+        ALTER TABLE receipt_split_unmatched RENAME TO unmatched_now; ALTER TABLE receipt_split_before RENAME TO before_now;
+        CREATE TABLE receipt_split_before (id INTEGER PRIMARY KEY AUTOINCREMENT, receipt_id INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL, category_id INTEGER NOT NULL REFERENCES categories(id), merchant_id INTEGER REFERENCES merchants(id), amount REAL NOT NULL DEFAULT 0, note TEXT);
+        INSERT INTO receipt_split_before (id, receipt_id, kind, category_id, merchant_id, amount, note) SELECT id, receipt_id, kind, category_id, merchant_id, amount, note FROM before_now;
+        CREATE TABLE receipt_split_unmatched (receipt_id INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+          transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE, split_json TEXT NOT NULL, PRIMARY KEY (receipt_id, transaction_id));
+        INSERT INTO receipt_split_unmatched SELECT receipt_id, transaction_id, split_json FROM unmatched_now;
+        DROP TABLE before_now; DROP TABLE unmatched_now;
+      `);
+      migrateReceiptSplits(db);
+      migrateReceiptSplits(db);
+      expect(db.prepare('SELECT receipt_id AS r, transaction_id AS t FROM receipt_split_unmatched').all()).toEqual([{ r, t }]);
+      expect(db.prepare('SELECT DISTINCT transaction_id AS t FROM receipt_split_before').all()).toEqual([{ t }]);
+      db.prepare('DELETE FROM receipts WHERE id = ?').run(r);
+      expect(recoverUnmatchedSplits(db)).toBe(1);
+      expect(legsOf(t)).toEqual(earlier);
     });
 
     it('writes nothing for an Unmatch that put the charge back itself', () => {

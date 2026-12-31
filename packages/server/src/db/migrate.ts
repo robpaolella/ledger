@@ -56,7 +56,7 @@ import { recoverUnmatchedSplits } from '../services/receiptSplit.js';
 import { migrateReceiptMatching } from './migrate-receipt-matching.js';
 
 export function runMigrations(sqlite: Database.Database, options: MigrationOptions = {}): void {
-  // The two row-deleting migrations below run only once a verified copy of the database exists.
+  // The row-deleting steps below (the two category migrations and the receipt split recovery) run only once a verified copy of the database exists.
   const backup = createBackupGate(sqlite, options);
   backup.early();
 

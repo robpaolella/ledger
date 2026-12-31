@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../src/db/migrate.js';
 
-// Release v2.0.0 adds a backup step before the two startup migrations that delete rows
-// (migrate-savings-retire, migrate-transfer-category-dedupe). Everything here runs on a throwaway
+// Release v2.0.0 adds a backup step before the startup steps that delete rows (migrate-savings-retire,
+// migrate-transfer-category-dedupe, and recoverUnmatchedSplits when an older Unmatch left a split to give back). Everything here runs on a throwaway
 // copy of the v1.0.2 fixture in a temp folder; no real database is touched.
 const FIXTURE = path.join(__dirname, 'fixtures', 'v1.0.2', 'ledger.db');
 
@@ -176,19 +176,34 @@ describe('backup before the row-deleting startup migrations', () => {
       const account = (db.prepare('SELECT id FROM accounts ORDER BY id LIMIT 1').get() as { id: number }).id;
       const t = Number(db.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'TARGET', 22)").run(account).lastInsertRowid);
       const r = Number(db.prepare("INSERT INTO receipts (state, read_status, store_name) VALUES ('open', 'read', 'Target')").run().lastInsertRowid);
+      const leg = db.prepare("INSERT INTO transaction_splits (transaction_id, category_id, amount, note) VALUES (?, ?, ?, NULL)");
+      const ids = [leg.run(t, cat, 5.5).lastInsertRowid, leg.run(t, cat, 16.5).lastInsertRowid].map(Number);
+      // What the receipt wrote (two legs), and the one category the charge had before, as an older Unmatch leaves them.
       db.prepare("INSERT INTO receipt_split_before (receipt_id, transaction_id, kind, category_id) VALUES (?, ?, 'category', ?)").run(r, t, cat);
-      db.prepare('INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, ?)')
-        .run(r, t, JSON.stringify({ kind: 'category', amount: 999, before: { confidence: null, source: null }, flagged: false }));
+      db.prepare('INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, ?)').run(r, t, JSON.stringify({
+        kind: 'split', amount: 22, before: { confidence: null, source: null }, flagged: false,
+        legs: ids.map((id, i) => ({ id, categoryId: cat, amount: i ? 16.5 : 5.5, note: null, rows: [], keys: [] })),
+      }));
       const rows = () => count(db, 'SELECT 1 FROM receipt_split_unmatched UNION ALL SELECT 1 FROM receipt_split_before');
+      const legs = () => count(db, 'SELECT 1 FROM transaction_splits WHERE transaction_id = ?', t);
 
       const blocked = path.join(dir, 'not-a-folder');
       fs.writeFileSync(blocked, 'a file where the backup folder should be');
       runMigrations(db, { backupDir: path.join(blocked, 'backups') });
       expect(rows()).toBe(2);
+      expect(legs()).toBe(2);
 
       runMigrations(db);
       expect(backups(dir)).toHaveLength(1);
       expect(rows()).toBe(0);
+      expect(legs()).toBe(0);
+      expect(db.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: cat });
+      // The copy was taken before recovery: it still holds the receipt's two legs and the saved row.
+      const copy = new Database(path.join(dir, 'backups', backups(dir)[0]), { readonly: true });
+      try {
+        expect(copy.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(t)).toEqual({ n: 2 });
+        expect(copy.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE transaction_id = ?').get(t)).toEqual({ n: 1 });
+      } finally { copy.close(); }
     } finally { db.close(); }
   });
 
