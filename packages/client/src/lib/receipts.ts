@@ -85,7 +85,7 @@ export function reasonChip(r: Pick<ReceiptSummary, 'stage' | 'reason' | 'state'>
     case 'pick': return { text: 'Pick the charge', tone: 'warn' };
     case 'paid_cash': return { text: 'Paid cash?', tone: 'warn' };
     case 'not_card': return { text: 'Not a card payment', tone: 'warn' };
-    case 'split_tender': return { text: 'Paid more than one way', tone: 'warn' };
+    case 'split_tender': return { text: 'Check how it was paid', tone: 'warn' };
     case 'possible_duplicate': return { text: 'Possible duplicate', tone: 'warn' };
     case 'no_charge_yet': return { text: 'No charge in 14 days', tone: 'warn' };
     default: return { text: 'Waiting for the bank', tone: 'wait' };

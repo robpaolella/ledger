@@ -266,7 +266,7 @@ export default function ReceiptPage() {
     const text: Record<string, { title: string; body: string }> = {
       paid_cash: { title: 'Paid cash?', body: 'This receipt shows a cash payment, so there will be no bank charge. Mark it paid cash, or match it by hand if a card paid.' },
       not_card: { title: 'Not a card payment', body: 'This receipt was paid another way, so Ledger will not look for a card charge. Match it by hand if you know the charge.' },
-      split_tender: { title: 'Paid more than one way', body: 'Part of this receipt was paid with a card and part another way. Match it by hand to the charge for the card part.' },
+      split_tender: { title: 'Check how it was paid', body: 'Ledger could not tell how this receipt was paid. If a card paid, match it by hand to that charge. If it was cash or another way, mark it paid cash or set it aside.' },
       possible_duplicate: { title: 'Possible duplicate', body: 'This looks like the same purchase as another receipt. Set one aside, or match it by hand.' },
       no_charge_yet: { title: 'No charge in 14 days', body: 'No posted charge fits this receipt yet. Ledger keeps looking for 60 days; you can also search for the charge yourself.' },
     };
