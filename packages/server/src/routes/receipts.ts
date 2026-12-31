@@ -15,7 +15,7 @@ import {
   MATCH_AUTO_KEY, attachReceipt, confirmReceiptMatch, linkedCardClue, matchContext, pendingLooks, possibleDuplicateOf,
   learnedNote, receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
 } from '../services/receiptMatch.js';
-import { SPLIT_AUTO_KEY, TAX_SHARE_KEY, applyReceiptSplit, autoSplitSoon, itemCategory, pickItemCategory, splitAutoOn, splitStatus, sweepReceiptSplits, taxShareMode, undoReceiptSplit } from '../services/receiptSplit.js';
+import { SPLIT_AUTO_KEY, TAX_SHARE_KEY, applyReceiptSplit, autoSplitSoon, itemCategory, pickItemCategory, leavesChargeHeld, splitAutoOn, splitStatus, sweepReceiptSplits, taxShareMode, undoReceiptSplit } from '../services/receiptSplit.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
 
@@ -509,6 +509,8 @@ router.post('/:id/match', requirePermission('transactions.edit'), (req: Request,
   res.json({ data: detail(id) });
 });
 
+const HELD_NOTICE = 'The receipt no longer claims this charge, but Ledger left its category and split as they are, because it is still holding an earlier split saved for the charge. You can edit the charge yourself.';
+
 // POST /api/receipts/:id/split { replace? } — split the matched charge by the receipt's items now, whatever the switch says; `replace` also replaces a category or split a person set ("Use the receipt's split instead")
 router.post('/:id/split', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   const id = parseId(req);
@@ -519,7 +521,7 @@ router.post('/:id/split', requirePermission('transactions.edit'), (req: Request,
     if (done.reason === 'not_matched') return res.status(409).json({ error: 'Match this receipt to a charge first' });
     if (done.reason === 'person_set') return res.status(409).json({ error: 'This charge already has a category or split you set; use the receipt\'s split instead to replace it' });
     if (done.reason === 'recovery_pending') return res.status(409).json({ error: 'This charge is waiting for Ledger to put its earlier category or split back. Ledger tries that the next time it starts, after it has made a safety copy of your data, and leaves the charge as it is if it was edited since. Until then the receipt cannot split it; the charge keeps its current category or split.' });
-    if (done.reason === 'recovery_held') return res.status(409).json({ error: 'This charge has more than one saved earlier category or split, and Ledger cannot tell which is right, so it will not change the charge and starting again will not either. The receipt cannot split it; you can still edit the charge yourself.' });
+    if (done.reason === 'recovery_held') return res.status(409).json({ error: 'This charge still holds a category or split saved from before that Ledger cannot safely put back or replace, and starting again will not change that. The receipt cannot split it; you can still edit the charge yourself.' });
     return res.status(409).json({ error: 'This receipt cannot be split yet: every item needs a category and the charge has to match the receipt' });
   }
   res.json({ data: detail(id) });
@@ -529,8 +531,9 @@ router.post('/:id/split', requirePermission('transactions.edit'), (req: Request,
 router.delete('/:id/split', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   const id = parseId(req);
   if (!id || !splitStatus(sqlite, id) || splitStatus(sqlite, id).state === 'not_matched') return res.status(404).json({ error: 'This receipt is not matched' });
+  const held = leavesChargeHeld(sqlite, id);
   undoReceiptSplit(sqlite, id, { decline: true, userId: req.user!.userId });
-  res.json({ data: detail(id) });
+  res.json({ data: detail(id), ...(held ? { notice: HELD_NOTICE } : {}) });
 });
 
 // PUT /api/receipts/:id/items/:itemId/category { categoryId } — a person's pick for one item; remembered for this store
@@ -562,8 +565,9 @@ router.post('/:id/confirm', requirePermission('transactions.edit'), (req: Reques
 // POST /api/receipts/:id/unmatch — also Review's Undo and the first half of Change match
 router.post('/:id/unmatch', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   const id = parseId(req);
+  const held = !!id && leavesChargeHeld(sqlite, id);
   if (!id || !unmatchReceipt(sqlite, id, { userId: req.user!.userId })) return res.status(404).json({ error: 'This receipt is not matched' });
-  res.json({ data: detail(id) });
+  res.json({ data: detail(id), ...(held ? { notice: HELD_NOTICE } : {}) });
 });
 
 // POST /api/receipts/:id/not-this-card { accountId | null } — the printed number is not that account's; keep the link

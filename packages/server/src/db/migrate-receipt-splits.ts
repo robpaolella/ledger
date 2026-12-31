@@ -43,7 +43,7 @@ import Database from 'better-sqlite3';
  * reads as the receipt wrote it, a charge a person edited is left alone, a Review item is left as it is (older code never
  * recorded who took it over), and the saved rows go. Recovery acts only on a charge with exactly one record and no other
  * receipt's split on it (RECOVERABLE_UNMATCHED); anything else stays untouched, still holding the charge against receipt writes,
- * and so does an unrecoverable record: saved rows nothing can tie to a charge never change. Deleting the charge drops everything with it.
+ * and so does an unrecoverable record. Any write to a charge with a pending record marks the record edited (receipt_split_pending_edit_*), so putting the values back later never makes it look untouched; the record stays until recovery, which then leaves the charge as the household has it: saved rows nothing can tie to a charge never change. Deleting the charge drops everything with it.
  */
 function addColumn(sqlite: Database.Database, table: string, column: string, definition: string): void {
   const have = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
@@ -68,6 +68,10 @@ function migrateReceiptSplitTables(sqlite: Database.Database): void {
     DROP TRIGGER IF EXISTS receipt_split_before_charge_deleted;
     DROP TRIGGER IF EXISTS receipt_split_unmatched_keep;
     DROP TRIGGER IF EXISTS receipt_split_before_receipt_deleted;
+    DROP TRIGGER IF EXISTS receipt_split_pending_edit_legs_u;
+    DROP TRIGGER IF EXISTS receipt_split_pending_edit_legs_d;
+    DROP TRIGGER IF EXISTS receipt_split_pending_edit_legs_i;
+    DROP TRIGGER IF EXISTS receipt_split_pending_edit_txn;
     CREATE TABLE IF NOT EXISTS receipt_item_memory (
       store_key TEXT NOT NULL,
       item_key TEXT NOT NULL,
@@ -135,6 +139,15 @@ function migrateReceiptSplitTables(sqlite: Database.Database): void {
     BEGIN
       INSERT OR IGNORE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (OLD.receipt_id, OLD.transaction_id, OLD.split_json);
     END;
+    -- Whoever writes a charge with a pending record (the older app included) takes it over, even if the values are later put back.
+    CREATE TRIGGER receipt_split_pending_edit_legs_u AFTER UPDATE ON transaction_splits
+    BEGIN UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = NEW.transaction_id; END;
+    CREATE TRIGGER receipt_split_pending_edit_legs_d AFTER DELETE ON transaction_splits
+    BEGIN UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = OLD.transaction_id; END;
+    CREATE TRIGGER receipt_split_pending_edit_legs_i AFTER INSERT ON transaction_splits
+    BEGIN UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = NEW.transaction_id; END;
+    CREATE TRIGGER receipt_split_pending_edit_txn AFTER UPDATE OF category_id, amount ON transactions
+    BEGIN UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = NEW.id; END;
     CREATE TRIGGER receipt_split_before_receipt_deleted BEFORE DELETE ON receipts
     BEGIN
       INSERT OR IGNORE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json)

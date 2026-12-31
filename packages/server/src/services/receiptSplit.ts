@@ -304,7 +304,7 @@ export function receiptEdited(sqlite: Database.Database, txnId: number): void {
 export type SplitState =
   | 'not_matched' | 'no_items' | 'applied' | 'categorized' | 'declined' | 'handled'
   | 'differs' | 'unreconciled' | 'needs_pick' | 'ready'
-  /** An older Unmatch left a split to give back to this charge; nothing may write to it until the next start does. */
+  /** An older Unmatch left a split for this charge that Ledger has not settled; no receipt may write to it meanwhile. */
   | 'recovering';
 
 export interface SplitStatus {
@@ -317,7 +317,7 @@ export interface SplitStatus {
   preview: { categoryId: number; amount: number; note: string }[] | null;
   /** The person-set category or split a receipt split would replace. */
   replaces: boolean;
-  /** With state 'recovering': whether the next start gives the charge its earlier split back (false: the saved records stay until a person decides). */
+  /** With state 'recovering': whether the next start will try to give the charge its earlier split back (false: the saved records stay as they are). */
   retry?: boolean;
 }
 
@@ -391,6 +391,12 @@ export function splitStatus(sqlite: Database.Database, receiptId: number, opts: 
   return bare(handled ? 'handled' : 'ready', { items: listed, preview, replaces: handled });
 }
 
+/** Whether Undo or Unmatch of this receipt will leave its charge as it is, because the charge also has a saved earlier split Ledger has not settled. */
+export function leavesChargeHeld(sqlite: Database.Database, receiptId: number): boolean {
+  const l = load(sqlite, receiptId);
+  return !!l?.txn && !!l.match.split_json && recoveryPending(sqlite, l.txn.id);
+}
+
 /** Why a matched receipt belongs under Needs you for its split, or null. With Split by item automatically off, only a split taken back for an unsupported charge. */
 export function splitHold(sqlite: Database.Database, receiptId: number): 'split_pick' | 'split_differs' | 'split_recovering' | null {
   const l = load(sqlite, receiptId);
@@ -413,7 +419,7 @@ export type ApplyResult =
 const recoveryPending = (sqlite: Database.Database, txnId: number): boolean =>
   !!sqlite.prepare('SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?').get(txnId);
 
-/** Whether the next start will give that charge its earlier split back; otherwise its saved records stay until a person decides, which no restart changes. */
+/** Whether the next start will try to give that charge its earlier split back (it needs a verified safety copy first, and leaves a charge a person edited as it is); otherwise its saved records stay as they are, which no restart changes. */
 export const recoveryRetryable = (sqlite: Database.Database, txnId: number): boolean =>
   !!sqlite.prepare(`SELECT 1 FROM (${RECOVERABLE_UNMATCHED}) WHERE transaction_id = ?`).get(txnId);
 

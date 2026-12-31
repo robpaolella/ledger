@@ -36,7 +36,7 @@ let ollama: Server;
 import { attachReceipt, reviewTakenOver, stageOf, unmatchReceipt } from '../src/services/receiptMatch.js';
 import {
   SPLIT_AUTO_KEY, TAX_SHARE_KEY, applyReceiptSplit, autoSplitReceipt, computeParts, itemKey, learnFromCorrection, pickItemCategory,
-  receiptEdited, recoverUnmatchedSplits, splitStatus, sweepReceiptSplits, undoReceiptSplit, type SplitItem,
+  autoSplitSoon, leavesChargeHeld, receiptEdited, recoverUnmatchedSplits, splitStatus, sweepReceiptSplits, undoReceiptSplit, type SplitItem,
 } from '../src/services/receiptSplit.js';
 import { parseReceiptText } from '../src/services/receiptParser.js';
 import { setConfig } from '../src/services/appConfig.js';
@@ -527,7 +527,6 @@ describe('Unmatch, Undo split and the Settings switch', () => {
     await autoSplitReceipt(db, r);
     const bag = (db.prepare("SELECT id FROM receipt_items WHERE description = 'GROCERIES BAG'").get() as { id: number }).id;
     pickItemCategory(db, r, bag, SUPPLIES);
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     autoSplitSoon(db, r);
     await vi.waitFor(() => expect(txn(t)).toMatchObject({ c: SUPPLIES, src: 'receipt' }));
     expect(parts(t)).toEqual([]);
@@ -606,7 +605,6 @@ describe('keeping a split current', () => {
     await autoSplitReceipt(db, r);
     const bag = (db.prepare("SELECT id FROM receipt_items WHERE description = 'GROCERIES BAG'").get() as { id: number }).id;
     pickItemCategory(db, r, bag, KIDS);
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     autoSplitSoon(db, r);
     await vi.waitFor(() => expect(parts(t).map((p) => p.c)).toEqual([SUPPLIES, KIDS]));
     expect(reviewRow(t)).toMatchObject({ status: 'open', reason: 'auto_low_confidence', note: 'Split by receipt items' });
@@ -637,7 +635,6 @@ describe('keeping a split current', () => {
     db.prepare('UPDATE transaction_reviews SET assignee_id = 1 WHERE transaction_id = ?').run(t);
     const bag = (db.prepare("SELECT id FROM receipt_items WHERE description = 'GROCERIES BAG'").get() as { id: number }).id;
     pickItemCategory(db, r, bag, KIDS);
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     autoSplitSoon(db, r);
     await vi.waitFor(() => expect(parts(t).map((p) => p.c)).toEqual([SUPPLIES, KIDS]));
     unmatchReceipt(db, r);
@@ -659,7 +656,6 @@ describe('keeping a split current', () => {
       match(r2, t2);
       expect(applyReceiptSplit(db, r2)).toMatchObject({ ok: true });
       db.prepare('UPDATE receipts SET card_charge = 12 WHERE id = ?').run(r2);
-      const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
       autoSplitSoon(db, r2);
       expect(parts(t2)).toEqual([]);
       expect(splitStatus(db, r2).state).toBe('differs');
@@ -835,7 +831,6 @@ describe('keeping a split current', () => {
     expect(applyReceiptSplit(db, r)).toMatchObject({ ok: true });
     expect(stageOf(db, r, { today: '2026-12-20' })).toEqual({ stage: 'matched', reason: null });
     db.prepare('UPDATE receipts SET card_charge = 12 WHERE id = ?').run(r);
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     autoSplitSoon(db, r);
     expect(parts(t)).toEqual([]);
     expect(stageOf(db, r, { today: '2026-12-20' })).toEqual({ stage: 'needs', reason: 'split_differs' });
@@ -852,7 +847,6 @@ describe('keeping a split current', () => {
       match(r, t);
       expect(applyReceiptSplit(db, r, { replace: true })).toMatchObject({ ok: true });
       db.prepare('UPDATE receipts SET card_charge = 12 WHERE id = ?').run(r);
-      const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
       autoSplitSoon(db, r);
       expect(txn(t).c).toBe(KIDS);
       expect(stageOf(db, r, { today: '2026-12-20' })).toEqual({ stage: 'needs', reason: 'split_differs' });
@@ -873,7 +867,6 @@ describe('keeping a split current', () => {
   });
 
   it('reconnects two reversed lines of one category, and leaves legs alone when equally long names swap categories', async () => {
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     const reread = (r: number, lines: { d: string; c: number }[]): void => {
       db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
       lines.forEach((l, i) => db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, category_id, category_source, source) VALUES (?, ?, ?, 5, ?, 'typed', 'builtin')").run(r, i, l.d, l.c));
@@ -905,7 +898,6 @@ describe('keeping a split current', () => {
   });
 
   it('tells two items apart that differ only in a SKU, and keeps a stable cent through a reread in the other order, with the switch On and Off', async () => {
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     const reread = (r: number, lines: [string, number][]): void => {
       db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
       lines.forEach(([d, c], i) => db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, category_id, category_source, source) VALUES (?, ?, ?, 5, ?, 'typed', 'builtin')").run(r, i, d, c));
@@ -973,7 +965,6 @@ describe('keeping a split current', () => {
     // A reread: the same lines come back with new ids, their categories swapped.
     db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
     [['DEODORANT', GROCERIES], ['GROCERIES BAG', SUPPLIES]].forEach(([d, c], i) => db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, category_id, category_source, source) VALUES (?, ?, ?, 5, ?, 'typed', 'builtin')").run(r, i, d, c));
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     autoSplitSoon(db, r);
     expect(db.prepare('SELECT id, category_id AS c FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t)).toEqual(before);
     // The leg still noted Deodorant must not teach the bag.
@@ -1003,7 +994,6 @@ describe('keeping a split current', () => {
     const lines = db.prepare('SELECT description, quantity, amount, taxed, category_id, category_source, source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(r) as Record<string, unknown>[];
     db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
     lines.reverse().forEach((l, i) => db.prepare('INSERT INTO receipt_items (receipt_id, position, description, quantity, amount, taxed, category_id, category_source, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r, i, l.description, l.quantity, l.amount, l.taxed, l.category_id, l.category_source, l.source));
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     const legIds = db.prepare('SELECT id FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t);
     autoSplitSoon(db, r);
     expect(db.prepare('SELECT id FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t)).toEqual(legIds);
@@ -1021,7 +1011,6 @@ describe('keeping a split current', () => {
     const lines0 = db.prepare('SELECT position, description, quantity, amount, taxed, category_id, category_source, source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(r0) as Record<string, unknown>[];
     db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r0);
     for (const l of lines0) db.prepare('INSERT INTO receipt_items (receipt_id, position, description, quantity, amount, taxed, category_id, category_source, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r0, l.position, l.description, l.quantity, l.amount, l.taxed, l.category_id, l.category_source, l.source);
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     autoSplitSoon(db, r0);
     expect(parts(t0)).toHaveLength(2);
     learnFromCorrection(db, t0, [{ splitId: legId(t0, SUPPLIES), categoryId: KIDS, was: SUPPLIES }]);
@@ -1036,7 +1025,6 @@ describe('keeping a split current', () => {
     const lines = db.prepare('SELECT position, description, quantity, amount, taxed, category_id, category_source, source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(r) as Record<string, unknown>[];
     db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
     for (const l of lines) db.prepare('INSERT INTO receipt_items (receipt_id, position, description, quantity, amount, taxed, category_id, category_source, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r, l.position, l.description, l.quantity, l.amount, l.taxed, l.category_id, l.category_source, l.source);
-    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
     autoSplitSoon(db, r);
     expect(splitStatus(db, r).state).toBe('applied');
     learnFromCorrection(db, t, [{ splitId: legId(t, SUPPLIES), categoryId: KIDS, was: SUPPLIES }]);
@@ -1140,6 +1128,16 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       match(r, t);
       applyReceiptSplit(db, r, { replace: true });
       expect(legsOf(t)).not.toEqual(earlier());
+      db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
+      return { r, t };
+    };
+
+    // The receipt wrote a two-part split (so legs carry its notes), then older code unmatched it.
+    const rolledBackSplit = (): { r: number; t: number } => {
+      const r = receipt({ total: 22, tax: 2, lines: [{ d: 'SHOES', amount: 8, category: KIDS }, { d: 'PAPER', amount: 12, category: SUPPLIES }] });
+      const t = charge(22);
+      match(r, t);
+      expect(applyReceiptSplit(db, r)).toEqual({ ok: true, kind: 'split' });
       db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
       return { r, t };
     };
@@ -1258,7 +1256,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
     // The layout a development build left: rows tied to the receipt only, the receipt cascading, one pending row per receipt and charge.
     const legacyShape = (): void => {
       db.exec(`
-        DROP TRIGGER receipt_split_unmatched_keep; DROP TRIGGER receipt_split_before_receipt_deleted;
+        DROP TRIGGER receipt_split_unmatched_keep; DROP TRIGGER receipt_split_before_receipt_deleted; DROP TRIGGER receipt_split_pending_edit_legs_u; DROP TRIGGER receipt_split_pending_edit_legs_d; DROP TRIGGER receipt_split_pending_edit_legs_i; DROP TRIGGER receipt_split_pending_edit_txn;
         ALTER TABLE receipt_split_unmatched RENAME TO unmatched_now; ALTER TABLE receipt_split_before RENAME TO before_now;
         CREATE TABLE receipt_split_before (id INTEGER PRIMARY KEY AUTOINCREMENT, receipt_id INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
           kind TEXT NOT NULL, category_id INTEGER NOT NULL REFERENCES categories(id), merchant_id INTEGER REFERENCES merchants(id), amount REAL NOT NULL DEFAULT 0, note TEXT);
@@ -1354,7 +1352,6 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
     it.each([
       ['Undo split', (x: { r2: number }) => undoReceiptSplit(db, x.r2, { decline: true })],
       ['Unmatch', (x: { r2: number }) => unmatchReceipt(db, x.r2)],
-      ['a refresh that takes the split back', (x: { r2: number }) => undoReceiptSplit(db, x.r2)],
       ['Delete receipt', (x: { r2: number }) => db.prepare('DELETE FROM receipts WHERE id = ?').run(x.r2)],
     ])('keeps the earlier split and the replacement on record, and the charge as it is, when the replacement\'s receipt does %s and Ledger starts again', (_n, act) => {
       const x = replaced();
@@ -1364,10 +1361,39 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       holds(x.t, GROCERIES);
     });
 
+    it('journals a replacement whose receipt is corrected so its split no longer fits, through the receipt correction path, and leaves the charge as it is', () => {
+      const x = replaced();
+      const item = (db.prepare('SELECT id FROM receipt_items WHERE receipt_id = ? ORDER BY id').get(x.r2) as { id: number }).id;
+      db.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed' WHERE id = ?").run(SUPPLIES, item);
+      autoSplitSoon(db, x.r2);
+      expect(db.prepare('SELECT split_json AS j FROM receipt_matches WHERE receipt_id = ?').get(x.r2)).toEqual({ j: null });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_unmatched WHERE receipt_id = ?').get(x.r2)).toEqual({ n: 1 });
+      holds(x.t, GROCERIES);
+    });
+
+    it.each([
+      ['a leg note changed and put back', (t: number) => { const leg = db.prepare('SELECT id, note FROM transaction_splits WHERE transaction_id = ? ORDER BY id').get(t) as { id: number; note: string }; db.prepare("UPDATE transaction_splits SET note = 'x' WHERE id = ?").run(leg.id); db.prepare('UPDATE transaction_splits SET note = ? WHERE id = ?').run(leg.note, leg.id); }],
+      ['a category changed and put back', (t: number) => { db.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(SUPPLIES, t); db.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(GROCERIES, t); }],
+    ])('leaves a charge as the household has it when %s while the earlier split was pending', (_n, edit) => {
+      const { t } = rolledBackSplit();
+      const before = legsOf(t);
+      edit(t);
+      expect(legsOf(t)).toEqual(before);
+      expect(recoverUnmatchedSplits(db)).toBe(1);
+      expect(legsOf(t)).toEqual(before);
+      expect(count('receipt_split_before')).toBe(0);
+    });
+
+    it('tells the person when Undo or Unmatch left a held charge as it is', () => {
+      const x = replaced();
+      expect(leavesChargeHeld(db, x.r2)).toBe(true);
+      expect(leavesChargeHeld(db, x.r)).toBe(false);
+    });
+
     // The layout an earlier build left: rows already keyed, but still cascading on the receipt, and the pending table unique on the charge alone.
     const keyedLegacy = (): void => {
       db.exec(`
-        DROP TRIGGER receipt_split_unmatched_keep; DROP TRIGGER receipt_split_before_receipt_deleted;
+        DROP TRIGGER receipt_split_unmatched_keep; DROP TRIGGER receipt_split_before_receipt_deleted; DROP TRIGGER receipt_split_pending_edit_legs_u; DROP TRIGGER receipt_split_pending_edit_legs_d; DROP TRIGGER receipt_split_pending_edit_legs_i; DROP TRIGGER receipt_split_pending_edit_txn;
         ALTER TABLE receipt_split_unmatched RENAME TO unmatched_now; ALTER TABLE receipt_split_before RENAME TO before_now;
         CREATE TABLE receipt_split_before (id INTEGER PRIMARY KEY AUTOINCREMENT, receipt_id INTEGER REFERENCES receipts(id) ON DELETE CASCADE, transaction_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE,
           kind TEXT NOT NULL, category_id INTEGER NOT NULL REFERENCES categories(id), merchant_id INTEGER REFERENCES merchants(id), amount REAL NOT NULL DEFAULT 0, note TEXT);
