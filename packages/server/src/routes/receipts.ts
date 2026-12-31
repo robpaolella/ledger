@@ -509,7 +509,9 @@ router.post('/:id/match', requirePermission('transactions.edit'), (req: Request,
   res.json({ data: detail(id) });
 });
 
-const HELD_NOTICE = 'The receipt no longer claims this charge, but Ledger left its category and split as they are, because it is still holding an earlier split saved for the charge. You can edit the charge yourself.';
+// The screens show `notice` instead of the ordinary success message when a response carries it (`held: true`).
+const HELD_UNDO_NOTICE = 'The receipt is still matched to this charge, but it no longer splits it. Ledger left the charge\'s category and split as they are, because it is still holding an earlier split saved for the charge. You can edit the charge yourself.';
+const HELD_UNMATCH_NOTICE = 'The receipt no longer claims this charge, but Ledger left its category and split as they are, because it is still holding an earlier split saved for the charge. You can edit the charge yourself.';
 
 // POST /api/receipts/:id/split { replace? } — split the matched charge by the receipt's items now, whatever the switch says; `replace` also replaces a category or split a person set ("Use the receipt's split instead")
 router.post('/:id/split', requirePermission('transactions.edit'), (req: Request, res: Response) => {
@@ -533,7 +535,7 @@ router.delete('/:id/split', requirePermission('transactions.edit'), (req: Reques
   if (!id || !splitStatus(sqlite, id) || splitStatus(sqlite, id).state === 'not_matched') return res.status(404).json({ error: 'This receipt is not matched' });
   const held = leavesChargeHeld(sqlite, id);
   undoReceiptSplit(sqlite, id, { decline: true, userId: req.user!.userId });
-  res.json({ data: detail(id), ...(held ? { notice: HELD_NOTICE } : {}) });
+  res.json({ data: detail(id), ...(held ? { held: true, notice: HELD_UNDO_NOTICE } : {}) });
 });
 
 // PUT /api/receipts/:id/items/:itemId/category { categoryId } — a person's pick for one item; remembered for this store
@@ -567,7 +569,7 @@ router.post('/:id/unmatch', requirePermission('transactions.edit'), (req: Reques
   const id = parseId(req);
   const held = !!id && leavesChargeHeld(sqlite, id);
   if (!id || !unmatchReceipt(sqlite, id, { userId: req.user!.userId })) return res.status(404).json({ error: 'This receipt is not matched' });
-  res.json({ data: detail(id), ...(held ? { notice: HELD_NOTICE } : {}) });
+  res.json({ data: detail(id), ...(held ? { held: true, notice: HELD_UNMATCH_NOTICE } : {}) });
 });
 
 // POST /api/receipts/:id/not-this-card { accountId | null } — the printed number is not that account's; keep the link

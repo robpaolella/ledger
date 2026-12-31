@@ -1119,7 +1119,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
     const legsOf = (t: number) => db.prepare('SELECT category_id AS c, amount AS a, merchant_id AS m, note AS n FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t);
     const count = (table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
     // A person's own two-leg split, replaced by the receipt's, then what Unmatch did before splits existed: the link goes and the charge is left as it is.
-    const rolledBack = (): { r: number; t: number } => {
+    const rolledBack = (keepMatch = false): { r: number; t: number } => {
       const r = receipt({ total: 22, tax: 2, lines });
       const t = charge(22);
       saveSplits(t, [{ categoryId: KIDS, amount: 10, note: 'school shoes' }, { categoryId: SUPPLIES, amount: 12, note: 'paper' }], null);
@@ -1128,7 +1128,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       match(r, t);
       applyReceiptSplit(db, r, { replace: true });
       expect(legsOf(t)).not.toEqual(earlier());
-      db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
+      if (!keepMatch) db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
       return { r, t };
     };
 
@@ -1371,17 +1371,59 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       holds(x.t, GROCERIES);
     });
 
+    const putLegNoteBack = (t: number) => {
+      const leg = db.prepare('SELECT id, note FROM transaction_splits WHERE transaction_id = ? ORDER BY id').get(t) as { id: number; note: string };
+      db.prepare("UPDATE transaction_splits SET note = 'x' WHERE id = ?").run(leg.id);
+      db.prepare('UPDATE transaction_splits SET note = ? WHERE id = ?').run(leg.note, leg.id);
+    };
+
+    // The older app edits with plain writes, so these run as plain SQL, before the receipt link is removed and after.
     it.each([
-      ['a leg note changed and put back', (t: number) => { const leg = db.prepare('SELECT id, note FROM transaction_splits WHERE transaction_id = ? ORDER BY id').get(t) as { id: number; note: string }; db.prepare("UPDATE transaction_splits SET note = 'x' WHERE id = ?").run(leg.id); db.prepare('UPDATE transaction_splits SET note = ? WHERE id = ?').run(leg.note, leg.id); }],
-      ['a category changed and put back', (t: number) => { db.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(SUPPLIES, t); db.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(GROCERIES, t); }],
-    ])('leaves a charge as the household has it when %s while the earlier split was pending', (_n, edit) => {
-      const { t } = rolledBackSplit();
+      ['while the receipt was still matched', true],
+      ['after the older Unmatch', false],
+    ])('leaves a charge as the household has it when a leg note was changed and put back %s', (_n, whileMatched) => {
+      const r = receipt({ total: 22, tax: 2, lines: [{ d: 'SHOES', amount: 8, category: KIDS }, { d: 'PAPER', amount: 12, category: SUPPLIES }] });
+      const t = charge(22);
+      match(r, t);
+      expect(applyReceiptSplit(db, r)).toEqual({ ok: true, kind: 'split' });
       const before = legsOf(t);
-      edit(t);
+      if (whileMatched) putLegNoteBack(t);
+      db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
+      if (!whileMatched) putLegNoteBack(t);
       expect(legsOf(t)).toEqual(before);
       expect(recoverUnmatchedSplits(db)).toBe(1);
       expect(legsOf(t)).toEqual(before);
       expect(count('receipt_split_before')).toBe(0);
+    });
+
+    it.each([
+      ['while the receipt was still matched', true],
+      ['after the older Unmatch', false],
+    ])('leaves a charge as the household has it when its category was changed and the receipt\'s own category put back %s', (_n, whileMatched) => {
+      const { r, t } = rolledBack(whileMatched);
+      const put = (): void => {
+        db.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(SUPPLIES, t);
+        db.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(GROCERIES, t);
+      };
+      if (whileMatched) { put(); db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r); } else put();
+      expect(recoverUnmatchedSplits(db)).toBe(1);
+      expect(txn(t).c).toBe(GROCERIES);
+      expect(legsOf(t)).toEqual([]);
+      expect(count('receipt_split_before')).toBe(0);
+    });
+
+    it.each([
+      ['while the receipt was still matched', true],
+      ['after the older Unmatch', false],
+    ])('gives the earlier split back, keeping the note, when only the charge\'s note was saved (the same category and amount rewritten) %s', (_n, whileMatched) => {
+      const { r, t } = rolledBack(whileMatched);
+      const t0 = db.prepare('SELECT category_id AS c, amount AS a FROM transactions WHERE id = ?').get(t) as { c: number; a: number };
+      const save = (): void => { db.prepare("UPDATE transactions SET category_id = ?, amount = ?, note = 'bought for the school' WHERE id = ?").run(t0.c, t0.a, t); };
+      if (whileMatched) { save(); db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r); } else save();
+      expect(recoverUnmatchedSplits(db)).toBe(1);
+      expect(legsOf(t)).toEqual(earlier());
+      expect(txn(t).c).toBeNull();
+      expect(db.prepare('SELECT note FROM transactions WHERE id = ?').get(t)).toEqual({ note: 'bought for the school' });
     });
 
     it('tells the person when Undo or Unmatch left a held charge as it is', () => {

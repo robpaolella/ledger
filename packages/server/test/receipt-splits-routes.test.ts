@@ -33,7 +33,7 @@ async function call(who: string | null, method: string, url: string, body?: unkn
     headers: { ...(who ? { Authorization: `Bearer ${tokens[who]}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, body: (await res.json().catch(() => ({}))) as { data: ApiData; error?: string } };
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as { data: ApiData; error?: string; held?: boolean; notice?: string } };
 }
 
 function receipt(lines: { d: string; amount: number; category?: number }[], store = 'Sample Mart'): number {
@@ -100,6 +100,43 @@ afterAll(() => {
 beforeEach(() => {
   sqlite.exec('DELETE FROM receipt_matches; DELETE FROM receipt_item_memory; DELETE FROM receipts; DELETE FROM category_feedback; DELETE FROM transaction_reviews; DELETE FROM transactions;');
   sqlite.prepare("DELETE FROM app_config WHERE key LIKE 'receipts.%'").run();
+});
+
+// A split a receipt wrote on a charge that an older Unmatch also left an earlier split pending for: nothing may be rewritten until the next start.
+async function heldSplit(): Promise<{ r: number; t: number; shown: ReturnType<typeof legs> }> {
+  const { r, t } = await splitCharge();
+  const older = receipt([{ d: 'EARLIER', amount: 20, category: groceries }]);
+  sqlite.prepare("INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, '{}')").run(older, t);
+  return { r, t, shown: legs(t) };
+}
+
+describe('Undo split and Unmatch while an earlier split is still held', () => {
+  it('Undo split keeps the receipt matched, leaves the charge as it is, and says so instead of the ordinary success', async () => {
+    const { r, t, shown } = await heldSplit();
+    const res = await call('editor', 'DELETE', `/api/receipts/${r}/split`);
+    expect(res.status).toBe(200);
+    expect(res.body.held).toBe(true);
+    expect(res.body.notice).toMatch(/still matched to this charge, but it no longer splits it/);
+    expect(res.body.data.stage).toBe('needs');
+    expect(sqlite.prepare('SELECT transaction_id AS t FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ t });
+    expect(legs(t)).toEqual(shown);
+  });
+
+  it('Unmatch removes the link, leaves the charge as it is, and says the receipt no longer claims it', async () => {
+    const { r, t, shown } = await heldSplit();
+    const res = await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {});
+    expect(res.status).toBe(200);
+    expect(res.body.held).toBe(true);
+    expect(res.body.notice).toMatch(/no longer claims this charge/);
+    expect(sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(r)).toBeUndefined();
+    expect(legs(t)).toEqual(shown);
+  });
+
+  it('gives no notice when nothing is held', async () => {
+    const { r } = await splitCharge();
+    const res = await call('editor', 'DELETE', `/api/receipts/${r}/split`);
+    expect(res.body).not.toHaveProperty('notice');
+  });
 });
 
 describe('splitting through the routes', () => {

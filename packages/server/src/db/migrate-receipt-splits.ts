@@ -43,7 +43,7 @@ import Database from 'better-sqlite3';
  * reads as the receipt wrote it, a charge a person edited is left alone, a Review item is left as it is (older code never
  * recorded who took it over), and the saved rows go. Recovery acts only on a charge with exactly one record and no other
  * receipt's split on it (RECOVERABLE_UNMATCHED); anything else stays untouched, still holding the charge against receipt writes,
- * and so does an unrecoverable record. Any write to a charge with a pending record marks the record edited (receipt_split_pending_edit_*), so putting the values back later never makes it look untouched; the record stays until recovery, which then leaves the charge as the household has it. Saved rows nothing can tie to a charge never change. Deleting the charge drops everything with it.
+ * and so does an unrecoverable record. Any real change to a charge holding a receipt's allocation, live or pending, marks that record edited (receipt_split_pending_edit_*), even in the older app, so putting the values back later never makes it look untouched; the record stays until recovery, which then leaves the charge as the household has it. Saved rows nothing can tie to a charge never change. Deleting the charge drops everything with it.
  */
 function addColumn(sqlite: Database.Database, table: string, column: string, definition: string): void {
   const have = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
@@ -149,16 +149,23 @@ function migrateReceiptSplitTables(sqlite: Database.Database): void {
         SELECT 1 FROM receipt_split_unmatched u WHERE u.receipt_id = OLD.id AND u.transaction_id = receipt_split_before.transaction_id);
     END;
   `);
-  // Whoever writes a charge with a pending record (the older app included) takes it over, even if the values are later put back.
+  // Whoever writes a charge that holds a receipt's allocation, live or pending (the older app included), takes it over, even if the
+  // values are later put back; only a write that really changes something counts, and the receipt's own writes (receipt_split_writing) never do.
+  sqlite.exec('CREATE TABLE IF NOT EXISTS receipt_split_writing (id INTEGER PRIMARY KEY AUTOINCREMENT)');
+  const own = (txn: string) => `UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = ${txn};
+      UPDATE receipt_matches SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = ${txn} AND split_json IS NOT NULL;`;
+  const idle = 'NOT EXISTS (SELECT 1 FROM receipt_split_writing)';
   if (hasTable(sqlite, 'transaction_splits')) sqlite.exec(`
     CREATE TRIGGER receipt_split_pending_edit_legs_u AFTER UPDATE ON transaction_splits
-    BEGIN UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = NEW.transaction_id; END;
-    CREATE TRIGGER receipt_split_pending_edit_legs_d AFTER DELETE ON transaction_splits
-    BEGIN UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = OLD.transaction_id; END;
-    CREATE TRIGGER receipt_split_pending_edit_legs_i AFTER INSERT ON transaction_splits
-    BEGIN UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = NEW.transaction_id; END;
+    WHEN ${idle} AND (OLD.category_id IS NOT NEW.category_id OR OLD.amount IS NOT NEW.amount OR OLD.merchant_id IS NOT NEW.merchant_id OR OLD.note IS NOT NEW.note)
+    BEGIN ${own('NEW.transaction_id')} END;
+    CREATE TRIGGER receipt_split_pending_edit_legs_d AFTER DELETE ON transaction_splits WHEN ${idle}
+    BEGIN ${own('OLD.transaction_id')} END;
+    CREATE TRIGGER receipt_split_pending_edit_legs_i AFTER INSERT ON transaction_splits WHEN ${idle}
+    BEGIN ${own('NEW.transaction_id')} END;
     CREATE TRIGGER receipt_split_pending_edit_txn AFTER UPDATE OF category_id, amount ON transactions
-    BEGIN UPDATE receipt_split_unmatched SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = NEW.id; END;
+    WHEN ${idle} AND (OLD.category_id IS NOT NEW.category_id OR OLD.amount IS NOT NEW.amount)
+    BEGIN ${own('NEW.id')} END;
   `);
 }
 

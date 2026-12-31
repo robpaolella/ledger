@@ -452,24 +452,27 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
     const keep = prior && untouched(txn, prior) ? prior : null;
     const before: Made['before'] = keep ? keep.before : { confidence: txn.categorize_confidence, source: txn.categorize_source };
     if (!keep) keepBefore(sqlite, receiptId, txn);
-
-    let made: Made;
-    if (p.parts.length === 1) {
-      const confidence = trustedConfidence(1);
-      sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(txn.id);
-      sqlite.prepare("UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = 'receipt' WHERE id = ?").run(p.parts[0].categoryId, confidence, txn.id);
-      made = { kind: 'category', amount: txn.amount, categoryId: p.parts[0].categoryId, confidence, rows: p.parts[0].items.map((i) => i.rowId), keys: memberKeys(p.parts[0].items), before, flagged: false };
-    } else {
-      const legs = legsOf(p.parts, p.sign);
-      if (validateSplits(legs, txn.amount) !== null) return { ok: false, reason: 'not_ready' };
-      sqlite.prepare("UPDATE transactions SET category_id = NULL, categorize_confidence = NULL, categorize_source = 'receipt' WHERE id = ?").run(txn.id);
-      saveSplits(txn.id, legs, txn.merchant_id);
-      const saved = txnState(sqlite, txn.id)!.splits;
-      made = {
-        kind: 'split', amount: txn.amount, before, flagged: false,
-        legs: saved.map((s, k) => ({ id: s.id, categoryId: s.category_id, amount: s.amount, note: s.note, rows: p.parts[k].items.map((i) => i.rowId), keys: memberKeys(p.parts[k].items) })),
-      };
-    }
+    let made!: Made;
+    const wrote = asReceipt(sqlite, () => {
+      if (p.parts.length === 1) {
+        const confidence = trustedConfidence(1);
+        sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(txn.id);
+        sqlite.prepare("UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = 'receipt' WHERE id = ?").run(p.parts[0].categoryId, confidence, txn.id);
+        made = { kind: 'category', amount: txn.amount, categoryId: p.parts[0].categoryId, confidence, rows: p.parts[0].items.map((i) => i.rowId), keys: memberKeys(p.parts[0].items), before, flagged: false };
+      } else {
+        const legs = legsOf(p.parts, p.sign);
+        if (validateSplits(legs, txn.amount) !== null) return false;
+        sqlite.prepare("UPDATE transactions SET category_id = NULL, categorize_confidence = NULL, categorize_source = 'receipt' WHERE id = ?").run(txn.id);
+        saveSplits(txn.id, legs, txn.merchant_id);
+        const saved = txnState(sqlite, txn.id)!.splits;
+        made = {
+          kind: 'split', amount: txn.amount, before, flagged: false,
+          legs: saved.map((s, k) => ({ id: s.id, categoryId: s.category_id, amount: s.amount, note: s.note, rows: p.parts[k].items.map((i) => i.rowId), keys: memberKeys(p.parts[k].items) })),
+        };
+      }
+      return true;
+    });
+    if (!wrote) return { ok: false, reason: 'not_ready' };
     // Results land in Review like Amazon splits. A household member's row keeps its note and assignee (a resolved one is
     // reopened); the split's own earlier item, closed by a refresh, is reopened and stays the split's to close.
     const row = sqlite.prepare('SELECT status, reason, flagged_by, resolved_by, note FROM transaction_reviews WHERE transaction_id = ?').get(txn.id) as
@@ -488,6 +491,12 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
   })();
 }
 
+/** The receipt's own writes to a charge run inside this, so the triggers that mark a person's edit (migrate-receipt-splits.ts) skip them. */
+function asReceipt<T>(sqlite: Database.Database, write: () => T): T {
+  sqlite.prepare('INSERT INTO receipt_split_writing DEFAULT VALUES').run();
+  try { return write(); } finally { sqlite.prepare('DELETE FROM receipt_split_writing').run(); }
+}
+
 /** Close the Review item the split opened, if it is still exactly that: still open, never flagged or noted by a person. */
 function closeOwnReview(sqlite: Database.Database, txnId: number, userId: number | null): void {
   const own = sqlite.prepare(`SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open' AND reason = 'auto_low_confidence' AND flagged_by IS NULL AND note = ?`).get(txnId, REVIEW_NOTE);
@@ -502,11 +511,13 @@ function restoreEarlier(sqlite: Database.Database, receiptId: number | null, txn
     { kind: 'category' | 'leg'; category_id: number; merchant_id: number | null; amount: number; note: string | null }[];
   const legs = was.filter((w) => w.kind === 'leg');
   if (legs.length && Math.abs(legs.reduce((s, w) => s + w.amount, 0) - txn.amount) > 0.01) return;
-  sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
-  sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = ? WHERE id = ?')
-    .run(was.find((w) => w.kind === 'category')?.category_id ?? null, made.before.confidence, made.before.source, id);
-  const insert = sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount, merchant_id, note) VALUES (?, ?, ?, ?, ?)');
-  for (const s of legs) insert.run(id, s.category_id, s.amount, s.merchant_id, s.note);
+  asReceipt(sqlite, () => {
+    sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
+    sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = ? WHERE id = ?')
+      .run(was.find((w) => w.kind === 'category')?.category_id ?? null, made.before.confidence, made.before.source, id);
+    const insert = sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount, merchant_id, note) VALUES (?, ?, ?, ?, ?)');
+    for (const s of legs) insert.run(id, s.category_id, s.amount, s.merchant_id, s.note);
+  });
   if (made.flagged && closeReview) closeOwnReview(sqlite, id, userId);
 }
 
