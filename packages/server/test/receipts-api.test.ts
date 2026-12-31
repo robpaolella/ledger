@@ -634,6 +634,22 @@ describe('optional local vision model', () => {
     expect(countPictures[0]).not.toBe(countPictures[1]);
     expect(countRecovered.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3], ['BATTERIES', 4], ['TAPE', 4]]);
     expect(countRecovered.detail.readError).toBeNull();
+    // The model describes the repeats in other words and finds neither unread purchase: the repeats are not new lines, so the receipt stays short and no split is made.
+    const renamedPictures: string[] = [];
+    const renamed = await readAs(600, [['FEE MART', 'MILK 5.00', 'BREAD 3.00'].join('\n'), ['MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'ITEMS SOLD: 4', 'VISA ****4242 18.00'].join('\n')],
+      [(body) => { renamedPictures.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }] }) }; },
+        (body) => { renamedPictures.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [{ description: 'WHOLE MILK', amount: 5 }, { description: 'WHITE BREAD', amount: 3 }] }) }; }]);
+    expect(renamedPictures).toHaveLength(2);
+    expect(renamedPictures[0]).not.toBe(renamedPictures[1]);
+    expect(renamed.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(renamed.detail.readError).toMatch(/may be missing/);
+    const renamedId = (renamed.detail as Detail & { id: number }).id;
+    sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed' WHERE receipt_id = ? AND description = 'MILK'").run(aisle, renamedId);
+    sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed' WHERE receipt_id = ? AND description = 'BREAD'").run(bakery, renamedId);
+    const renamedTxn = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'FEE MART', 18)").run(acct).lastInsertRowid);
+    expect((await call('editor', 'POST', `/api/receipts/${renamedId}/match`, { transactionId: renamedTxn })).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${renamedId}/split`, {})).status).toBe(409);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(renamedTxn)).toEqual({ n: 0 });
     // A different fee of the same price is not the repeated one, whichever order the model lists them in.
     for (const order of [[{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }], [{ description: 'DELIVERY FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }]]) {
       const twoFees = await readAs(order[0].description === 'SERVICE FEE' ? 100 : 200, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],

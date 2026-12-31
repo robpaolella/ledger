@@ -116,12 +116,19 @@ function overlapLength(previous: string[], page: string[]): number {
 }
 /** A fee on a picture after the subtotal's is printed below the subtotal. */
 const markLateFees = (items: ParsedItem[]): ParsedItem[] => items.map((it) => (it.amount > 0 && FEE_LINE_RE.test(it.description) ? { ...it, afterSubtotal: true } : it));
-/** The model reads a page whole, including the lines the page before already showed: drop one model line per repeated line, the same item by name and price (a different fee at the same price stays). */
+/** The model reads a page whole, including the lines the page before already showed, and may reword them (MILK as WHOLE MILK): drop one model line per repeated line at the same price
+ * that is the same item, by the same words or by a shared word that names it. A word every fee shares does not name it, so a different fee at the same price stays. */
 function withoutOverlap(items: ParsedItem[], repeated: ParsedItem[]): ParsedItem[] {
-  const same = (a: string, b: string): boolean => a.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === b.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const words = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const GENERIC = new Set(['fee', 'charge', 'tax', 'tip', 'total', 'subtotal', 'deposit']);
+  const sameItem = (a: string, b: string): boolean => {
+    if (words(a).join(' ') === words(b).join(' ')) return true;
+    const named = new Set(words(a).filter((w) => w.length >= 3 && !GENERIC.has(w)));
+    return words(b).some((w) => named.has(w));
+  };
   const rest = [...items];
   for (const line of repeated) {
-    const at = rest.findIndex((it) => Math.abs(it.amount - line.amount) <= 0.005 && same(it.description, line.description));
+    const at = rest.findIndex((it) => Math.abs(it.amount - line.amount) <= 0.005 && sameItem(it.description, line.description));
     if (at >= 0) rest.splice(at, 1);
   }
   return rest;
