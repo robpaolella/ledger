@@ -346,16 +346,20 @@ type Loaded = NonNullable<ReturnType<typeof load>>;
 const tenderSupported = (l: Loaded & { txn: TxnState }): boolean => l.txn.amount !== 0 && l.refund === l.txn.amount < 0 && chargeAgrees(l.receipt, Math.abs(l.txn.amount));
 
 /**
- * A charge a receipt can still explain: its tender agrees and the lines read add up to the bill (items, fees, tax and the tip paid).
- * Categories play no part, so a category-only change never fails it. A receipt with no items left explains nothing.
+ * Whether the receipt accounts for its charge: the tender agrees and, when lines were read, they add up to the bill (items, fees, tax and
+ * the tip paid). Categories and the write switch play no part, and a receipt with no items left is not held against the charge for that alone.
  */
-function chargeSupported(sqlite: Database.Database, l: Loaded & { txn: TxnState }): boolean {
+function chargeExplained(sqlite: Database.Database, l: Loaded & { txn: TxnState }): boolean {
   if (!tenderSupported(l)) return false;
   const lines = readLines(sqlite, l.receipt, l.rows);
-  if (!lines.items.length) return false;
+  if (!lines.items.length) return true;
   const probe = lines.items.map((i) => ({ ...i, categoryId: 0 }));
   return computeParts(Math.abs(l.txn.amount), { items: probe, couponsC: lines.couponsC, lateFeesC: lines.lateFeesC }, l.receipt, 'all') !== null;
 }
+
+/** A charge a receipt can still explain with items to split it by. A receipt with no items left explains nothing. */
+const chargeSupported = (sqlite: Database.Database, l: Loaded & { txn: TxnState }): boolean =>
+  chargeExplained(sqlite, l) && readLines(sqlite, l.receipt, l.rows).items.length > 0;
 
 /** The split the loaded receipt makes on its charge, or null while an item has no category or the lines do not account for the charge. */
 function plan(sqlite: Database.Database, l: Loaded & { txn: TxnState }): { parts: Parts; sign: 1 | -1 } | null {
@@ -401,18 +405,17 @@ export function leavesChargeHeld(sqlite: Database.Database, receiptId: number): 
 /**
  * Why a matched receipt belongs under Needs you for its split, or null. A charge the receipt does not explain is reported whatever the
  * switch says and whether or not a person's own category or split is already on it; the switch only decides whether Ledger writes. With the
- * switch off, nothing else is reported except a split taken back for an unsupported charge.
+ * switch off, nothing else is reported.
  */
 export function splitHold(sqlite: Database.Database, receiptId: number): 'split_pick' | 'split_differs' | 'split_recovering' | null {
   const l = load(sqlite, receiptId);
   if (l?.txn && recoveryPending(sqlite, l.txn.id)) return 'split_recovering';
   // A split taken back for an unsupported charge stays visible however the charge reads now (a person's own allocation may be back on it).
   if (l?.txn && l.match.split_unsupported === 1 && !chargeSupported(sqlite, l as Loaded & { txn: TxnState })) return 'split_differs';
-  const { state } = splitStatus(sqlite, receiptId);
-  if (state === 'differs' || (state === 'handled' && l?.txn && !tenderSupported(l as Loaded & { txn: TxnState }))) return 'split_differs';
+  // Read from the receipt and charge alone, so no allocation already on the charge, missing items or the switch hides a discrepancy.
+  if (l?.txn && !chargeExplained(sqlite, l as Loaded & { txn: TxnState })) return 'split_differs';
   if (!splitAutoOn(sqlite)) return null;
-  if (state === 'needs_pick') return 'split_pick';
-  return state === 'unreconciled' ? 'split_differs' : null;
+  return splitStatus(sqlite, receiptId).state === 'needs_pick' ? 'split_pick' : null;
 }
 
 // ── Making and taking back ──────────────────────────────────────────────────────────────────────

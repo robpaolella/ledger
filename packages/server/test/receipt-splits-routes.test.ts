@@ -596,6 +596,37 @@ describe('a charge the receipt does not explain', () => {
     expect(legs(t)).toEqual([]);
     expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: earlier ? groceries : null });
   });
+  // A 26.00 bill holding a 3.00 tip does not explain a 29.00 charge: the tender reads as bill plus tip, but the lines cannot count the tip twice.
+  it.each([
+    ['switch off, nothing on the charge', '0', null],
+    ['switch off, a person\'s category on the charge', '0', 'category'],
+    ['switch on, a person\'s category on the charge', '1', 'category'],
+  ])('lists a receipt whose tender reads as bill plus tip but whose lines cannot account for the charge under Needs you with %s, and writes nothing', async (_name, auto, earlier) => {
+    sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(auto);
+    const r = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }]);
+    sqlite.prepare('UPDATE receipts SET subtotal = 20, total = 26, tip = 3, card_charge = 26 WHERE id = ?').run(r);
+    const t = charge(29, earlier ? groceries : null);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await inbox(r)).toEqual({ list: ['needs', 'split_differs'], detail: ['needs', 'split_differs'] });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, { replace: true })).status).toBe(409);
+    expect(legs(t)).toEqual([]);
+    expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: earlier ? groceries : null });
+  });
+  it('lists a receipt whose tender is wrong under Needs you after its items are cleared, and not one that only lost its items', async () => {
+    sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
+    const wrong = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }]);
+    const t1 = charge(31);
+    await call('editor', 'POST', `/api/receipts/${wrong}/match`, { transactionId: t1 });
+    sqlite.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(wrong);
+    expect((await call('editor', 'GET', `/api/receipts/${wrong}`)).body.data.split.state).toBe('no_items');
+    expect(await inbox(wrong)).toEqual({ list: ['needs', 'split_differs'], detail: ['needs', 'split_differs'] });
+    const bare = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }]);
+    const t2 = charge(22);
+    await call('editor', 'POST', `/api/receipts/${bare}/match`, { transactionId: t2 });
+    sqlite.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(bare);
+    expect(await inbox(bare)).toEqual({ list: ['matched', null], detail: ['matched', null] });
+  });
   it('keeps a receipt whose charge it explains in Matched when a person\'s own category is on the charge and the switch is off', async () => {
     sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
     const r = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }]);
