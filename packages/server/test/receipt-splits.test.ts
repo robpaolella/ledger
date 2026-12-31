@@ -834,9 +834,10 @@ describe('keeping a split current', () => {
     autoSplitSoon(db, r);
     expect(parts(t)).toEqual([]);
     expect(stageOf(db, r, { today: '2026-12-20' })).toEqual({ stage: 'needs', reason: 'split_differs' });
+    // The same unexplained amount is reported with the switch off too: the switch decides whether Ledger writes, not whether a discrepancy shows.
     const plain = receipt({ total: 30, lines: twoParts });
     match(plain, charge(31));
-    expect(stageOf(db, plain, { today: '2026-12-20' })).toEqual({ stage: 'matched', reason: null });
+    expect(stageOf(db, plain, { today: '2026-12-20' })).toEqual({ stage: 'needs', reason: 'split_differs' });
   });
 
   it('keeps a receipt under Needs you when taking back an unsupported split puts a person\'s own category back', async () => {

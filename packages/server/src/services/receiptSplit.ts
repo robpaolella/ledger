@@ -381,7 +381,7 @@ export function splitStatus(sqlite: Database.Database, receiptId: number, opts: 
   const listed = items.map((i) => ({ rowId: i.rowId, description: i.description, amount: i.net, categoryId: i.categoryId, source: i.categorySource }));
   const handled = !!made || personSet(sqlite, txn);
   // A refund receipt splits a credit and a purchase receipt a charge; any other pairing is for a person.
-  if (txn.amount === 0 || l.refund !== txn.amount < 0 || !chargeAgrees(receipt, Math.abs(txn.amount))) {
+  if (!tenderSupported(l as Loaded & { txn: TxnState })) {
     return bare(handled ? 'handled' : 'differs', { items: listed, replaces: handled });
   }
   const pickItems = items.filter((i) => i.categoryId === null).map((i) => ({ rowId: i.rowId, description: i.description, amount: i.net }));
@@ -398,16 +398,21 @@ export function leavesChargeHeld(sqlite: Database.Database, receiptId: number): 
   return !!l?.txn && !!l.match.split_json && recoveryPending(sqlite, l.txn.id);
 }
 
-/** Why a matched receipt belongs under Needs you for its split, or null. With Split by item automatically off, only a split taken back for an unsupported charge. */
+/**
+ * Why a matched receipt belongs under Needs you for its split, or null. A charge the receipt does not explain is reported whatever the
+ * switch says and whether or not a person's own category or split is already on it; the switch only decides whether Ledger writes. With the
+ * switch off, nothing else is reported except a split taken back for an unsupported charge.
+ */
 export function splitHold(sqlite: Database.Database, receiptId: number): 'split_pick' | 'split_differs' | 'split_recovering' | null {
   const l = load(sqlite, receiptId);
   if (l?.txn && recoveryPending(sqlite, l.txn.id)) return 'split_recovering';
   // A split taken back for an unsupported charge stays visible however the charge reads now (a person's own allocation may be back on it).
   if (l?.txn && l.match.split_unsupported === 1 && !chargeSupported(sqlite, l as Loaded & { txn: TxnState })) return 'split_differs';
-  if (!splitAutoOn(sqlite)) return null;
   const { state } = splitStatus(sqlite, receiptId);
+  if (state === 'differs' || (state === 'handled' && l?.txn && !tenderSupported(l as Loaded & { txn: TxnState }))) return 'split_differs';
+  if (!splitAutoOn(sqlite)) return null;
   if (state === 'needs_pick') return 'split_pick';
-  return state === 'differs' || state === 'unreconciled' ? 'split_differs' : null;
+  return state === 'unreconciled' ? 'split_differs' : null;
 }
 
 // ── Making and taking back ──────────────────────────────────────────────────────────────────────
