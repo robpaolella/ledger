@@ -213,11 +213,13 @@ describe('a person\'s edits through the routes', () => {
     expect(remembered()).toEqual([{ k: 'cereal', c: supplies }, { k: 'deodorant', c: groceries }]);
   });
 
-  it('sends the model the effective category a pick replaces, not only a stored one', async () => {
+  it('records a correction when a pick replaces a remembered category, and none when it repeats it', async () => {
     const { r, t } = await splitCharge();
     const bag = (sqlite.prepare("SELECT id FROM receipt_items WHERE description = 'GROCERIES BAG'").get() as { id: number }).id;
     sqlite.prepare("UPDATE receipt_items SET category_id = NULL, category_source = NULL WHERE id = ?").run(bag);
     sqlite.prepare("INSERT INTO receipt_item_memory (store_key, item_key, category_id) VALUES ('sample mart', 'groceries bag', ?)").run(groceries);
+    expect((await call('editor', 'PUT', `/api/receipts/${r}/items/${bag}/category`, { categoryId: groceries })).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM category_feedback WHERE transaction_id = ?').get(t)).toEqual({ n: 0 });
     expect((await call('editor', 'PUT', `/api/receipts/${r}/items/${bag}/category`, { categoryId: supplies })).status).toBe(200);
     expect(sqlite.prepare("SELECT corrected_category_id AS c, kind FROM category_feedback WHERE transaction_id = ?").all(t)).toEqual([{ c: supplies, kind: 'split_leg' }]);
   });

@@ -634,7 +634,8 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           }
         }
         // The items a receipt wrote into a part a person re-categorized are remembered for that store.
-        learnFromCorrection(sqlite, id, (splits as SplitInput[]).filter((s) => s.id).map((s) => ({ splitId: s.id!, categoryId: s.categoryId })));
+        const liveLegs = new Map(sqlite.prepare('SELECT id, category_id FROM transaction_splits WHERE transaction_id = ?').all(id).map((l) => [(l as { id: number }).id, (l as { category_id: number }).category_id]));
+        learnFromCorrection(sqlite, id, (splits as SplitInput[]).filter((s) => s.id && liveLegs.has(s.id)).map((s) => ({ splitId: s.id!, categoryId: s.categoryId, was: liveLegs.get(s.id!)! })));
         db.update(transactions)
           .set({
             account_id: accountId ?? existing[0].account_id,
@@ -661,7 +662,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
       sqlite.transaction(() => {
         if (catChanged) {
           recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: categoryId, kind: 'correction', userId: req.user!.userId });
-          learnFromCorrection(sqlite, id, [{ splitId: null, categoryId }]);
+          learnFromCorrection(sqlite, id, [{ splitId: null, categoryId, was: existing[0].category_id }]);
         }
         // Switching to single category (or staying single) — clear any existing splits
         db.delete(transactionSplits).where(eq(transactionSplits.transaction_id, id)).run();
@@ -749,7 +750,7 @@ router.patch('/:txnId/splits/:splitId', requirePermission('transactions.edit'), 
         if (legRow.category_id !== set.category_id) {
           recordCategoryFeedback(sqlite, { txnId, newCategoryId: set.category_id, kind: 'correction', userId: req.user!.userId, amountOverride: legRow.amount });
         }
-        learnFromCorrection(sqlite, txnId, [{ splitId, categoryId: set.category_id }]);
+        learnFromCorrection(sqlite, txnId, [{ splitId, categoryId: set.category_id, was: legRow.category_id }]);
       }
       db.update(transactionSplits).set(set).where(eq(transactionSplits.id, splitId)).run();
       receiptEdited(sqlite, txnId);
@@ -914,7 +915,7 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
         if (updates.categoryId) {
           for (const id of ids) {
             recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: updates.categoryId, kind: 'correction', userId: req.user!.userId });
-            learnFromCorrection(sqlite, id, [{ splitId: null, categoryId: updates.categoryId }]);
+            learnFromCorrection(sqlite, id, [{ splitId: null, categoryId: updates.categoryId, was: (sqlite.prepare('SELECT category_id FROM transactions WHERE id = ?').get(id) as { category_id: number | null } | undefined)?.category_id ?? null }]);
           }
         }
         // If changing category, clear any existing splits on these transactions

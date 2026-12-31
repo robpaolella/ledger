@@ -509,6 +509,24 @@ describe('optional local vision model', () => {
     expect(r.items.map((i: Detail['items'][number]) => [i.categoryId, i.categorySource])).toEqual([[null, null], [groceries, 'ai'], [null, null], [null, null]]);
   });
 
+  it('takes an item the store already has a category for from memory and sends the model only the rest, with the household\'s past corrections', async () => {
+    const supplies = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Home', 'Supplies', 'Home: Supplies', 'expense')").run().lastInsertRowid);
+    const toys = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Kids', 'Toys', 'Kids: Toys', 'expense')").run().lastInsertRowid);
+    sqlite.prepare("INSERT OR REPLACE INTO receipt_item_memory (store_key, item_key, category_id) VALUES ('target', 'dove deo stick', ?)").run(supplies);
+    sqlite.prepare("INSERT INTO category_feedback (transaction_id, description, amount, corrected_category_id, kind) VALUES (NULL, 'PAST BOARD GAME', 9.99, ?, 'correction')").run(toys);
+    const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 15, background: '#ffffff' }).png().toBuffer();
+    let prompt = '';
+    replies = [(body) => { prompt = String(body.messages[1].content); return { status: 200, content: '{"results":[]}' }; }];
+    const up = await post('editor', [{ name: 'memory.png', data: copy }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(prompt.split('Items:\n')[1]).not.toContain('DOVE DEO STICK');
+    expect(prompt.split('Items:\n')[1]).toContain('BLD BLOCKS SET');
+    expect(prompt).toContain('PAST BOARD GAME');
+    expect(r.items.map((i: Detail['items'][number]) => [i.description, i.categoryId, i.categorySource])[0]).toEqual(['DOVE DEO STICK', supplies, 'remembered']);
+    sqlite.prepare("DELETE FROM receipt_item_memory WHERE store_key = 'target'").run();
+  });
+
   it('keeps the built-in result when the model fails or answers with junk', async () => {
     const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 12, background: '#ffffff' }).png().toBuffer();
     replies = [() => ({ status: 200, content: 'not json at all' })];

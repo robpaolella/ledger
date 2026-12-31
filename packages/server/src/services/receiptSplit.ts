@@ -3,7 +3,7 @@ import { getConfig } from './appConfig.js';
 import { normalizeMerchantName } from './merchantNormalize.js';
 import { allocateAmounts, itemNote } from './amazonItems.js';
 import { validateSplits, saveSplits, type SplitInput } from './splits.js';
-import { flagReview, resolveReview, defaultAssigneeForTxn } from './reviews.js';
+import { flagReview, reopenReview, resolveReview, defaultAssigneeForTxn } from './reviews.js';
 import { trustedConfidence, fewShotExamples } from './llmCategorize.js';
 import { categorizeItems, verifiedVision } from './receiptAi.js';
 
@@ -173,11 +173,18 @@ const legsOf = (parts: Parts, sign: 1 | -1): SplitInput[] => parts.map((p) => ({
 
 // ── What a charge may take ──────────────────────────────────────────────────────────────────────
 
-/** A charge splits by items only when it is what the receipt says was paid by card: its total, its card line, or a total plus a tip the receipt has a line for. `charge` is positive. */
+/**
+ * A charge splits by items only when it is what the receipt says was paid by card: the card payment
+ * when the receipt prints one, else the total; or that plus a tip the receipt has a line for. A
+ * written tip must be exactly what the charge adds to the total; a blank tip line allows any tip up
+ * to the usual allowance. `charge` is positive.
+ */
 export function chargeAgrees(r: ReceiptFacts, charge: number): boolean {
-  if (r.total !== null && Math.abs(charge - r.total) <= EPS) return true;
-  if (r.card_charge !== null && Math.abs(charge - r.card_charge) <= EPS) return true;
-  return r.tip !== null && r.total !== null && charge > r.total && charge <= r.total * TIP_ALLOWANCE + EPS;
+  const paid = r.card_charge ?? r.total;
+  if (paid === null) return false;
+  if (Math.abs(charge - paid) <= EPS) return true;
+  if (r.tip === null || charge <= paid) return false;
+  return r.tip > 0 ? Math.abs(charge - paid - r.tip) <= EPS : charge <= paid * TIP_ALLOWANCE + EPS;
 }
 
 interface TxnState {
@@ -232,10 +239,12 @@ function personSet(sqlite: Database.Database, t: TxnState): boolean {
  * charge's category, amount or legs, so the receipt stops treating what it wrote as its own.
  */
 export function receiptEdited(sqlite: Database.Database, txnId: number): void {
-  const m = sqlite.prepare('SELECT split_json FROM receipt_matches WHERE transaction_id = ? AND split_json IS NOT NULL').get(txnId) as { split_json: string } | undefined;
+  const m = sqlite.prepare('SELECT receipt_id, split_json FROM receipt_matches WHERE transaction_id = ? AND split_json IS NOT NULL').get(txnId) as { receipt_id: number; split_json: string } | undefined;
   const t = m ? txnState(sqlite, txnId) : null;
   if (!m || !t || untouched(t, JSON.parse(m.split_json))) return;
   sqlite.prepare("UPDATE receipt_matches SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = ?").run(txnId);
+  // Undo will never restore over a hand edit, so what it would have restored no longer holds any category or merchant.
+  sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ?').run(m.receipt_id);
 }
 
 // ── Status ──────────────────────────────────────────────────────────────────────────────────────
@@ -256,17 +265,22 @@ export interface SplitStatus {
   replaces: boolean;
 }
 
+/** A refund receipt's lines are read as positive, whichever way the receipt prints them, since its credit is what they add up to. */
+function normalizedRows(sqlite: Database.Database, receiptId: number, refund: boolean): ItemRow[] {
+  const rows = sqlite.prepare('SELECT id, description, quantity, amount, taxed, category_id, category_source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(receiptId) as ItemRow[];
+  return refund && rows.reduce((s, r) => s + r.amount, 0) < 0 ? rows.map((r) => ({ ...r, amount: -r.amount })) : rows;
+}
+const isRefund = (r: { is_refund: number; card_charge: number | null; total: number | null }): boolean => r.is_refund === 1 || (r.card_charge ?? r.total ?? 0) < 0;
+
 /** The receipt as the split sees it: a refund receipt's amounts are read as positive, since its credit is what they add up to. */
 function load(sqlite: Database.Database, receiptId: number) {
   const raw = sqlite.prepare('SELECT id, store_name, total, subtotal, tax, tip, card_charge, is_refund FROM receipts WHERE id = ?').get(receiptId) as (ReceiptFacts & { is_refund: number }) | undefined;
   const match = sqlite.prepare('SELECT transaction_id, created_at, split_kind, split_json, split_declined FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as MatchRow | undefined;
   if (!raw || !match) return null;
-  const refund = raw.is_refund === 1 || (raw.card_charge ?? raw.total ?? 0) < 0;
+  const refund = isRefund(raw);
   const abs = (n: number | null): number | null => (n === null ? null : Math.abs(n));
   const receipt: ReceiptFacts = { ...raw, total: abs(raw.total), subtotal: abs(raw.subtotal), tax: abs(raw.tax), tip: abs(raw.tip), card_charge: abs(raw.card_charge) };
-  let rows = sqlite.prepare('SELECT id, description, quantity, amount, taxed, category_id, category_source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(receiptId) as ItemRow[];
-  if (refund && rows.reduce((s, r) => s + r.amount, 0) < 0) rows = rows.map((r) => ({ ...r, amount: -r.amount }));
-  return { receipt, refund, match, rows, txn: txnState(sqlite, match.transaction_id) };
+  return { receipt, refund, match, rows: normalizedRows(sqlite, receiptId, refund), txn: txnState(sqlite, match.transaction_id) };
 }
 type Loaded = NonNullable<ReturnType<typeof load>>;
 
@@ -362,12 +376,15 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
         legs: saved.map((s, k) => ({ id: s.id, categoryId: s.category_id, amount: s.amount, note: s.note, rows: p.parts[k].items.map((i) => i.rowId) })),
       };
     }
-    // Results land in Review like Amazon splits, but a Review row that already exists, open or resolved, is somebody's and is left as it is.
-    const hasReview = !!sqlite.prepare('SELECT 1 FROM transaction_reviews WHERE transaction_id = ?').get(txn.id);
-    if (!hasReview) {
+    // Results land in Review like Amazon splits. A household member's row keeps its note and assignee (a resolved one is
+    // reopened); the split's own earlier item, closed by a refresh, is reopened and stays the split's to close.
+    const row = sqlite.prepare('SELECT status, reason, flagged_by, resolved_by, note FROM transaction_reviews WHERE transaction_id = ?').get(txn.id) as
+      { status: string; reason: string; flagged_by: number | null; resolved_by: number | null; note: string | null } | undefined;
+    const ownRow = !!row && row.reason === 'auto_low_confidence' && row.flagged_by === null && row.note === REVIEW_NOTE && (row.status === 'open' || row.resolved_by === null);
+    if (!row) {
       flagReview(sqlite, { txnId: txn.id, reason: 'auto_low_confidence', assigneeId: defaultAssigneeForTxn(sqlite, txn.id), note: REVIEW_NOTE });
-      made.flagged = true;
-    } else made.flagged = keep ? keep.flagged : false;
+    } else if (row.status === 'resolved') reopenReview(sqlite, txn.id);
+    made.flagged = !row || ownRow;
     sqlite.prepare('UPDATE receipt_matches SET split_kind = ?, split_json = ?, split_declined = 0 WHERE receipt_id = ?').run(made.kind, JSON.stringify(made), receiptId);
     return { ok: true, kind: made.kind };
   })();
@@ -438,10 +455,9 @@ export function itemCategory(sqlite: Database.Database, receiptId: number, rowId
  * model was thinking.
  */
 export async function resolveItemCategories(sqlite: Database.Database, receiptId: number, cfg: Vision | null, valid: () => boolean = () => true): Promise<boolean> {
-  const rows = sqlite.prepare(`
-    SELECT i.id, i.description, i.amount, i.category_id, i.category_source, r.store_name
-    FROM receipt_items i JOIN receipts r ON r.id = i.receipt_id WHERE i.receipt_id = ? AND i.amount > 0 ORDER BY i.position
-  `).all(receiptId) as { id: number; description: string; amount: number; category_id: number | null; category_source: string | null; store_name: string | null }[];
+  const head = sqlite.prepare('SELECT store_name, total, card_charge, is_refund FROM receipts WHERE id = ?').get(receiptId) as { store_name: string | null; total: number | null; card_charge: number | null; is_refund: number } | undefined;
+  if (!head) return true;
+  const rows = normalizedRows(sqlite, receiptId, isRefund(head)).filter((r) => r.amount > 0).map((r) => ({ ...r, store_name: head.store_name }));
   const remember = sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'remembered' WHERE id = ?");
   const open: typeof rows = [];
   for (const row of rows) {
@@ -521,7 +537,15 @@ export function autoSplitSoon(sqlite: Database.Database, receiptId: number): voi
       const now = p && p.parts.length > 1 ? JSON.stringify(legsOf(p.parts, p.sign).map((g) => [g.categoryId, g.amount, g.note]))
         : p ? JSON.stringify([[p.parts[0].categoryId]]) : null;
       const was = made.kind === 'split' ? JSON.stringify(made.legs!.map((g) => [g.categoryId, g.amount, g.note])) : JSON.stringify([[made.categoryId]]);
-      if (now === was) return;
+      if (now === was) {
+        // A reread or corrected line list gives the same allocation new row ids; keep learning pointed at them.
+        if (p) {
+          if (made.kind === 'category') made.rows = p.parts[0].items.map((i) => i.rowId);
+          else made.legs!.forEach((g, k) => { g.rows = p.parts[k].items.map((i) => i.rowId); });
+          sqlite.prepare('UPDATE receipt_matches SET split_json = ? WHERE receipt_id = ?').run(JSON.stringify(made), receiptId);
+        }
+        return;
+      }
       undoReceiptSplit(sqlite, receiptId);
     }
   }
@@ -539,10 +563,11 @@ export function sweepReceiptSplits(sqlite: Database.Database): void {
 /**
  * A person set the category of a part a receipt made (`splitId` names the leg; null is the whole
  * charge, which speaks for every item): the receipt rows that part was written from are remembered
- * for the store under the new category and carry it, whatever the part's note now says. A part given
- * the category it already had teaches nothing. Never throws.
+ * for the store under the new category and carry it, whatever the part's note now says. `was` is the
+ * category the part or charge carried just before the edit, so a part given the category it already had
+ * teaches nothing, and changing back teaches the change back. Never throws.
  */
-export function learnFromCorrection(sqlite: Database.Database, txnId: number, edits: { splitId: number | null; categoryId: number }[]): void {
+export function learnFromCorrection(sqlite: Database.Database, txnId: number, edits: { splitId: number | null; categoryId: number; was: number | null }[]): void {
   try {
     const m = sqlite.prepare('SELECT receipt_id, split_json FROM receipt_matches WHERE transaction_id = ? AND split_json IS NOT NULL').get(txnId) as { receipt_id: number; split_json: string } | undefined;
     if (!m) return;
@@ -555,7 +580,10 @@ export function learnFromCorrection(sqlite: Database.Database, txnId: number, ed
     sqlite.transaction(() => {
       for (const edit of edits) {
         for (const part of parts.filter((p) => edit.splitId === null || p.id === edit.splitId)) {
-          if (part.categoryId === edit.categoryId) continue;
+          const live = edit.splitId === null && part.id !== null
+            ? (sqlite.prepare('SELECT category_id AS c FROM transaction_splits WHERE id = ?').get(part.id) as { c: number } | undefined)?.c ?? null
+            : edit.was;
+          if (live === edit.categoryId) continue;
           for (const rowId of part.rows) {
             const r = row.get(rowId, m.receipt_id) as { id: number; description: string } | undefined;
             if (!r) continue;
