@@ -123,34 +123,65 @@ export type Parts = { categoryId: number; amount: number; items: SplitItem[] }[]
 
 /**
  * The split of one charge, in cents-exact dollars. `charge` is the positive amount paid (or refunded).
- * Returns null when the lines cannot account for it: what is left after the items, their discounts,
- * tax and tip is shared as a fee only when the receipt's own subtotal agrees with the items read.
+ * Returns null when the lines cannot account for it: the receipt's total must hold the items, fees,
+ * discounts, tax and (when it says so) the tip, and the charge must be that total, plus a tip the
+ * receipt has a line for, or a card payment for part of it. Only a part of the bill left for another
+ * tender is shared like tax; an unexplained remainder is never a fee.
  * Every shared amount goes out by category, so a cent of rounding lands on the largest category part.
  */
 export function computeParts(
   charge: number, lines: { items: (SplitItem & { categoryId: number })[]; couponsC: number },
-  receipt: { total: number | null; subtotal: number | null; tax: number | null; tip: number | null }, mode: TaxShare,
+  receipt: { total: number | null; subtotal: number | null; tax: number | null; tip: number | null; card_charge?: number | null }, mode: TaxShare,
 ): Parts | null {
   const { items, couponsC } = lines;
   if (!items.length) return null;
   const chargeC = cents(charge);
   const itemsC = items.reduce((s, i) => s + cents(i.net), 0);
-  const taxC = receipt.tax && receipt.tax > 0 ? cents(receipt.tax) : 0;
-  // A tip line reads 0 when it is blank, so a charge above the total on a receipt with a tip line is the tip.
-  let tipC = receipt.tip && receipt.tip > 0 ? cents(receipt.tip) : 0;
-  if (tipC === 0 && receipt.tip !== null && receipt.total !== null && chargeC > cents(receipt.total)) tipC = chargeC - cents(receipt.total);
-  const restC = chargeC - itemsC - couponsC - taxC - tipC;
-  if (Math.abs(restC) > 1) {
+  let taxC = receipt.tax && receipt.tax > 0 ? cents(receipt.tax) : 0;
+  const printedTipC = receipt.tip && receipt.tip > 0 ? cents(receipt.tip) : 0;
+  let tipC: number;
+  if (receipt.total === null) {
+    // Without a total there is no bill to reconcile; the subtotal must at least agree with the items.
+    tipC = printedTipC;
+    const restC = chargeC - itemsC - couponsC - taxC - tipC;
     const subC = receipt.subtotal === null ? null : cents(receipt.subtotal);
-    if (subC === null || (Math.abs(subC - itemsC) > 1 && Math.abs(subC - itemsC - couponsC) > 1)) return null;
+    if (Math.abs(restC) > 1 && (subC === null || (Math.abs(subC - itemsC) > 1 && Math.abs(subC - itemsC - couponsC) > 1))) return null;
+  } else {
+    // The bill first: the total holds the items, fees, discounts and tax, plus the tip when the receipt says so. Money
+    // beyond that is unexplained (never a fee), unless the receipt prints no tax and the gap is that tax.
+    const totalC = cents(receipt.total);
+    const gapC = totalC - itemsC - couponsC - taxC;
+    let includedC = 0;
+    if (printedTipC > 0 && Math.abs(gapC - printedTipC) <= 1) includedC = printedTipC;
+    else if (Math.abs(gapC) > 1) {
+      if (receipt.tax !== null || gapC < 0) return null;
+      taxC += gapC;
+    }
+    const paidC = receipt.card_charge === null || receipt.card_charge === undefined ? totalC : cents(receipt.card_charge);
+    if (paidC < totalC - 1) {
+      // A card payment for part of the bill: the part is shared like the whole.
+      if (Math.abs(chargeC - paidC) > 1) return null;
+      tipC = includedC;
+    } else {
+      // The tip actually paid: the one inside the total, or what the charge adds to it.
+      const extraC = chargeC - totalC;
+      if (includedC > 0) {
+        if (Math.abs(extraC) > 1) return null;
+        tipC = includedC;
+      } else if (Math.abs(extraC) <= 1) tipC = 0;
+      else if (extraC > 0 && receipt.tip !== null && (printedTipC === 0 || Math.abs(extraC - printedTipC) <= 1)) tipC = extraC;
+      else return null;
+    }
   }
+  const restC = chargeC - itemsC - couponsC - taxC - tipC;
 
   const marked = items.some((i) => i.taxed === true);
   const sharers = mode === 'taxed' && marked ? items.filter((i) => i.taxed === true) : items;
   const spread = (poolC: number, over: typeof items): Map<number, number> => {
     const base = new Map<number, number>();
     for (const i of over) base.set(i.categoryId, (base.get(i.categoryId) ?? 0) + cents(i.net));
-    const cats = [...base.keys()];
+    // In category order, so the cent a pool leaves goes to the same category whichever way the lines are listed.
+    const cats = [...base.keys()].sort((a, b) => a - b);
     const shares = allocateAmounts(poolC / 100, cats.map((c) => base.get(c)! / 100));
     return new Map(cats.map((c, k) => [c, cents(shares[k])]));
   };
@@ -188,13 +219,6 @@ export function chargeAgrees(r: ReceiptFacts, charge: number): boolean {
   if (paid === null) return false;
   if (Math.abs(charge - paid) <= EPS) return true;
   if (r.tip === null || charge <= paid) return false;
-  // The subtotal counts fee lines, so what the total holds beyond subtotal and tax is the tip or something unwritten. A tip that
-  // fills it is already in the total; one beside an empty remainder is a second tip; anything else cannot be told apart, so a
-  // person decides.
-  if (r.tip > 0 && r.subtotal !== null && r.total !== null) {
-    const slack = r.total - r.subtotal - (r.tax ?? 0);
-    if (Math.abs(slack) > EPS) return false;
-  }
   return r.tip > 0 ? Math.abs(charge - paid - r.tip) <= EPS : charge <= paid * TIP_ALLOWANCE + EPS;
 }
 
@@ -211,7 +235,12 @@ function txnState(sqlite: Database.Database, txnId: number): TxnState | null {
 
 interface MatchRow { transaction_id: number; created_at: string; split_kind: string | null; split_json: string | null; split_declined: number; split_unsupported: number }
 /** What a receipt wrote on a charge, as written (sanitized notes and saved ids included). */
-const memberKeys = (items: SplitItem[]): string[] => items.map((i) => `${itemKey(i.description)}:${cents(i.net)}`).sort();
+/**
+ * An item's identity across a reread: its whole printed name (SKU digits included, unlike the
+ * store-memory key), count and price. Which part holds it is compared by these, never by a display note.
+ */
+const memberKeys = (items: SplitItem[]): string[] =>
+  items.map((i) => `${i.description.trim().replace(/\s+/g, ' ').toLowerCase()}|${i.quantity}|${cents(i.net)}`).sort();
 
 interface Made {
   kind: 'split' | 'category';
@@ -484,7 +513,7 @@ export function itemCategory(sqlite: Database.Database, receiptId: number, rowId
 export async function resolveItemCategories(sqlite: Database.Database, receiptId: number, cfg: Vision | null, valid: () => boolean = () => true): Promise<boolean> {
   const head = sqlite.prepare('SELECT store_name, total, card_charge, is_refund FROM receipts WHERE id = ?').get(receiptId) as { store_name: string | null; total: number | null; card_charge: number | null; is_refund: number } | undefined;
   if (!head) return true;
-  const rows = normalizedRows(sqlite, receiptId, isRefund(head)).filter((r) => r.amount > 0).map((r) => ({ ...r, store_name: head.store_name }));
+  const rows = normalizedRows(sqlite, receiptId, isRefund(head)).filter((r) => r.amount > 0 && !FEE_LINE_RE.test(r.description)).map((r) => ({ ...r, store_name: head.store_name }));
   const remember = sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'remembered' WHERE id = ?");
   const open: typeof rows = [];
   for (const row of rows) {

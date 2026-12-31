@@ -10,7 +10,7 @@ import { resolveReview, openReviewAssignees, syncReviewNotification, ensureUncat
 import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
 import { learnFromCorrection, receiptEdited } from '../services/receiptSplit.js';
-import { chargeAccountChanged } from '../services/receiptMatch.js';
+import { chargeAccountChanged, reviewTakenOver } from '../services/receiptMatch.js';
 import { validateSplits, saveSplits, resolveLegMerchantId, type SplitInput } from '../services/splits.js';
 import { isValidYmd, likeEscape, clampInt } from '../utils/validate.js';
 
@@ -653,6 +653,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           .run();
         saveSplits(id, splits, merchantId);
         receiptEdited(sqlite, id);
+        reviewTakenOver(sqlite, id);
         resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
       })();
     } else if (categoryId) {
@@ -680,7 +681,10 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           .where(eq(transactions.id, id))
           .run();
         receiptEdited(sqlite, id);
-        if (catChanged) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+        if (catChanged) {
+          reviewTakenOver(sqlite, id);
+          resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+        }
       })();
     } else {
       // No category or splits change — just update other fields
@@ -755,7 +759,10 @@ router.patch('/:txnId/splits/:splitId', requirePermission('transactions.edit'), 
       db.update(transactionSplits).set(set).where(eq(transactionSplits.id, splitId)).run();
       receiptEdited(sqlite, txnId);
       // Confirming a leg's category is a user action → resolve any open review (atomically).
-      if (set.category_id !== undefined) resolveReview(sqlite, { txnId, resolvedBy: req.user!.userId });
+      if (set.category_id !== undefined) {
+        reviewTakenOver(sqlite, txnId);
+        resolveReview(sqlite, { txnId, resolvedBy: req.user!.userId });
+      }
     })();
     if (set.category_id !== undefined) checkBudgetExceededForMonths(sqlite, [parent[0].date.slice(0, 7)]);
     res.json({ data: { id: splitId } });
@@ -932,7 +939,10 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
         if (updates.categoryId) for (const id of ids) receiptEdited(sqlite, id);
         // A bulk category assignment resolves each row's open review (atomically).
         if (updates.categoryId) {
-          for (const id of ids) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+          for (const id of ids) {
+            reviewTakenOver(sqlite, id);
+            resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+          }
         }
       })();
     }

@@ -206,10 +206,10 @@ describe('how the charge is shared (the plan card\'s worked examples)', () => {
     // Lines: 10.00 supplies with its 2.00 discount; 10.00 groceries; a 3.00 whole-receipt coupon; tax 1.60; a 1.00 bag fee.
     // Items net 18.00; shared pool = 1.60 + 1.00 - 3.00 = -0.40 over the two items by their net (8 and 10).
     const r = receipt({
-      total: 17.6, subtotal: 15, tax: 1.6,
+      total: 17.6, subtotal: 16, tax: 1.6,
       lines: [
         { d: 'SHAMPOO', amount: 10, category: SUPPLIES }, { d: 'SHAMPOO COUPON', amount: -2 },
-        { d: 'CEREAL', amount: 10, category: GROCERIES }, { d: 'ORDER COUPON', amount: -3 },
+        { d: 'CEREAL', amount: 10, category: GROCERIES }, { d: 'BAG FEE', amount: 1 }, { d: 'ORDER COUPON', amount: -3 },
       ],
     });
     const t = charge(17.6);
@@ -619,7 +619,7 @@ describe('keeping a split current', () => {
     const r = receipt({ total: 25, subtotal: 20, tax: 2, tip: 3, cardCharge: 25, lines: twoParts });
     const t = charge(28);
     match(r, t);
-    expect(splitStatus(db, r).state).toBe('differs');
+    expect(splitStatus(db, r).state).toBe('unreconciled');
     expect(applyReceiptSplit(db, r)).toEqual({ ok: false, reason: 'not_ready' });
     expect(parts(t)).toEqual([]);
     const paid = charge(25);
@@ -648,7 +648,7 @@ describe('keeping a split current', () => {
     const r = receipt({ total: 26, subtotal: 20, tax: 2, tip: 3, cardCharge: 26, lines: twoParts });
     const over = charge(29);
     match(r, over);
-    expect(splitStatus(db, r).state).toBe('differs');
+    expect(splitStatus(db, r).state).toBe('unreconciled');
     expect(applyReceiptSplit(db, r)).toEqual({ ok: false, reason: 'not_ready' });
     unmatchReceipt(db, r);
 
@@ -681,7 +681,7 @@ describe('keeping a split current', () => {
     const included = receipt({ total: 26, subtotal: 21, tax: 2, tip: 3, cardCharge: 26, lines: [...twoParts, { d: 'SERVICE FEE', amount: 1 }] });
     const t2 = charge(29);
     match(included, t2);
-    expect(splitStatus(db, included).state).toBe('differs');
+    expect(splitStatus(db, included).state).toBe('unreconciled');
     unmatchReceipt(db, included);
     const t3 = charge(26);
     match(included, t3);
@@ -691,7 +691,23 @@ describe('keeping a split current', () => {
     const unwritten = receipt({ total: 26, subtotal: 20, tax: 2, tip: 3, cardCharge: 26, lines: twoParts });
     const t4 = charge(29);
     match(unwritten, t4);
-    expect(splitStatus(db, unwritten).state).toBe('differs');
+    expect(splitStatus(db, unwritten).state).toBe('unreconciled');
+    unmatchReceipt(db, unwritten);
+
+    // The same receipt posted at its own total: the $1 beyond subtotal, tax and tip is no fee line, so it is not split either.
+    const t5 = charge(26);
+    match(unwritten, t5);
+    expect(splitStatus(db, unwritten).state).toBe('unreconciled');
+    expect(applyReceiptSplit(db, unwritten)).toMatchObject({ ok: false });
+    expect(parts(t5)).toEqual([]);
+    unmatchReceipt(db, unwritten);
+
+    // A printed tip the card never paid: the 26 pre-tip charge shares the 2 tax and 4 fee over the taxed item only, and no tip.
+    const unpaid = receipt({ total: 26, subtotal: 24, tax: 2, tip: 3, lines: [{ d: 'DEODORANT', amount: 5, category: SUPPLIES, taxed: true }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES, taxed: false }, { d: 'SERVICE FEE', amount: 4 }] });
+    const t6 = charge(26);
+    match(unpaid, t6);
+    expect(applyReceiptSplit(db, unpaid)).toMatchObject({ ok: true });
+    expect(parts(t6).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 11], [GROCERIES, 15]]);
   });
 
   it('splits a receipt the built-in reader read with its fee above the subtotal, sharing the fee like tax', () => {
@@ -702,6 +718,25 @@ describe('keeping a split current', () => {
     match(r, t);
     expect(applyReceiptSplit(db, r)).toMatchObject({ ok: true });
     expect(parts(t).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 7.25], [GROCERIES, 21.75]]);
+  });
+
+  it('splits a receipt the built-in reader read with its fee below the subtotal, sharing the fee like tax and not asking the model about it', async () => {
+    const text = ['SAMPLE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 26.00', 'VISA ****4416 26.00'].join('\n');
+    const read = parseReceiptText(text);
+    expect(read.items.map((i) => [i.description, i.amount])).toEqual([['DEODORANT', 5], ['GROCERIES BAG', 15], ['SERVICE FEE', 4]]);
+    const cats = [SUPPLIES, GROCERIES, null];
+    const r = receipt({ total: read.total!, subtotal: read.subtotal, tax: read.tax, tip: read.tip, cardCharge: read.cardCharge, lines: read.items.map((i, k) => ({ d: i.description, amount: i.amount, category: cats[k] ?? undefined })) });
+    const t = charge(29);
+    match(r, t);
+    expect(splitStatus(db, r).state).toBe('ready');
+    expect(applyReceiptSplit(db, r)).toMatchObject({ ok: true });
+    expect(parts(t).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 7.25], [GROCERIES, 21.75]]);
+    // The same bill posted at its pre-tip total keeps the fee and tax but no tip.
+    unmatchReceipt(db, r);
+    const t2 = charge(26);
+    match(r, t2);
+    expect(applyReceiptSplit(db, r)).toMatchObject({ ok: true });
+    expect(parts(t2).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 6.5], [GROCERIES, 19.5]]);
   });
 
   it('keeps a receipt whose split was taken back for its tender under Needs you even with Split by item automatically off', async () => {
@@ -779,6 +814,49 @@ describe('keeping a split current', () => {
     autoSplitSoon(db, two);
     learnFromCorrection(db, t2, [{ splitId: legId(t2, SUPPLIES), categoryId: KIDS, was: SUPPLIES }]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_item_memory').get()).toEqual({ n: 0 });
+  });
+
+  it('tells two items apart that differ only in a SKU, and keeps a stable cent through a reread in the other order, with the switch On and Off', async () => {
+    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
+    const reread = (r: number, lines: [string, number][]): void => {
+      db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
+      lines.forEach(([d, c], i) => db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, category_id, category_source, source) VALUES (?, ?, ?, 5, ?, 'typed', 'builtin')").run(r, i, d, c));
+    };
+    const category = (r: number, d: string) => (db.prepare('SELECT category_id AS c FROM receipt_items WHERE receipt_id = ? AND description = ?').get(r, d) as { c: number }).c;
+    for (const auto of ['0', '1']) {
+      setConfig(db, SPLIT_AUTO_KEY, auto);
+      db.prepare('DELETE FROM receipt_item_memory').run();
+      // Two $5 lines that differ only by SKU digits swap categories: the legs may not relink to the other item.
+      const sku = receipt({ total: 11, tax: 1, lines: [{ d: 'DOG TREATS 100001', amount: 5, category: SUPPLIES }, { d: 'DOG TREATS 200002', amount: 5, category: GROCERIES }] });
+      const t1 = charge(11);
+      match(sku, t1);
+      expect(applyReceiptSplit(db, sku)).toMatchObject({ ok: true });
+      reread(sku, [['DOG TREATS 100001', GROCERIES], ['DOG TREATS 200002', SUPPLIES]]);
+      autoSplitSoon(db, sku);
+      if (auto === '1') await vi.waitFor(() => expect(parts(t1).length).toBe(2));
+      learnFromCorrection(db, t1, [{ splitId: legId(t1, SUPPLIES), categoryId: KIDS, was: SUPPLIES }]);
+      // Off: the old legs keep dead links and teach nothing. On: the remade split's SUPPLIES leg holds the 200002 line only.
+      if (auto === '0') {
+        expect([category(sku, 'DOG TREATS 100001'), category(sku, 'DOG TREATS 200002')]).toEqual([GROCERIES, SUPPLIES]);
+        expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_item_memory').get()).toEqual({ n: 0 });
+      } else {
+        expect([category(sku, 'DOG TREATS 100001'), category(sku, 'DOG TREATS 200002')]).toEqual([GROCERIES, KIDS]);
+      }
+      unmatchReceipt(db, sku);
+
+      // Two $5 lines of different categories share one cent of tax: listing them the other way round leaves the same legs and cents.
+      const cent = receipt({ total: 10.01, tax: 0.01, lines: [{ d: 'APPLES', amount: 5, category: SUPPLIES }, { d: 'PEARS', amount: 5, category: GROCERIES }] });
+      const t2 = charge(10.01);
+      match(cent, t2);
+      expect(applyReceiptSplit(db, cent)).toMatchObject({ ok: true });
+      const was = db.prepare('SELECT id, category_id AS c, amount AS a FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t2);
+      reread(cent, [['PEARS', GROCERIES], ['APPLES', SUPPLIES]]);
+      autoSplitSoon(db, cent);
+      expect(db.prepare('SELECT id, category_id AS c, amount AS a FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t2)).toEqual(was);
+      learnFromCorrection(db, t2, [{ splitId: legId(t2, GROCERIES), categoryId: KIDS, was: GROCERIES }]);
+      expect([category(cent, 'APPLES'), category(cent, 'PEARS')]).toEqual([SUPPLIES, KIDS]);
+      unmatchReceipt(db, cent);
+    }
   });
 
   it('keeps a reassigned Review item the household\'s through Unmatch and picking the same charge again', async () => {

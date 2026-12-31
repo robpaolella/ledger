@@ -317,4 +317,33 @@ describe('a person\'s edits through the routes', () => {
     expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
     expect(reviewOf(t).status).toBe('open');
   });
+
+  it.each([
+    ['a whole-charge category pick', (t: number) => call('editor', 'PUT', `/api/transactions/${t}`, { categoryId: supplies })],
+    ['a leg category pick', async (t: number) => call('editor', 'PATCH', `/api/transactions/${t}/splits/${legs(t)[0].id}`, { categoryId: groceries })],
+    ['a bulk category change', (t: number) => call('bulk', 'POST', '/api/transactions/bulk-update', { ids: [t], updates: { categoryId: supplies } })],
+  ])('leaves the Review item open after %s resolves it and the receipt\'s split replaces that pick, then Undo', async (_name, pick) => {
+    const { r, t } = await guessedCharge();
+    expect((await pick(t)).status).toBeLessThan(300);
+    expect(reviewOf(t).status).toBe('resolved');
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, { replace: true })).status).toBe(200);
+    expect(reviewOf(t).status).toBe('open');
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect(reviewOf(t).status).toBe('open');
+  });
+
+  it('leaves the Review item open after a rule applied to existing charges resolves a one-category receipt\'s item and the receipt\'s category replaces that pick, then Undo', async () => {
+    const r = receipt([{ d: 'CEREAL', amount: 10, category: groceries }, { d: 'MILK', amount: 10, category: groceries }]);
+    const t = charge(22, supplies);
+    sqlite.prepare('UPDATE transactions SET categorize_confidence = 0.6 WHERE id = ?').run(t);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    await vi.waitFor(() => expect(sqlite.prepare('SELECT split_kind AS k FROM receipt_matches WHERE receipt_id = ?').get(r)).toEqual({ k: 'category' }));
+    expect(reviewOf(t).status).toBe('open');
+    expect((await call('bulk', 'POST', '/api/category-rules', { matchType: 'contains', pattern: 'SAMPLE MART', categoryId: supplies, applyToExisting: true })).status).toBe(201);
+    expect(reviewOf(t).status).toBe('resolved');
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, { replace: true })).status).toBe(200);
+    expect(reviewOf(t).status).toBe('open');
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect(reviewOf(t).status).toBe('open');
+  });
 });
