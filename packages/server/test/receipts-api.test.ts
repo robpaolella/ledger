@@ -607,13 +607,12 @@ describe('optional local vision model', () => {
     expect(recoveredOverlap.asked).toBe(2);
     expect(recoveredOverlap.detail.items.map((i) => [i.amount, i.afterSubtotal])).toEqual([[5, false], [15, false], [4, false]]);
     expect(recoveredOverlap.detail.readError).toBeNull();
-    // Two distinct purchases of the same two items that follow each other across a join are not overlap when the receipt's own item count says four.
+    // Two purchases of the same two items across a join, a $40 subtotal and a printed count of four fit the repeated lines, but an unread item fits as well: the lines stay as the overlap leaves them and the read says some may be missing.
     const separate = await readAs(9, [['FEE MART', 'MILK 5.00', 'CHEESE 15.00'].join('\n'), ['MILK 5.00', 'CHEESE 15.00', 'SUBTOTAL 40.00', 'TAX 2.00', 'TOTAL 42.00', 'ITEMS SOLD: 4', 'VISA ****4242 42.00'].join('\n')]);
-    expect(separate.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['CHEESE', 15], ['MILK', 5], ['CHEESE', 15]]);
-    expect(separate.detail.readError).toBeNull();
-    expect(separate.asked).toBe(0);
-    // The same lines repeated with no item count are as likely an overlap that hides an unread $8 item: the lines stay as the overlap leaves them, the read says some may be missing, and no split is made.
-    const ambiguous = await readAs(300, [['FEE MART', 'MILK 5.00', 'BREAD 3.00'].join('\n'), ['MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'VISA ****4242 18.00'].join('\n')]);
+    expect(separate.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['CHEESE', 15]]);
+    expect(separate.detail.readError).toMatch(/may be missing/);
+    // The same lines repeated, with a printed count of four, hide two unread $4 items as well as they fit a second purchase: the lines stay, the read says some may be missing, and no split is made.
+    const ambiguous = await readAs(300, [['FEE MART', 'MILK 5.00', 'BREAD 3.00'].join('\n'), ['MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'ITEMS SOLD: 4', 'VISA ****4242 18.00'].join('\n')]);
     expect(ambiguous.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3]]);
     expect(ambiguous.detail.readError).toMatch(/may be missing/);
     const aisle = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Food', 'Dairy', 'Food: Dairy', 'expense')").run().lastInsertRowid);
@@ -626,6 +625,15 @@ describe('optional local vision model', () => {
     expect((await call('editor', 'POST', `/api/receipts/${ambiguousId}/match`, { transactionId: txn })).status).toBe(200);
     expect((await call('editor', 'POST', `/api/receipts/${ambiguousId}/split`, {})).status).toBe(409);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(txn)).toEqual({ n: 0 });
+    // With a vision model the second picture is read and the two unread $4 items come back beside the repeated lines, which are the receipt's once.
+    const countPictures: string[] = [];
+    const countRecovered = await readAs(500, [['FEE MART', 'MILK 5.00', 'BREAD 3.00'].join('\n'), ['MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'ITEMS SOLD: 4', 'VISA ****4242 18.00'].join('\n')],
+      [(body) => { countPictures.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }] }) }; },
+        (body) => { countPictures.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }, { description: 'BATTERIES', amount: 4 }, { description: 'TAPE', amount: 4 }] }) }; }]);
+    expect(countPictures).toHaveLength(2);
+    expect(countPictures[0]).not.toBe(countPictures[1]);
+    expect(countRecovered.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3], ['BATTERIES', 4], ['TAPE', 4]]);
+    expect(countRecovered.detail.readError).toBeNull();
     // A different fee of the same price is not the repeated one, whichever order the model lists them in.
     for (const order of [[{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }], [{ description: 'DELIVERY FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }]]) {
       const twoFees = await readAs(order[0].description === 'SERVICE FEE' ? 100 : 200, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],
