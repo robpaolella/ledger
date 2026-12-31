@@ -144,6 +144,17 @@ describe('Undo split and Unmatch while an earlier split is still held', () => {
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_split_unmatched WHERE transaction_id = ?').get(t)).toEqual({ n: 1 });
   });
 
+  it('explains that a category held for a charge cannot be moved, and that deleting the charge frees it', async () => {
+    const { r, t } = await heldSplit();
+    const held = Number(sqlite.prepare("INSERT INTO categories (type, group_name, sub_name, display_name, sort_order) VALUES ('expense', 'Fun', 'Held', 'Held', 97)").run().lastInsertRowid);
+    sqlite.prepare("INSERT INTO receipt_split_before (receipt_id, transaction_id, kind, category_id, amount) VALUES (?, ?, 'category', ?, 0)").run(r, t, held);
+    const res = await call('bulk', 'DELETE', `/api/categories/${held}`);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/holding 1 saved earlier category for a charge/);
+    expect(res.body.error).toMatch(/cannot be moved/);
+    expect(res.body.error).not.toMatch(/move them first/);
+  });
+
   it('gives no notice when nothing is held', async () => {
     const { r } = await splitCharge();
     const res = await call('editor', 'DELETE', `/api/receipts/${r}/split`);
@@ -297,7 +308,7 @@ describe('a person\'s edits through the routes', () => {
 
     const blocked = await call('bulk', 'DELETE', `/api/categories/${extra}`);
     expect(blocked.status).toBe(400);
-    expect(blocked.body.error).toMatch(/receipt/);
+    expect(blocked.body.error).toMatch(/Unmatching or undoing that receipt's split frees them/);
     expect((await call('bulk', 'POST', '/api/merchants/merge', { sourceId: shop, targetId: shop2 })).status).toBe(200);
     expect((await call('bulk', 'DELETE', `/api/merchants/${shop2}`)).status).toBe(200);
 

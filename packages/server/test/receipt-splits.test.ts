@@ -1426,7 +1426,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       expect(db.prepare('SELECT note FROM transactions WHERE id = ?').get(t)).toEqual({ note: 'bought for the school' });
     });
 
-    it('keeps both saved allocations when the household edits a charge that holds a pending record and a live replacement, through Undo and a restart', () => {
+    it('keeps both saved allocations when the household edits a charge that holds a pending record and a live replacement, through Undo and a recovery pass', () => {
       const x = replaced();
       const rows = savedRows(x.t);
       db.prepare('UPDATE transactions SET category_id = ? WHERE id = ?').run(SUPPLIES, x.t);

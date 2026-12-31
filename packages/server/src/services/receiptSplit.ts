@@ -558,7 +558,7 @@ export function undoReceiptSplit(sqlite: Database.Database, receiptId: number, o
     if (made && recoveryPending(sqlite, l.txn.id)) {
       sqlite.prepare('INSERT OR IGNORE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, ?)').run(receiptId, l.txn.id, l.match.split_json);
     } else if (made) restoreEarlier(sqlite, receiptId, l.txn, made, opts.userId ?? null);
-    // A charge an older Unmatch left pending keeps its saved rows through this receipt's own Undo and Unmatch until the next boot gives them back.
+    // A charge with a pending record keeps its saved rows through this receipt's own Undo and Unmatch: a restart gives them back only when recovery is retryable (recoveryRetryable); an unresolved hold keeps the charge and the rows as they are.
     sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ? AND transaction_id = ? AND NOT EXISTS (SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?)').run(receiptId, l.txn.id, l.txn.id);
     sqlite.prepare('UPDATE receipt_matches SET split_kind = NULL, split_json = NULL, split_declined = ? WHERE receipt_id = ?').run(opts.decline ? 1 : 0, receiptId);
     return !!made || !!opts.decline;
