@@ -83,6 +83,7 @@ beforeAll(async () => {
   app.use('/api/receipts', (await import('../src/routes/receipts.js')).default);
   app.use('/api/transactions', (await import('../src/routes/transactions.js')).default);
   app.use('/api/categories', (await import('../src/routes/categories.js')).default);
+  app.use('/api/reviews', (await import('../src/routes/reviews.js')).default);
   app.use('/api/category-rules', (await import('../src/routes/categoryRules.js')).default);
   app.use('/api/merchants', (await import('../src/routes/merchants.js')).default);
   app.use((await import('../src/middleware/errorHandler.js')).errorHandler);
@@ -267,5 +268,53 @@ describe('a person\'s edits through the routes', () => {
     expect((await call('bulk', 'DELETE', `/api/categories/${earlier}`)).status).toBe(200);
     expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
     expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: supplies });
+  });
+
+  const reviewOf = (t: number) => sqlite.prepare('SELECT status, assignee_id AS a FROM transaction_reviews WHERE transaction_id = ?').get(t) as { status: string; a: number | null };
+  // A charge that carries the bank's guessed category, which the split replaces and Undo puts back.
+  async function guessedCharge(): Promise<{ r: number; t: number }> {
+    const r = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }]);
+    const t = charge(22, groceries);
+    sqlite.prepare('UPDATE transactions SET categorize_confidence = 0.6 WHERE id = ?').run(t);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    await vi.waitFor(() => expect(sqlite.prepare('SELECT split_kind AS k FROM receipt_matches WHERE receipt_id = ?').get(r)).not.toEqual({ k: null }));
+    return { r, t };
+  }
+  const userId = (name: string): number => (sqlite.prepare('SELECT id FROM users WHERE username = ?').get(name) as { id: number }).id;
+
+  it('closes the split\'s own Review item on each Undo, however many times it is made again, through the routes', async () => {
+    const { r, t } = await guessedCharge();
+    expect(reviewOf(t).status).toBe('open');
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect(reviewOf(t).status).toBe('resolved');
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, {})).status).toBe(200);
+    expect(reviewOf(t).status).toBe('open');
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect(reviewOf(t).status).toBe('resolved');
+  });
+
+  it('keeps a Review item the household reassigned through Undo, a second split, Unmatch and picking the same charge again', async () => {
+    const { r, t } = await guessedCharge();
+    expect((await call('editor', 'PATCH', `/api/reviews/${t}`, { assigneeId: userId('bulk') })).status).toBe(200);
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, {})).status).toBe(200);
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect(reviewOf(t)).toEqual({ status: 'open', a: userId('bulk') });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, {})).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
+    sqlite.prepare('DELETE FROM receipt_match_rejections').run();
+    expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(200);
+    await vi.waitFor(() => expect(sqlite.prepare('SELECT split_kind AS k FROM receipt_matches WHERE receipt_id = ?').get(r)).not.toEqual({ k: null }));
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect(reviewOf(t)).toEqual({ status: 'open', a: userId('bulk') });
+  });
+
+  it('stops treating the Review item as the split\'s once a household member resolves it directly', async () => {
+    const { r, t } = await guessedCharge();
+    expect((await call('editor', 'POST', '/api/reviews/resolve', { transactionId: t })).status).toBe(200);
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, {})).status).toBe(200);
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect(reviewOf(t).status).toBe('open');
   });
 });

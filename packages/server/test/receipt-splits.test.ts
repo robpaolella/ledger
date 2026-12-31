@@ -38,6 +38,7 @@ import {
   SPLIT_AUTO_KEY, TAX_SHARE_KEY, applyReceiptSplit, autoSplitReceipt, computeParts, itemKey, learnFromCorrection, pickItemCategory,
   receiptEdited, splitStatus, sweepReceiptSplits, undoReceiptSplit, type SplitItem,
 } from '../src/services/receiptSplit.js';
+import { parseReceiptText } from '../src/services/receiptParser.js';
 import { setConfig } from '../src/services/appConfig.js';
 import { saveSplits } from '../src/services/splits.js';
 
@@ -665,17 +666,19 @@ describe('keeping a split current', () => {
     }
   });
 
-  it('tells a printed fee from a tip the total already holds: an additional tip is charged once, an included one never twice', () => {
-    const lines = (fee: number): Line[] => [...twoParts, { d: 'SERVICE FEE', amount: fee, category: GROCERIES }];
-    const extra = receipt({ total: 26, subtotal: 20, tax: 2, tip: 3, cardCharge: 26, lines: lines(4) });
+  it('tells a fee in the subtotal from a tip the total already holds, shares the fee like tax, and leaves an unwritten remainder to a person', () => {
+    // Fee 4 sits in the subtotal (24), so the total 26 holds no tip and $29 is the bill plus a second tip.
+    const extra = receipt({ total: 26, subtotal: 24, tax: 2, tip: 3, cardCharge: 26, lines: [...twoParts, { d: 'SERVICE FEE', amount: 4 }] });
     const t1 = charge(29);
     match(extra, t1);
     expect(splitStatus(db, extra).state).toBe('ready');
     expect(applyReceiptSplit(db, extra)).toMatchObject({ ok: true });
-    expect(sum(parts(t1).map((p) => p.a))).toBe(29);
+    // Tax, fee and tip go out by category over 5 and 15: the fee is not an item and has no category of its own.
+    expect(parts(t1).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 7.25], [GROCERIES, 21.75]]);
     unmatchReceipt(db, extra);
 
-    const included = receipt({ total: 26, subtotal: 20, tax: 2, tip: 3, cardCharge: 26, lines: lines(1) });
+    // Fee 1 in the subtotal (21): the 26 total already holds the 3 tip, so $29 counts it twice.
+    const included = receipt({ total: 26, subtotal: 21, tax: 2, tip: 3, cardCharge: 26, lines: [...twoParts, { d: 'SERVICE FEE', amount: 1 }] });
     const t2 = charge(29);
     match(included, t2);
     expect(splitStatus(db, included).state).toBe('differs');
@@ -683,6 +686,22 @@ describe('keeping a split current', () => {
     const t3 = charge(26);
     match(included, t3);
     expect(splitStatus(db, included).state).toBe('ready');
+
+    // A remainder the subtotal and tax leave unexplained cannot be told from a tip already paid, so a person decides.
+    const unwritten = receipt({ total: 26, subtotal: 20, tax: 2, tip: 3, cardCharge: 26, lines: twoParts });
+    const t4 = charge(29);
+    match(unwritten, t4);
+    expect(splitStatus(db, unwritten).state).toBe('differs');
+  });
+
+  it('splits a receipt the built-in reader read with its fee above the subtotal, sharing the fee like tax', () => {
+    const read = parseReceiptText(['SAMPLE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 26.00', 'VISA ****4416 26.00'].join('\n'));
+    const cats = [SUPPLIES, GROCERIES, GROCERIES];
+    const r = receipt({ total: read.total!, subtotal: read.subtotal, tax: read.tax, tip: read.tip, cardCharge: read.cardCharge, lines: read.items.map((i, k) => ({ d: i.description, amount: i.amount, category: cats[k] })) });
+    const t = charge(29);
+    match(r, t);
+    expect(applyReceiptSplit(db, r)).toMatchObject({ ok: true });
+    expect(parts(t).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 7.25], [GROCERIES, 21.75]]);
   });
 
   it('keeps a receipt whose split was taken back for its tender under Needs you even with Split by item automatically off', async () => {
@@ -700,6 +719,66 @@ describe('keeping a split current', () => {
     const plain = receipt({ total: 30, lines: twoParts });
     match(plain, charge(31));
     expect(stageOf(db, plain, { today: '2026-12-20' })).toEqual({ stage: 'matched', reason: null });
+  });
+
+  it('keeps a receipt under Needs you when taking back an unsupported split puts a person\'s own category back', async () => {
+    for (const auto of ['1', '0']) {
+      setConfig(db, SPLIT_AUTO_KEY, auto);
+      const r = receipt({ total: 22, tax: 2, lines: twoParts });
+      const t = charge(22, { category: KIDS });
+      match(r, t);
+      expect(applyReceiptSplit(db, r, { replace: true })).toMatchObject({ ok: true });
+      db.prepare('UPDATE receipts SET card_charge = 12 WHERE id = ?').run(r);
+      const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
+      autoSplitSoon(db, r);
+      expect(txn(t).c).toBe(KIDS);
+      expect(stageOf(db, r, { today: '2026-12-20' })).toEqual({ stage: 'needs', reason: 'split_differs' });
+      unmatchReceipt(db, r);
+    }
+  });
+
+  it('keeps the split\'s own Review item through an Undo that resolves it for a user, an explicit reapply and a second Undo', async () => {
+    const r = receipt({ total: 22, tax: 2, lines: twoParts });
+    const t = charge(22, { category: KIDS, confidence: 0.6 });
+    match(r, t);
+    await autoSplitReceipt(db, r);
+    undoReceiptSplit(db, r, { userId: 1 });
+    expect(applyReceiptSplit(db, r, { replace: true })).toMatchObject({ ok: true });
+    expect(reviewRow(t)).toMatchObject({ status: 'open' });
+    undoReceiptSplit(db, r, { userId: 1 });
+    expect(reviewRow(t)).toMatchObject({ status: 'resolved' });
+  });
+
+  it('reconnects two reversed lines of one category, and leaves legs alone when equally long names swap categories', async () => {
+    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
+    const reread = (r: number, lines: { d: string; c: number }[]): void => {
+      db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
+      lines.forEach((l, i) => db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, category_id, category_source, source) VALUES (?, ?, ?, 5, ?, 'typed', 'builtin')").run(r, i, l.d, l.c));
+    };
+    setConfig(db, SPLIT_AUTO_KEY, '0');
+    const one = receipt({ total: 22, tax: 2, lines: [{ d: 'APPLES', amount: 5, category: GROCERIES }, { d: 'PEARS', amount: 5, category: GROCERIES }, { d: 'DEODORANT', amount: 10, category: SUPPLIES }] });
+    const t1 = charge(22);
+    match(one, t1);
+    expect(applyReceiptSplit(db, one)).toMatchObject({ ok: true });
+    const legIds = db.prepare('SELECT id FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t1);
+    db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(one);
+    [['DEODORANT', 10, SUPPLIES], ['PEARS', 5, GROCERIES], ['APPLES', 5, GROCERIES]].forEach(([d, a, c], i) => db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, category_id, category_source, source) VALUES (?, ?, ?, ?, ?, 'typed', 'builtin')").run(one, i, d, a, c));
+    autoSplitSoon(db, one);
+    expect(db.prepare('SELECT id FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t1)).toEqual(legIds);
+    learnFromCorrection(db, t1, [{ splitId: legId(t1, GROCERIES), categoryId: KIDS, was: GROCERIES }]);
+    expect(db.prepare('SELECT item_key AS k FROM receipt_item_memory ORDER BY k').all()).toEqual([{ k: 'apples' }, { k: 'pears' }]);
+    db.prepare('DELETE FROM receipt_item_memory').run();
+
+    // Both names agree for far longer than a leg note keeps, so the note cannot tell the two items apart.
+    const long = 'LONG NAME '.repeat(40);
+    const two = receipt({ total: 11, tax: 1, lines: [{ d: `${long}ONE`, amount: 5, category: SUPPLIES }, { d: `${long}TWO`, amount: 5, category: GROCERIES }] });
+    const t2 = charge(11);
+    match(two, t2);
+    expect(applyReceiptSplit(db, two)).toMatchObject({ ok: true });
+    reread(two, [{ d: `${long}ONE`, c: GROCERIES }, { d: `${long}TWO`, c: SUPPLIES }]);
+    autoSplitSoon(db, two);
+    learnFromCorrection(db, t2, [{ splitId: legId(t2, SUPPLIES), categoryId: KIDS, was: SUPPLIES }]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_item_memory').get()).toEqual({ n: 0 });
   });
 
   it('keeps a reassigned Review item the household\'s through Unmatch and picking the same charge again', async () => {
