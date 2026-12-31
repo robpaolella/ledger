@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 
 /**
  * Migration: splitting a matched charge by its receipt's items. It adds five columns to receipt_matches,
- * one to receipt_items, two tables, three indexes and one trigger, and rewrites no existing row, so it
+ * one to receipt_items, three tables, three indexes and two triggers, and rewrites no existing row, so it
  * is safe on a fresh database, on a v1.0.2 upgrade and on one the earlier receipt migrations already
  * ran on, and a second boot is a no-op.
  *
@@ -26,13 +26,13 @@ import Database from 'better-sqlite3';
  *    receipt's claim on it.
  *
  * Rolling back to code from before this migration: that code's Unmatch deletes the match without
- * restoring the charge, so nothing here may delete a snapshot when only the match goes (a trigger on
- * receipt_matches once did, and lost a person's own earlier split). The rows are kept as they are,
- * with the receipt-made split left on the charge. While they stay, the older code's category delete
- * fails on the foreign key (a 500 that changes nothing), and so does deleting a category they name
- * by hand. To recover, upgrade again: the rows are still there, one per leg with its category,
- * merchant, amount and note, for a person to put back by hand, and they go when the receipt is
- * deleted or its charge is.
+ * restoring the charge, so a delete of a match that still holds a receipt-made split copies what it
+ * held into receipt_split_unmatched (the trigger below), and no snapshot is deleted when only the
+ * match goes. The older code's category delete fails on the foreign key to a kept snapshot while it
+ * stands (a 500 that changes nothing). On the next boot after the upgrade, recoverUnmatchedSplits
+ * (services/receiptSplit.ts) gives the charge what Unmatch would have: the earlier category or
+ * split returns if the charge still reads as the receipt wrote it, a charge a person edited is left
+ * alone, and the saved rows go. Deleting the charge or the receipt drops them with it.
  */
 function addColumn(sqlite: Database.Database, table: string, column: string, definition: string): void {
   const have = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
@@ -67,10 +67,23 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_receipt_split_before_receipt ON receipt_split_before(receipt_id);
     CREATE INDEX IF NOT EXISTS idx_receipt_split_before_category ON receipt_split_before(category_id);
     CREATE INDEX IF NOT EXISTS idx_receipt_split_before_merchant ON receipt_split_before(merchant_id);
+    CREATE TABLE IF NOT EXISTS receipt_split_unmatched (
+      receipt_id INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+      transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+      split_json TEXT NOT NULL,
+      PRIMARY KEY (receipt_id, transaction_id)
+    );
     DROP TRIGGER IF EXISTS receipt_split_before_cleanup;
+    CREATE TRIGGER IF NOT EXISTS receipt_split_unmatched_keep BEFORE DELETE ON receipt_matches
+    WHEN OLD.split_json IS NOT NULL AND EXISTS (SELECT 1 FROM transactions WHERE id = OLD.transaction_id) AND EXISTS (SELECT 1 FROM receipts WHERE id = OLD.receipt_id)
+    BEGIN
+      INSERT OR REPLACE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (OLD.receipt_id, OLD.transaction_id, OLD.split_json);
+    END;
     CREATE TRIGGER IF NOT EXISTS receipt_split_before_charge_deleted BEFORE DELETE ON transactions
     BEGIN
-      DELETE FROM receipt_split_before WHERE receipt_id IN (SELECT receipt_id FROM receipt_matches WHERE transaction_id = OLD.id);
+      DELETE FROM receipt_split_before WHERE receipt_id IN (
+        SELECT receipt_id FROM receipt_matches WHERE transaction_id = OLD.id
+        UNION SELECT receipt_id FROM receipt_split_unmatched WHERE transaction_id = OLD.id);
     END;
   `);
 }

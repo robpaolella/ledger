@@ -471,6 +471,41 @@ function closeOwnReview(sqlite: Database.Database, txnId: number, userId: number
   if (own) resolveReview(sqlite, { txnId, resolvedBy: userId });
 }
 
+/** Put back the category or split the charge had before the receipt wrote its own, when the charge still reads as the receipt wrote it and the earlier legs still add up to it. */
+function restoreEarlier(sqlite: Database.Database, receiptId: number, txn: TxnState, made: Made, userId: number | null): void {
+  if (!untouched(txn, made)) return;
+  const id = txn.id;
+  const was = sqlite.prepare('SELECT kind, category_id, merchant_id, amount, note FROM receipt_split_before WHERE receipt_id = ? ORDER BY id').all(receiptId) as
+    { kind: 'category' | 'leg'; category_id: number; merchant_id: number | null; amount: number; note: string | null }[];
+  const legs = was.filter((w) => w.kind === 'leg');
+  if (legs.length && Math.abs(legs.reduce((s, w) => s + w.amount, 0) - txn.amount) > 0.01) return;
+  sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
+  sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = ? WHERE id = ?')
+    .run(was.find((w) => w.kind === 'category')?.category_id ?? null, made.before.confidence, made.before.source, id);
+  const insert = sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount, merchant_id, note) VALUES (?, ?, ?, ?, ?)');
+  for (const s of legs) insert.run(id, s.category_id, s.amount, s.merchant_id, s.note);
+  if (made.flagged) closeOwnReview(sqlite, id, userId);
+}
+
+/**
+ * Older code unmatches without restoring, and the database keeps what it was told to forget in
+ * receipt_split_unmatched (migrate-receipt-splits.ts). After an upgrade the charge gets what Unmatch
+ * would have given it: its earlier category or split back if it still reads as the receipt wrote it,
+ * and a charge a person has edited since is left as they left it. Either way the saved rows go.
+ */
+export function recoverUnmatchedSplits(sqlite: Database.Database): number {
+  const rows = sqlite.prepare('SELECT receipt_id, transaction_id, split_json FROM receipt_split_unmatched').all() as { receipt_id: number; transaction_id: number; split_json: string }[];
+  for (const r of rows) {
+    sqlite.transaction(() => {
+      const txn = txnState(sqlite, r.transaction_id);
+      if (txn) restoreEarlier(sqlite, r.receipt_id, txn, JSON.parse(r.split_json) as Made, null);
+      sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ?').run(r.receipt_id);
+      sqlite.prepare('DELETE FROM receipt_split_unmatched WHERE receipt_id = ? AND transaction_id = ?').run(r.receipt_id, r.transaction_id);
+    })();
+  }
+  return rows.length;
+}
+
 /**
  * Take back what the receipt made, if the charge still reads as it wrote it: the earlier category or
  * split returns and the Review item the split opened closes. A charge a person has since edited stays
@@ -482,20 +517,7 @@ export function undoReceiptSplit(sqlite: Database.Database, receiptId: number, o
     const l = load(sqlite, receiptId);
     if (!l || !l.txn) return false;
     const made: Made | null = l.match.split_json ? JSON.parse(l.match.split_json) : null;
-    if (made && untouched(l.txn, made)) {
-      const id = l.txn.id;
-      const was = sqlite.prepare('SELECT kind, category_id, merchant_id, amount, note FROM receipt_split_before WHERE receipt_id = ? ORDER BY id').all(receiptId) as
-        { kind: 'category' | 'leg'; category_id: number; merchant_id: number | null; amount: number; note: string | null }[];
-      const legs = was.filter((w) => w.kind === 'leg');
-      if (!legs.length || Math.abs(legs.reduce((s, w) => s + w.amount, 0) - l.txn.amount) <= 0.01) {
-        sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
-        sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = ? WHERE id = ?')
-          .run(was.find((w) => w.kind === 'category')?.category_id ?? null, made.before.confidence, made.before.source, id);
-        const insert = sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount, merchant_id, note) VALUES (?, ?, ?, ?, ?)');
-        for (const s of legs) insert.run(id, s.category_id, s.amount, s.merchant_id, s.note);
-        if (made.flagged) closeOwnReview(sqlite, id, opts.userId ?? null);
-      }
-    }
+    if (made) restoreEarlier(sqlite, receiptId, l.txn, made, opts.userId ?? null);
     sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ?').run(receiptId);
     sqlite.prepare('UPDATE receipt_matches SET split_kind = NULL, split_json = NULL, split_declined = ? WHERE receipt_id = ?').run(opts.decline ? 1 : 0, receiptId);
     return !!made || !!opts.decline;

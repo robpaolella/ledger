@@ -52,6 +52,7 @@ import {
 import { migrateContributions } from './migrate-contributions.js';
 import { migrateReceipts } from './migrate-receipts.js';
 import { migrateReceiptSplits } from './migrate-receipt-splits.js';
+import { recoverUnmatchedSplits } from '../services/receiptSplit.js';
 import { migrateReceiptMatching } from './migrate-receipt-matching.js';
 
 export function runMigrations(sqlite: Database.Database, options: MigrationOptions = {}): void {
@@ -98,6 +99,7 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   migrateReceipts(sqlite);              // receipts + files/fields/items/links + hand-added card numbers (additive)
   migrateReceiptMatching(sqlite);       // learned card numbers (receipt_card_evidence), brand/wallet, undone pairs; after receipts
   migrateReceiptSplits(sqlite);         // item memory + what a receipt split made; after receipt matching
+  recoverUnmatchedSplits(sqlite);       // gives back what an older Unmatch left on a charge, once, before anything can match again
   migrateContributions(sqlite);         // contribution_setups (+ accounts): tracked Transfers categories; before the category folds below
 
   // Backfill/refresh transfer links on boot: cheap (bucketed by amount) and
