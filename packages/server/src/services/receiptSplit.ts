@@ -84,7 +84,7 @@ export interface SplitItem {
   categorySource: 'remembered' | 'ai' | 'typed' | null;
 }
 /** What the lines of a receipt come to: its items, and the cents of discounts that belong to no item. */
-export interface Lines { items: SplitItem[]; couponsC: number }
+export interface Lines { items: SplitItem[]; couponsC: number; /** The part of couponsC that is printed fees, which a subtotal may or may not count. */ feesC: number }
 
 const cents = (n: number): number => Math.round(n * 100);
 
@@ -99,9 +99,10 @@ const legNote = (items: SplitItem[]): string =>
 export function readLines(sqlite: Database.Database, receipt: ReceiptFacts, rows: ItemRow[]): Lines {
   const items: SplitItem[] = [];
   let couponsC = 0;
+  let feesC = 0;
   for (const row of rows) {
     // A printed fee belongs to no item, whether the receipt lists it above its subtotal or below it, so it is shared like tax.
-    if (row.amount > 0 && FEE_LINE_RE.test(row.description)) couponsC += cents(row.amount);
+    if (row.amount > 0 && FEE_LINE_RE.test(row.description)) { couponsC += cents(row.amount); feesC += cents(row.amount); }
     else if (row.amount > 0) {
       const mem = row.category_source === 'typed' ? null : remembered(sqlite, receipt.store_name, row.description);
       items.push({
@@ -116,7 +117,7 @@ export function readLines(sqlite: Database.Database, receipt: ReceiptFacts, rows
   }
   const kept = items.filter((i) => i.net > 0);
   for (const gone of items.filter((i) => i.net <= 0)) couponsC += cents(gone.net);
-  return { items: kept, couponsC };
+  return { items: kept, couponsC, feesC };
 }
 
 export type Parts = { categoryId: number; amount: number; items: SplitItem[] }[];
@@ -130,10 +131,10 @@ export type Parts = { categoryId: number; amount: number; items: SplitItem[] }[]
  * Every shared amount goes out by category, so a cent of rounding lands on the largest category part.
  */
 export function computeParts(
-  charge: number, lines: { items: (SplitItem & { categoryId: number })[]; couponsC: number },
+  charge: number, lines: { items: (SplitItem & { categoryId: number })[]; couponsC: number; feesC?: number },
   receipt: { total: number | null; subtotal: number | null; tax: number | null; tip: number | null; card_charge?: number | null }, mode: TaxShare,
 ): Parts | null {
-  const { items, couponsC } = lines;
+  const { items, couponsC, feesC = 0 } = lines;
   if (!items.length) return null;
   const chargeC = cents(charge);
   const itemsC = items.reduce((s, i) => s + cents(i.net), 0);
@@ -154,10 +155,11 @@ export function computeParts(
     let includedC = 0;
     if (printedTipC > 0 && Math.abs(gapC - printedTipC) <= 1) includedC = printedTipC;
     else if (Math.abs(gapC) > 1) {
-      // An unprinted tax is inferred only when the merchandise subtotal agrees with the lines read; otherwise lines are missing.
+      // An unprinted tax is inferred only with evidence the merchandise is all there: a printed subtotal that equals the items less
+      // discounts (a fee may sit above or below it, so fees are left out), and no printed tip whose share of the gap is unknowable.
       const subC = receipt.subtotal === null ? null : cents(receipt.subtotal);
-      const linesAgree = subC === null || Math.abs(subC - itemsC) <= 1 || Math.abs(subC - itemsC - couponsC) <= 1;
-      if (receipt.tax !== null || gapC < 0 || !linesAgree) return null;
+      const linesAgree = subC !== null && Math.abs(subC - itemsC - (couponsC - feesC)) <= 1;
+      if (receipt.tax !== null || gapC < 0 || !linesAgree || printedTipC > 0) return null;
       taxC += gapC;
     }
     const paidC = receipt.card_charge === null || receipt.card_charge === undefined ? totalC : cents(receipt.card_charge);
@@ -337,14 +339,14 @@ const tenderSupported = (l: Loaded & { txn: TxnState }): boolean => l.txn.amount
 
 /**
  * A charge a receipt can still explain: its tender agrees and the lines read add up to the bill (items, fees, tax and the tip paid).
- * Categories play no part, so a category-only change never fails it. A receipt with no items left explains nothing and is left to the status.
+ * Categories play no part, so a category-only change never fails it. A receipt with no items left explains nothing.
  */
 function chargeSupported(sqlite: Database.Database, l: Loaded & { txn: TxnState }): boolean {
   if (!tenderSupported(l)) return false;
   const lines = readLines(sqlite, l.receipt, l.rows);
-  if (!lines.items.length) return true;
+  if (!lines.items.length) return false;
   const probe = lines.items.map((i) => ({ ...i, categoryId: 0 }));
-  return computeParts(Math.abs(l.txn.amount), { items: probe, couponsC: lines.couponsC }, l.receipt, 'all') !== null;
+  return computeParts(Math.abs(l.txn.amount), { items: probe, couponsC: lines.couponsC, feesC: lines.feesC }, l.receipt, 'all') !== null;
 }
 
 /** The split the loaded receipt makes on its charge, or null while an item has no category or the lines do not account for the charge. */
@@ -352,7 +354,7 @@ function plan(sqlite: Database.Database, l: Loaded & { txn: TxnState }): { parts
   if (!tenderSupported(l)) return null;
   const lines = readLines(sqlite, l.receipt, l.rows);
   if (!lines.items.length || lines.items.some((i) => i.categoryId === null)) return null;
-  const parts = computeParts(Math.abs(l.txn.amount), { items: lines.items as (SplitItem & { categoryId: number })[], couponsC: lines.couponsC }, l.receipt, taxShareMode(sqlite));
+  const parts = computeParts(Math.abs(l.txn.amount), { items: lines.items as (SplitItem & { categoryId: number })[], couponsC: lines.couponsC, feesC: lines.feesC }, l.receipt, taxShareMode(sqlite));
   return parts && { parts, sign: l.txn.amount < 0 ? -1 : 1 };
 }
 

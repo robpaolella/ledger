@@ -723,6 +723,39 @@ describe('keeping a split current', () => {
     expect(parts(t).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 12], [GROCERIES, 15]]);
   });
 
+  it('leaves a bill with no printed tax to a person unless the merchandise subtotal is there and no printed tip hides in the gap', async () => {
+    const two = [{ d: 'DEODORANT', amount: 5, category: SUPPLIES, taxed: true }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES, taxed: false }];
+    // A $4 item the reader missed, then a printed $24 subtotal and a $4 fee below it: the fee cannot stand in for the item.
+    const masked = receipt({ total: 30, subtotal: 24, lines: [...two, { d: 'SERVICE FEE', amount: 4 }] });
+    const t1 = charge(30);
+    match(masked, t1);
+    expect(splitStatus(db, masked).state).toBe('unreconciled');
+    expect(applyReceiptSplit(db, masked)).toMatchObject({ ok: false });
+    await autoSplitReceipt(db, masked);
+    expect(parts(t1)).toEqual([]);
+    // No subtotal at all: nothing shows the lines are complete.
+    const bare = receipt({ total: 27, lines: two });
+    const t2 = charge(27);
+    match(bare, t2);
+    expect(splitStatus(db, bare).state).toBe('unreconciled');
+    expect(applyReceiptSplit(db, bare)).toMatchObject({ ok: false });
+    await autoSplitReceipt(db, bare);
+    expect(parts(t2)).toEqual([]);
+    // A printed tip and no tax line: the $6 beyond the subtotal may or may not hold the tip.
+    const tipped = receipt({ total: 26, subtotal: 20, tip: 3, lines: two });
+    const t3 = charge(26);
+    match(tipped, t3);
+    expect(splitStatus(db, tipped).state).toBe('unreconciled');
+    expect(applyReceiptSplit(db, tipped)).toMatchObject({ ok: false });
+    await autoSplitReceipt(db, tipped);
+    expect(parts(t3)).toEqual([]);
+    // Controls: the subtotal agrees (a fee outside it is left out of the sum), so the whole gap is tax.
+    const fee = receipt({ total: 31, subtotal: 20, lines: [...two, { d: 'SERVICE FEE', amount: 4 }] });
+    const t4 = charge(31);
+    match(fee, t4);
+    expect(splitStatus(db, fee).state).toBe('ready');
+  });
+
   it('splits a receipt the built-in reader read with its fee above the subtotal, sharing the fee like tax', () => {
     const read = parseReceiptText(['SAMPLE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 26.00', 'VISA ****4416 26.00'].join('\n'));
     const cats = [SUPPLIES, GROCERIES, GROCERIES];

@@ -11,6 +11,8 @@ export interface ParsedItem {
   amount: number;
   /** true/false when the receipt marks the line, null when it marks none. */
   taxed: boolean | null;
+  /** A fee printed below the subtotal: part of the bill, but not of the subtotal the item lines add up to. */
+  afterSubtotal?: boolean;
 }
 
 /** card: one bank card payment; cash: cash only; other: gift card or store credit only; split: several payments, or a bank card beside a gift or cash payment without its own amount, which one is whose is left to a person. */
@@ -816,7 +818,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   // can share it like tax (a fee above the subtotal is already an item line).
   if (subtotalAt >= 0) {
     const end = Math.min(totalAt >= 0 ? totalAt : lines.length, paymentStart >= 0 ? paymentStart : lines.length);
-    out.items.push(...parseItems(lines.slice(subtotalAt + 1, end), end).filter((i) => i.amount > 0 && FEE_LINE_RE.test(i.description)));
+    out.items.push(...parseItems(lines.slice(subtotalAt + 1, end), end).filter((i) => i.amount > 0 && FEE_LINE_RE.test(i.description)).map((i) => ({ ...i, afterSubtotal: true })));
   }
   return out;
 }

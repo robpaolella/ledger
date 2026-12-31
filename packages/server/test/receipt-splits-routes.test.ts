@@ -377,4 +377,46 @@ describe('a person\'s edits through the routes', () => {
       await call('editor', 'PUT', '/api/receipts/settings', { splitAuto: true });
     }
   });
+
+  it('takes a split back when a correction clears every item with automatic splitting off, keeping a person\'s earlier category and hand edits apart', async () => {
+    expect((await call('editor', 'PUT', '/api/receipts/settings', { splitAuto: false })).status).toBe(200);
+    try {
+      const lines = [{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }];
+      const clear = async (r: number) => { expect((await call('editor', 'PATCH', `/api/receipts/${r}`, { items: [] })).status).toBe(200); };
+      // No earlier allocation: the legs go and the receipt is under Needs you.
+      const a = receipt(lines);
+      const t1 = charge();
+      await call('editor', 'POST', `/api/receipts/${a}/match`, { transactionId: t1 });
+      expect((await call('editor', 'POST', `/api/receipts/${a}/split`, {})).status).toBe(200);
+      expect(legs(t1)).toHaveLength(2);
+      await clear(a);
+      expect(legs(t1)).toEqual([]);
+      expect((await call('editor', 'GET', `/api/receipts/${a}`)).body.data).toMatchObject({ stage: 'needs', reason: 'split_differs' });
+      // A person's earlier category comes back.
+      const b = receipt(lines);
+      const t2 = charge(22, groceries);
+      await call('editor', 'POST', `/api/receipts/${b}/match`, { transactionId: t2 });
+      expect((await call('editor', 'POST', `/api/receipts/${b}/split`, { replace: true })).status).toBe(200);
+      await clear(b);
+      expect(legs(t2)).toEqual([]);
+      expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t2)).toEqual({ c: groceries });
+      expect((await call('editor', 'GET', `/api/receipts/${b}`)).body.data).toMatchObject({ stage: 'needs', reason: 'split_differs' });
+      // A hand edit of the split is the person's: clearing the items leaves it.
+      const c = receipt(lines);
+      const t3 = charge();
+      await call('editor', 'POST', `/api/receipts/${c}/match`, { transactionId: t3 });
+      expect((await call('editor', 'POST', `/api/receipts/${c}/split`, {})).status).toBe(200);
+      expect((await call('editor', 'PATCH', `/api/transactions/${t3}/splits/${legs(t3)[0].id}`, { categoryId: groceries })).status).toBe(200);
+      await clear(c);
+      expect(legs(t3)).toHaveLength(2);
+      // A matched receipt that never had a split, cleared, is not held for one.
+      const d = receipt(lines);
+      const t4 = charge();
+      await call('editor', 'POST', `/api/receipts/${d}/match`, { transactionId: t4 });
+      await clear(d);
+      expect((await call('editor', 'GET', `/api/receipts/${d}`)).body.data.stage).toBe('matched');
+    } finally {
+      await call('editor', 'PUT', '/api/receipts/settings', { splitAuto: true });
+    }
+  });
 });

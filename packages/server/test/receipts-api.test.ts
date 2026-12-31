@@ -552,6 +552,30 @@ describe('optional local vision model', () => {
     sqlite.prepare("DELETE FROM receipt_item_memory WHERE store_key = 'fee mart'").run();
   });
 
+  it('on a photo, asks the vision model again only when the lines really fall short of the subtotal, whichever side of it a fee is printed', async () => {
+    const { readReceipt } = await import('../src/services/receiptReader.js');
+    await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' });
+    const visionRequests = () => (asked as { messages: { images?: string[] }[] }[]).filter((b) => b.messages[1]?.images?.length).length;
+    const readAs = async (seed: number, text: string): Promise<{ detail: Detail; asked: number }> => {
+      const up = await post('editor', [{ name: `fees${seed}.png`, data: await sharp(fixture('target-clean.png')).extend({ top: 40 + seed, background: '#ffffff' }).png().toBuffer() }]);
+      const id = up.body.data.receipts[0].id;
+      await waitForReads();
+      replies = [];
+      const before = visionRequests();
+      await readReceipt(sqlite, id, { ocr: async () => text });
+      return { detail: (await call('viewer', 'GET', `/api/receipts/${id}`)).body.data, asked: visionRequests() - before };
+    };
+    // Fees on both sides of the subtotal: 20 + 1 above it make 21, and the 4 below it is on the bill only.
+    const both = await readAs(1, ['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 1.00', 'SUBTOTAL 21.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 27.00', 'VISA ****4242 27.00'].join('\n'));
+    expect(both.detail.items.map((i) => i.amount)).toEqual([5, 15, 1, 4]);
+    expect(both.detail.readError).toBeNull();
+    expect(both.asked).toBe(0);
+    // The lines read are $4 short of the $24 subtotal, and the $4 fee below it must not hide that.
+    const short = await readAs(2, ['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'].join('\n'));
+    expect(short.asked).toBeGreaterThan(0);
+    expect(short.detail.readError).toMatch(/may be missing/);
+  });
+
   it('keeps the built-in result when the model fails or answers with junk', async () => {
     const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 12, background: '#ffffff' }).png().toBuffer();
     replies = [() => ({ status: 200, content: 'not json at all' })];
