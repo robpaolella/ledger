@@ -1119,6 +1119,36 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
     expect(db.prepare('SELECT category_id AS c, amount AS a, merchant_id AS m FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t)).toEqual([{ c: KIDS, a: 10, m: merchant }, { c: SUPPLIES, a: 12, m: null }]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before').get()).toEqual({ n: 0 });
   });
+
+  it('keeps what Undo would restore when older code unmatches without restoring, and drops it only with the charge or the receipt', () => {
+    const lines = [{ d: 'APPLES', amount: 8, category: GROCERIES }, { d: 'BREAD', amount: 12, category: GROCERIES }];
+    const r = receipt({ total: 22, tax: 2, lines });
+    const t = charge(22);
+    saveSplits(t, [{ categoryId: KIDS, amount: 10 }, { categoryId: SUPPLIES, amount: 12 }], null);
+    match(r, t);
+    applyReceiptSplit(db, r, { replace: true });
+    const kept = db.prepare('SELECT kind, category_id AS c, amount AS a FROM receipt_split_before WHERE receipt_id = ? ORDER BY id').all(r);
+    expect(kept).toEqual([{ kind: 'leg', c: KIDS, a: 10 }, { kind: 'leg', c: SUPPLIES, a: 12 }]);
+    // What Unmatch did before splits existed: the link goes, the charge is not touched.
+    db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
+    expect(db.prepare('SELECT kind, category_id AS c, amount AS a FROM receipt_split_before WHERE receipt_id = ? ORDER BY id').all(r)).toEqual(kept);
+    // The older code's category delete fails closed on the kept rows and changes nothing.
+    expect(() => db.prepare('DELETE FROM categories WHERE id = ?').run(KIDS)).toThrow(/FOREIGN KEY/);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM categories WHERE id = ?').get(KIDS)).toEqual({ n: 1 });
+
+    const r2 = receipt({ total: 22, tax: 2, lines });
+    const t2 = charge(22);
+    saveSplits(t2, [{ categoryId: KIDS, amount: 10 }, { categoryId: SUPPLIES, amount: 12 }], null);
+    match(r2, t2);
+    applyReceiptSplit(db, r2, { replace: true });
+    db.prepare('DELETE FROM transactions WHERE id = ?').run(t2);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE receipt_id = ?').get(r2)).toEqual({ n: 0 });
+
+    migrateReceiptSplits(db);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE receipt_id = ?').get(r)).toEqual({ n: 2 });
+    db.prepare('DELETE FROM receipts WHERE id = ?').run(r);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before').get()).toEqual({ n: 0 });
+  });
 });
 
 describe('the Review item a split opens', () => {

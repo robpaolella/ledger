@@ -1,9 +1,10 @@
 import Database from 'better-sqlite3';
 
 /**
- * Migration: splitting a matched charge by its receipt's items. Purely additive, so it is safe on a
- * fresh database, on a v1.0.2 upgrade and on one the earlier receipt migrations already ran on, and
- * a second boot is a no-op. Nothing existing is rewritten.
+ * Migration: splitting a matched charge by its receipt's items. It adds five columns to receipt_matches,
+ * one to receipt_items, two tables, three indexes and one trigger, and rewrites no existing row, so it
+ * is safe on a fresh database, on a v1.0.2 upgrade and on one the earlier receipt migrations already
+ * ran on, and a second boot is a no-op.
  *
  *  - receipt_item_memory: the category a person (or a reviewed split) gave an item at a store, so
  *    the same item at the same store is categorized without asking again. Both keys are the
@@ -21,7 +22,17 @@ import Database from 'better-sqlite3';
  *    charge had before the receipt replaced them, which Undo split and Unmatch put back. They are real
  *    rows, not JSON, so deleting a category or merchant they name is refused or repointed
  *    like any other reference instead of leaving a snapshot that can no longer be restored; they go
- *    with the match.
+ *    with the receipt, with the charge when it is deleted, and when Unmatch or a hand edit ends the
+ *    receipt's claim on it.
+ *
+ * Rolling back to code from before this migration: that code's Unmatch deletes the match without
+ * restoring the charge, so nothing here may delete a snapshot when only the match goes (a trigger on
+ * receipt_matches once did, and lost a person's own earlier split). The rows are kept as they are,
+ * with the receipt-made split left on the charge. While they stay, the older code's category delete
+ * fails on the foreign key (a 500 that changes nothing), and so does deleting a category they name
+ * by hand. To recover, upgrade again: the rows are still there, one per leg with its category,
+ * merchant, amount and note, for a person to put back by hand, and they go when the receipt is
+ * deleted or its charge is.
  */
 function addColumn(sqlite: Database.Database, table: string, column: string, definition: string): void {
   const have = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
@@ -56,9 +67,10 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_receipt_split_before_receipt ON receipt_split_before(receipt_id);
     CREATE INDEX IF NOT EXISTS idx_receipt_split_before_category ON receipt_split_before(category_id);
     CREATE INDEX IF NOT EXISTS idx_receipt_split_before_merchant ON receipt_split_before(merchant_id);
-    CREATE TRIGGER IF NOT EXISTS receipt_split_before_cleanup AFTER DELETE ON receipt_matches
+    DROP TRIGGER IF EXISTS receipt_split_before_cleanup;
+    CREATE TRIGGER IF NOT EXISTS receipt_split_before_charge_deleted BEFORE DELETE ON transactions
     BEGIN
-      DELETE FROM receipt_split_before WHERE receipt_id = OLD.receipt_id;
+      DELETE FROM receipt_split_before WHERE receipt_id IN (SELECT receipt_id FROM receipt_matches WHERE transaction_id = OLD.id);
     END;
   `);
 }
