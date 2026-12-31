@@ -111,6 +111,7 @@ router.post('/merge', requirePermission('transactions.bulk_edit'), (req: Request
       db.update(transactionSplits).set({ merchant_id: targetId }).where(eq(transactionSplits.merchant_id, sourceId)).run();
       // Everything else that references the source (no cascade on these FKs).
       sqlite.prepare('UPDATE category_feedback SET merchant_id = ? WHERE merchant_id = ?').run(targetId, sourceId);
+      sqlite.prepare('UPDATE receipt_split_before SET merchant_id = ? WHERE merchant_id = ?').run(targetId, sourceId);
       sqlite.prepare('UPDATE recurring_items SET merchant_id = ? WHERE merchant_id = ?').run(targetId, sourceId);
       // Alias bookkeeping — all of it BEFORE the source row goes, or ON DELETE
       // CASCADE takes the rows with it.
@@ -160,6 +161,7 @@ router.delete('/:id', requirePermission('transactions.bulk_edit'), (req: Request
       // Unlink split legs too (they'd otherwise dangle / block the FK delete).
       db.update(transactionSplits).set({ merchant_id: null }).where(eq(transactionSplits.merchant_id, id)).run();
       sqlite.prepare('UPDATE category_feedback SET merchant_id = NULL WHERE merchant_id = ?').run(id);
+      sqlite.prepare('UPDATE receipt_split_before SET merchant_id = NULL WHERE merchant_id = ?').run(id);
       sqlite.prepare('UPDATE recurring_items SET merchant_id = NULL WHERE merchant_id = ?').run(id);
       // Drop any merchant rule pointing at this id so it doesn't dangle.
       sqlite.prepare("DELETE FROM category_rules WHERE match_type = 'merchant' AND pattern = ?").run(String(id));

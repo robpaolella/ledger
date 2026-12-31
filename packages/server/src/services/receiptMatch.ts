@@ -9,13 +9,14 @@ import { aiDigitsOnly, cardClue, loadCardBook, recordEvidence, type CardBook, ty
  *
  * A charge is a candidate when it is dated from one day before to five days after the receipt and
  * equals what the card paid to the cent (the card's tender line when several payments were used,
- * else the total). A receipt attaches by itself only when exactly one charge agrees on amount and
- * date plus the card (digits match) or the store, nothing contradicts it (only a conflicting card
- * does), no other charge is as good, and no other waiting receipt fits that charge as well. Never
- * on amount alone. Everything else is a suggestion for a person.
+ * else the total). Matching is manual first: Ledger ranks the candidates and suggests the likely
+ * charge, and a receipt attaches only when a person picks it. Automatic attachment is switched off.
  *
- * Matching writes a link and the card evidence only. It never changes a category or split, so
- * undoing a match here puts nothing back; the snapshot in before_json is for the splitting step.
+ * Matching writes a link and the card evidence only; it never changes a category or split. The
+ * splitting step (receiptSplit.ts) does, and it owns taking its own work back: Unmatch calls
+ * undoReceiptSplit, which restores what the charge had before from the receipt_split_before rows
+ * (written when the split replaced it) if the charge still reads as the receipt wrote it, and
+ * leaves a charge a person has edited alone. before_json, written at attach, is not read back.
  */
 
 export const MATCH_AUTO_KEY = 'receipts.match_auto';
@@ -444,8 +445,13 @@ function openedReview(sqlite: Database.Database, receiptId: number, txnId: numbe
   `).get(receiptId, txnId);
 }
 
+/** A person acting on the Review item ends the receipt's ownership of it, whether the match or the split opened it. */
 export function reviewTakenOver(sqlite: Database.Database, txnId: number): void {
-  sqlite.prepare('UPDATE receipt_matches SET review_opened = 0 WHERE transaction_id = ?').run(txnId);
+  sqlite.prepare(`
+    UPDATE receipt_matches SET review_opened = 0,
+      split_json = CASE WHEN split_json IS NULL THEN NULL ELSE json_set(split_json, '$.flagged', json('false')) END
+    WHERE transaction_id = ?
+  `).run(txnId);
 }
 
 function closeReceiptReview(sqlite: Database.Database, receiptId: number, txnId: number, userId: number | null): void {

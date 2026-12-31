@@ -9,9 +9,14 @@ import Database from 'better-sqlite3';
  *    the same item at the same store is categorized without asking again. Both keys are the
  *    normalized spellings in services/receiptSplit.ts.
  *  - receipt_matches.split_kind / split_json: what the receipt made on the charge ('split' with its
- *    legs, or 'category' with the one category it set), kept so Unmatch removes exactly that and a
- *    later hand edit is recognized and left alone. split_declined: the person undid the split, so it
- *    is not made again by itself.
+ *    legs as written, or 'category' with the one category it set), kept so Unmatch removes exactly
+ *    that and a later hand edit is recognized and left alone. split_declined: the person undid the
+ *    split, so it is not made again by itself.
+ *  - receipt_split_before: the category (one 'category' row) or split legs (one 'leg' row each) the
+ *    charge had before the receipt replaced them, which Undo split and Unmatch put back. They are real
+ *    rows, not JSON, so deleting a category or merchant they name is refused or repointed
+ *    like any other reference instead of leaving a snapshot that can no longer be restored; they go
+ *    with the match.
  */
 function addColumn(sqlite: Database.Database, table: string, column: string, definition: string): void {
   const have = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
@@ -30,5 +35,22 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (store_key, item_key)
     );
+
+    CREATE TABLE IF NOT EXISTS receipt_split_before (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      receipt_id INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('category', 'leg')),
+      category_id INTEGER NOT NULL REFERENCES categories(id),
+      merchant_id INTEGER REFERENCES merchants(id),
+      amount REAL NOT NULL DEFAULT 0,
+      note TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_receipt_split_before_receipt ON receipt_split_before(receipt_id);
+    CREATE INDEX IF NOT EXISTS idx_receipt_split_before_category ON receipt_split_before(category_id);
+    CREATE INDEX IF NOT EXISTS idx_receipt_split_before_merchant ON receipt_split_before(merchant_id);
+    CREATE TRIGGER IF NOT EXISTS receipt_split_before_cleanup AFTER DELETE ON receipt_matches
+    BEGIN
+      DELETE FROM receipt_split_before WHERE receipt_id = OLD.receipt_id;
+    END;
   `);
 }

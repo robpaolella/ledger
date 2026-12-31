@@ -47,7 +47,16 @@ function receipt(lines: { d: string; amount: number; category?: number }[], stor
 const charge = (amount = 22, category: number | null = null): number =>
   Number(sqlite.prepare('INSERT INTO transactions (account_id, date, description, bank_description, amount, category_id, categorize_confidence) VALUES (?, ?, ?, ?, ?, ?, NULL)')
     .run(account, '2026-12-19', 'SAMPLE MART', 'SAMPLE MART', amount, category).lastInsertRowid);
-const legs = (t: number) => (sqlite.prepare('SELECT category_id AS c, amount AS a, note FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t) as { c: number; a: number; note: string | null }[]);
+const legs = (t: number) => (sqlite.prepare('SELECT id, category_id AS c, amount AS a, note FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t) as { id: number; c: number; a: number; note: string | null }[]);
+const remembered = () => (sqlite.prepare('SELECT item_key AS k, category_id AS c FROM receipt_item_memory ORDER BY item_key').all() as { k: string; c: number }[]);
+// Matches a two-item receipt and waits for the split the route makes.
+async function splitCharge(lines = [{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }]): Promise<{ r: number; t: number }> {
+  const r = receipt(lines);
+  const t = charge();
+  await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+  await vi.waitFor(() => expect(sqlite.prepare('SELECT split_kind AS k FROM receipt_matches WHERE receipt_id = ?').get(r)).not.toEqual({ k: null }));
+  return { r, t };
+}
 
 beforeAll(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -59,7 +68,7 @@ beforeAll(async () => {
   const { getJwtSecret } = await import('../src/utils/jwt.js');
   const addUser = sqlite.prepare("INSERT INTO users (username, password_hash, display_name, role) VALUES (?, 'x', ?, ?)");
   const grant = sqlite.prepare('INSERT INTO user_permissions (user_id, permission, granted) VALUES (?, ?, 1)');
-  for (const [name, role, perms] of [['editor', 'member', ['transactions.edit']], ['viewer', 'member', []]] as [string, string, string[]][]) {
+  for (const [name, role, perms] of [['editor', 'member', ['transactions.edit']], ['viewer', 'member', []], ['bulk', 'member', ['transactions.edit', 'transactions.bulk_edit', 'categories.delete']]] as [string, string, string[]][]) {
     const id = Number(addUser.run(name, name, role).lastInsertRowid);
     for (const p of perms) grant.run(id, p);
     tokens[name] = jwt.sign({ userId: id, username: name, displayName: name, role }, getJwtSecret(), { expiresIn: '1h' });
@@ -73,6 +82,8 @@ beforeAll(async () => {
   app.use('/api', authenticate);
   app.use('/api/receipts', (await import('../src/routes/receipts.js')).default);
   app.use('/api/transactions', (await import('../src/routes/transactions.js')).default);
+  app.use('/api/categories', (await import('../src/routes/categories.js')).default);
+  app.use('/api/merchants', (await import('../src/routes/merchants.js')).default);
   app.use((await import('../src/middleware/errorHandler.js')).errorHandler);
   server = app.listen(0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -119,7 +130,7 @@ describe('splitting through the routes', () => {
     expect((await call('editor', 'PUT', `/api/receipts/${r}/items/${waiting.split.pickItems[0].rowId}/category`, { categoryId: groceries })).status).toBe(200);
     expect(legs(t).map((l) => [l.c, l.a])).toEqual([[supplies, 5.5], [groceries, 16.5]]);
 
-    const next = receipt([{ d: 'Groceries Bag', amount: 22 }]);
+    const next = receipt([{ d: 'Groceries Bag', amount: 20 }]);
     const t2 = charge();
     await call('editor', 'POST', `/api/receipts/${next}/match`, { transactionId: t2 });
     expect(sqlite.prepare('SELECT category_id AS c, categorize_source AS s FROM transactions WHERE id = ?').get(t2)).toEqual({ c: groceries, s: 'receipt' });
@@ -130,9 +141,9 @@ describe('splitting through the routes', () => {
     const t = charge();
     await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
     const parts = legs(t);
-    const edit = await call('editor', 'PUT', `/api/transactions/${t}`, { splits: [{ categoryId: groceries, amount: parts[0].a, note: parts[0].note }, { categoryId: groceries, amount: parts[1].a, note: parts[1].note }] });
+    const edit = await call('editor', 'PUT', `/api/transactions/${t}`, { splits: parts.map((p) => ({ id: p.id, categoryId: groceries, amount: p.a, note: p.note })) });
     expect(edit.status).toBe(200);
-    const next = receipt([{ d: 'DEODORANT', amount: 22 }]);
+    const next = receipt([{ d: 'DEODORANT', amount: 20 }]);
     const t2 = charge();
     await call('editor', 'POST', `/api/receipts/${next}/match`, { transactionId: t2 });
     expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t2)).toEqual({ c: groceries });
@@ -172,5 +183,64 @@ describe('splitting through the routes', () => {
     expect(legs(t)).toEqual([]);
     expect((await call('editor', 'PUT', '/api/receipts/settings', { splitAuto: true })).body.data).toMatchObject({ splitAuto: true });
     await vi.waitFor(() => expect(legs(t)).toHaveLength(2));
+  });
+});
+
+describe('a person\'s edits through the routes', () => {
+  it('keeps a split after its leg gets another merchant or note, a charge amount changes, or the category is set in bulk', async () => {
+    const leg = await splitCharge();
+    const [first] = legs(leg.t);
+    expect((await call('editor', 'PATCH', `/api/transactions/${leg.t}/splits/${first.id}`, { merchant: 'Corner Shop' })).status).toBe(200);
+    await call('editor', 'POST', `/api/receipts/${leg.r}/unmatch`, {});
+    expect(legs(leg.t).map((l) => l.c)).toEqual([supplies, groceries]);
+
+    const one = await splitCharge([{ d: 'APPLES', amount: 8, category: groceries }, { d: 'BREAD', amount: 12, category: groceries }]);
+    expect((await call('editor', 'PUT', `/api/transactions/${one.t}`, { categoryId: groceries, amount: 25 })).status).toBe(200);
+    await call('editor', 'POST', `/api/receipts/${one.r}/unmatch`, {});
+    expect(sqlite.prepare('SELECT category_id AS c, amount AS a FROM transactions WHERE id = ?').get(one.t)).toEqual({ c: groceries, a: 25 });
+  });
+
+  it('teaches the store from the one part a person re-categorizes, and from a bulk category for every item', async () => {
+    const { t } = await splitCharge();
+    const [deodorant] = legs(t);
+    await call('editor', 'PATCH', `/api/transactions/${t}/splits/${deodorant.id}`, { note: 'my own words' });
+    expect((await call('editor', 'PATCH', `/api/transactions/${t}/splits/${deodorant.id}`, { categoryId: groceries })).status).toBe(200);
+    expect(remembered()).toEqual([{ k: 'deodorant', c: groceries }]);
+
+    const other = await splitCharge([{ d: 'SHAMPOO', amount: 5, category: supplies }, { d: 'CEREAL', amount: 15, category: groceries }]);
+    expect((await call('bulk', 'POST', '/api/transactions/bulk-update', { ids: [other.t], updates: { categoryId: supplies } })).status).toBe(200);
+    // Shampoo already had the bulk category, so only the cereal changed.
+    expect(remembered()).toEqual([{ k: 'cereal', c: supplies }, { k: 'deodorant', c: groceries }]);
+  });
+
+  it('sends the model the effective category a pick replaces, not only a stored one', async () => {
+    const { r, t } = await splitCharge();
+    const bag = (sqlite.prepare("SELECT id FROM receipt_items WHERE description = 'GROCERIES BAG'").get() as { id: number }).id;
+    sqlite.prepare("UPDATE receipt_items SET category_id = NULL, category_source = NULL WHERE id = ?").run(bag);
+    sqlite.prepare("INSERT INTO receipt_item_memory (store_key, item_key, category_id) VALUES ('sample mart', 'groceries bag', ?)").run(groceries);
+    expect((await call('editor', 'PUT', `/api/receipts/${r}/items/${bag}/category`, { categoryId: supplies })).status).toBe(200);
+    expect(sqlite.prepare("SELECT corrected_category_id AS c, kind FROM category_feedback WHERE transaction_id = ?").all(t)).toEqual([{ c: supplies, kind: 'split_leg' }]);
+  });
+
+  it('keeps Undo split and Unmatch working after a category or merchant a replaced split used is deleted or merged', async () => {
+    const r = receipt([{ d: 'APPLES', amount: 8, category: groceries }, { d: 'BREAD', amount: 12, category: groceries }]);
+    const t = charge();
+    const extra = Number(sqlite.prepare("INSERT INTO categories (type, group_name, sub_name, display_name, sort_order) VALUES ('expense', 'Fun', 'Games', 'Games', 99)").run().lastInsertRowid);
+    const shop = Number(sqlite.prepare("INSERT INTO merchants (name) VALUES ('Merge Source Shop')").run().lastInsertRowid);
+    const shop2 = Number(sqlite.prepare("INSERT INTO merchants (name) VALUES ('Merge Target Shop')").run().lastInsertRowid);
+    sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount, merchant_id) VALUES (?, ?, 10, ?)').run(t, extra, shop);
+    sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount) VALUES (?, ?, 12)').run(t, supplies);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, { replace: true })).status).toBe(200);
+
+    const blocked = await call('bulk', 'DELETE', `/api/categories/${extra}`);
+    expect(blocked.status).toBe(400);
+    expect(blocked.body.error).toMatch(/receipt/);
+    expect((await call('bulk', 'POST', '/api/merchants/merge', { sourceId: shop, targetId: shop2 })).status).toBe(200);
+    expect((await call('bulk', 'DELETE', `/api/merchants/${shop2}`)).status).toBe(200);
+
+    expect((await call('editor', 'POST', `/api/receipts/${r}/unmatch`, {})).status).toBe(200);
+    expect(sqlite.prepare('SELECT category_id AS c, amount AS a, merchant_id AS m FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t))
+      .toEqual([{ c: extra, a: 10, m: null }, { c: supplies, a: 12, m: null }]);
   });
 });

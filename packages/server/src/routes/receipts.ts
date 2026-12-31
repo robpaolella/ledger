@@ -15,7 +15,7 @@ import {
   MATCH_AUTO_KEY, attachReceipt, confirmReceiptMatch, linkedCardClue, matchContext, pendingLooks, possibleDuplicateOf,
   learnedNote, receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
 } from '../services/receiptMatch.js';
-import { SPLIT_AUTO_KEY, TAX_SHARE_KEY, applyReceiptSplit, autoSplitSoon, pickItemCategory, splitAutoOn, splitStatus, sweepReceiptSplits, taxShareMode, undoReceiptSplit } from '../services/receiptSplit.js';
+import { SPLIT_AUTO_KEY, TAX_SHARE_KEY, applyReceiptSplit, autoSplitSoon, itemCategory, pickItemCategory, splitAutoOn, splitStatus, sweepReceiptSplits, taxShareMode, undoReceiptSplit } from '../services/receiptSplit.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
 
@@ -519,10 +519,10 @@ router.put('/:id/items/:itemId/category', requirePermission('transactions.edit')
   if (!id || !itemId) return res.status(404).json({ error: 'Item not found' });
   if (!categoryId || !sqlite.prepare("SELECT 1 FROM categories WHERE id = ? AND type = 'expense'").get(categoryId)) return res.status(400).json({ error: 'Pick an expense category' });
   const matched = sqlite.prepare('SELECT transaction_id FROM receipt_matches WHERE receipt_id = ?').get(id) as { transaction_id: number } | undefined;
-  const before = sqlite.prepare('SELECT category_id FROM receipt_items WHERE id = ? AND receipt_id = ?').get(itemId, id) as { category_id: number | null } | undefined;
+  const was = itemCategory(sqlite, id, itemId);
   if (!pickItemCategory(sqlite, id, itemId, categoryId)) return res.status(404).json({ error: 'Item not found' });
   // A change of mind about a category Ledger or the model chose is a correction the model learns from.
-  if (matched && before?.category_id && before.category_id !== categoryId) {
+  if (matched && was && was !== categoryId) {
     const amount = (sqlite.prepare('SELECT amount FROM receipt_items WHERE id = ?').get(itemId) as { amount: number }).amount;
     recordCategoryFeedback(sqlite, { txnId: matched.transaction_id, newCategoryId: categoryId, kind: 'split_leg', userId: req.user!.userId, amountOverride: amount });
   }

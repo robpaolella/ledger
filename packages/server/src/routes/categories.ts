@@ -260,6 +260,7 @@ router.delete('/:id', requirePermission('categories.delete'), (req: Request, res
     ['budget rows', 'SELECT COUNT(*) AS n FROM budgets WHERE category_id = ?'],
     ['recurring items', 'SELECT COUNT(*) AS n FROM recurring_items WHERE category_id = ?'],
     ['category rules', 'SELECT COUNT(*) AS n FROM category_rules WHERE category_id = ?'],
+    ['receipt splits Undo would restore', 'SELECT COUNT(*) AS n FROM receipt_split_before WHERE category_id = ?'],
   ];
   for (const [what, q] of blockers) {
     let n: number;

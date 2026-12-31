@@ -9,7 +9,7 @@ import { findOrCreateMerchant } from '../db/merchants.js';
 import { resolveReview, openReviewAssignees, syncReviewNotification, ensureUncategorizedReviews } from '../services/reviews.js';
 import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
-import { learnFromCorrection } from '../services/receiptSplit.js';
+import { learnFromCorrection, receiptEdited } from '../services/receiptSplit.js';
 import { chargeAccountChanged } from '../services/receiptMatch.js';
 import { validateSplits, saveSplits, resolveLegMerchantId, type SplitInput } from '../services/splits.js';
 import { isValidYmd, likeEscape, clampInt } from '../utils/validate.js';
@@ -628,15 +628,13 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           'SELECT category_id, amount FROM transaction_splits WHERE transaction_id = ?'
         ).all(id) as { category_id: number; amount: number }[];
         const existingKeys = new Set(existingLegs.map((l) => `${l.category_id}:${l.amount}`));
-        const newLegs: SplitInput[] = [];
         for (const s of splits) {
           if (!existingKeys.has(`${s.categoryId}:${s.amount}`)) {
             recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: s.categoryId, kind: 'split_leg', userId: req.user!.userId, amountOverride: s.amount });
-            newLegs.push(s);
           }
         }
-        // The items a receipt listed under a part a person re-categorized are remembered for that store.
-        learnFromCorrection(sqlite, id, newLegs.map((s) => ({ categoryId: s.categoryId, note: s.note })));
+        // The items a receipt wrote into a part a person re-categorized are remembered for that store.
+        learnFromCorrection(sqlite, id, (splits as SplitInput[]).filter((s) => s.id).map((s) => ({ splitId: s.id!, categoryId: s.categoryId })));
         db.update(transactions)
           .set({
             account_id: accountId ?? existing[0].account_id,
@@ -653,6 +651,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           .where(eq(transactions.id, id))
           .run();
         saveSplits(id, splits, merchantId);
+        receiptEdited(sqlite, id);
         resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
       })();
     } else if (categoryId) {
@@ -662,7 +661,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
       sqlite.transaction(() => {
         if (catChanged) {
           recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: categoryId, kind: 'correction', userId: req.user!.userId });
-          learnFromCorrection(sqlite, id, [{ categoryId }]);
+          learnFromCorrection(sqlite, id, [{ splitId: null, categoryId }]);
         }
         // Switching to single category (or staying single) — clear any existing splits
         db.delete(transactionSplits).where(eq(transactionSplits.transaction_id, id)).run();
@@ -679,6 +678,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           })
           .where(eq(transactions.id, id))
           .run();
+        receiptEdited(sqlite, id);
         if (catChanged) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
       })();
     } else {
@@ -695,6 +695,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
         })
         .where(eq(transactions.id, id))
         .run();
+      receiptEdited(sqlite, id);
     }
 
     if (accountId !== undefined && accountId !== existing[0].account_id) chargeAccountChanged(sqlite, id);
@@ -748,8 +749,10 @@ router.patch('/:txnId/splits/:splitId', requirePermission('transactions.edit'), 
         if (legRow.category_id !== set.category_id) {
           recordCategoryFeedback(sqlite, { txnId, newCategoryId: set.category_id, kind: 'correction', userId: req.user!.userId, amountOverride: legRow.amount });
         }
+        learnFromCorrection(sqlite, txnId, [{ splitId, categoryId: set.category_id }]);
       }
       db.update(transactionSplits).set(set).where(eq(transactionSplits.id, splitId)).run();
+      receiptEdited(sqlite, txnId);
       // Confirming a leg's category is a user action → resolve any open review (atomically).
       if (set.category_id !== undefined) resolveReview(sqlite, { txnId, resolvedBy: req.user!.userId });
     })();
@@ -911,6 +914,7 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
         if (updates.categoryId) {
           for (const id of ids) {
             recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: updates.categoryId, kind: 'correction', userId: req.user!.userId });
+            learnFromCorrection(sqlite, id, [{ splitId: null, categoryId: updates.categoryId }]);
           }
         }
         // If changing category, clear any existing splits on these transactions
@@ -924,6 +928,7 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
           .where(inArray(transactions.id, ids))
           .run();
         affected = result.changes;
+        if (updates.categoryId) for (const id of ids) receiptEdited(sqlite, id);
         // A bulk category assignment resolves each row's open review (atomically).
         if (updates.categoryId) {
           for (const id of ids) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });

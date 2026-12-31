@@ -9,7 +9,8 @@ import { Sandbox } from './receiptSandbox.js';
 import { failClosedTender } from './receiptPaymentGuard.js';
 import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
-import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
+import { readWithVision, verifiedVision } from './receiptAi.js';
+import { resolveItemCategories } from './receiptSplit.js';
 
 /**
  * Background reading of receipts, one at a time. The built-in reader is Tesseract with the
@@ -272,16 +273,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // It must be the same runner that was verified first.
     const again = vision ? await verifiedVision(sqlite) : null;
     const categorizer = again && vision && again.pin?.address === vision.pin?.address && again.baseUrl === vision.baseUrl ? again : null;
-    if (categorizer) {
-      const rows = sqlite.prepare(
-        "SELECT id, description, amount FROM receipt_items WHERE receipt_id = ? AND category_id IS NULL AND source != 'typed' ORDER BY position",
-      ).all(receiptId) as { id: number; description: string; amount: number }[];
-      const store = (sqlite.prepare('SELECT store_name FROM receipts WHERE id = ?').get(receiptId) as { store_name: string | null }).store_name;
-      const picks = await categorizeItems(sqlite, categorizer, store, rows.map((r) => ({ key: r.id, ...r })));
-      if (pageSet(sqlite, receiptId) !== pages) return;
-      const update = sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'ai' WHERE id = ?");
-      for (const [itemId, categoryId] of picks) update.run(categoryId, itemId);
-    }
+    // A person's pick, then the store's memory, then the model with the household's past corrections: the same path the split uses.
+    if (categorizer && !(await resolveItemCategories(sqlite, receiptId, categorizer, () => pageSet(sqlite, receiptId) === pages))) return;
 
     const stored = sqlite.prepare('SELECT total, card_charge, tender FROM receipts WHERE id = ?').get(receiptId) as { total: number | null; card_charge: number | null; tender: string | null };
     // A card payment, or a tender that says why a person must pick, is enough without a purchase total.

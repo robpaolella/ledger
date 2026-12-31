@@ -7,6 +7,8 @@ import { flagReview, resolveReview, defaultAssigneeForTxn } from './reviews.js';
 import { trustedConfidence, fewShotExamples } from './llmCategorize.js';
 import { categorizeItems, verifiedVision } from './receiptAi.js';
 
+type Vision = NonNullable<Awaited<ReturnType<typeof verifiedVision>>>;
+
 /**
  * Split a matched charge by its receipt's items (LEDG-41 receipt-splits).
  *
@@ -14,10 +16,13 @@ import { categorizeItems, verifiedVision } from './receiptAi.js';
  * (with the household's categories and past corrections), and otherwise waits for a person's pick.
  * One category sets the charge's category; several split it. An item's own discount stays with the
  * item; tax, whole-receipt coupons and fees are shared over the taxed items (or all items), and a
- * tip over all items, with cent leftovers going to the largest part so the parts equal the charge.
+ * tip over all items, with cent leftovers going to the largest category part so the parts equal the
+ * charge. A refund receipt splits the matching credit the same way, with signed parts.
  *
  * Ledger never overwrites a category or split a person set. What a receipt made is recorded on its
- * match (split_kind/split_json) so Unmatch removes exactly that, and a later hand edit is left alone.
+ * match (split_kind/split_json: the legs as written, with the receipt rows each carries) and what it
+ * replaced in receipt_split_before, so Undo split and Unmatch put back exactly that, and a later
+ * hand edit, which is detected by comparing the charge with what was written, is left alone.
  */
 
 export const SPLIT_AUTO_KEY = 'receipts.split_auto';
@@ -26,9 +31,6 @@ export type TaxShare = 'taxed' | 'all';
 
 /** A receipt's charge may exceed its total by this much when the receipt has a tip line (same allowance as matching). */
 const TIP_ALLOWANCE = 1.3;
-/** Items outside this share of the charge mean the lines were misread; a person looks instead. */
-const ITEMS_MIN_SHARE = 0.5;
-const ITEMS_MAX_SHARE = 1.05;
 const EPS = 0.005;
 /** Review-note text; the same word on every split a receipt makes. */
 const REVIEW_NOTE = 'Split by receipt items';
@@ -67,8 +69,8 @@ function remembered(sqlite: Database.Database, store: string | null, description
 // ── Reading the receipt ─────────────────────────────────────────────────────────────────────────
 
 interface ReceiptFacts {
-  id: number; store_name: string | null; total: number | null; tax: number | null; tip: number | null;
-  card_charge: number | null; is_refund: number;
+  id: number; store_name: string | null; total: number | null; subtotal: number | null; tax: number | null; tip: number | null;
+  card_charge: number | null;
 }
 interface ItemRow {
   id: number; description: string; quantity: number | null; amount: number; taxed: number | null;
@@ -79,6 +81,8 @@ export interface SplitItem {
   rowId: number; description: string; quantity: number; net: number; taxed: boolean | null; categoryId: number | null;
   categorySource: 'remembered' | 'ai' | 'typed' | null;
 }
+/** What the lines of a receipt come to: its items, and the cents of discounts that belong to no item. */
+export interface Lines { items: SplitItem[]; couponsC: number }
 
 const cents = (n: number): number => Math.round(n * 100);
 
@@ -86,9 +90,13 @@ const cents = (n: number): number => Math.round(n * 100);
 const legNote = (items: SplitItem[]): string =>
   itemNote(items.map((i) => ({ title: i.description, quantity: Number.isInteger(i.quantity) ? i.quantity : 1 })));
 
-/** Lines to items: a discount line goes with the item above it; a whole-receipt coupon or a free line stays out and is shared with the tax. */
-export function itemsOf(sqlite: Database.Database, receipt: ReceiptFacts, rows: ItemRow[]): SplitItem[] {
+/**
+ * Lines to items: a discount line goes with the item above it; a whole-receipt coupon, or a discount
+ * that takes its item to nothing, is shared with the tax instead.
+ */
+export function readLines(sqlite: Database.Database, receipt: ReceiptFacts, rows: ItemRow[]): Lines {
   const items: SplitItem[] = [];
+  let couponsC = 0;
   for (const row of rows) {
     if (row.amount > 0) {
       const mem = row.category_source === 'typed' ? null : remembered(sqlite, receipt.store_name, row.description);
@@ -97,59 +105,75 @@ export function itemsOf(sqlite: Database.Database, receipt: ReceiptFacts, rows: 
         net: cents(row.amount) / 100, taxed: row.taxed === null ? null : row.taxed === 1,
         categoryId: mem ?? row.category_id, categorySource: mem !== null ? 'remembered' : (row.category_source as SplitItem['categorySource']),
       });
-    } else if (row.amount < 0 && items.length && !WHOLE_RECEIPT_RE.test(row.description)) {
-      items[items.length - 1].net = (cents(items[items.length - 1].net) + cents(row.amount)) / 100;
+    } else if (row.amount < 0) {
+      if (items.length && !WHOLE_RECEIPT_RE.test(row.description)) items[items.length - 1].net = (cents(items[items.length - 1].net) + cents(row.amount)) / 100;
+      else couponsC += cents(row.amount);
     }
   }
-  return items.filter((i) => i.net > 0);
+  const kept = items.filter((i) => i.net > 0);
+  for (const gone of items.filter((i) => i.net <= 0)) couponsC += cents(gone.net);
+  return { items: kept, couponsC };
 }
 
 export type Parts = { categoryId: number; amount: number; items: SplitItem[] }[];
 
 /**
- * The split of one charge, in cents-exact dollars. `charge` is the positive amount paid. Returns null
- * when the lines cannot account for the charge (see ITEMS_MIN_SHARE).
+ * The split of one charge, in cents-exact dollars. `charge` is the positive amount paid (or refunded).
+ * Returns null when the lines cannot account for it: what is left after the items, their discounts,
+ * tax and tip is shared as a fee only when the receipt's own subtotal agrees with the items read.
+ * Every shared amount goes out by category, so a cent of rounding lands on the largest category part.
  */
 export function computeParts(
-  charge: number, items: (SplitItem & { categoryId: number })[], receipt: { tax: number | null; tip: number | null }, mode: TaxShare,
+  charge: number, lines: { items: (SplitItem & { categoryId: number })[]; couponsC: number },
+  receipt: { total: number | null; subtotal: number | null; tax: number | null; tip: number | null }, mode: TaxShare,
 ): Parts | null {
-  const itemsC = items.reduce((s, i) => s + cents(i.net), 0);
+  const { items, couponsC } = lines;
+  if (!items.length) return null;
   const chargeC = cents(charge);
-  if (!items.length || itemsC < chargeC * ITEMS_MIN_SHARE || itemsC > chargeC * ITEMS_MAX_SHARE) return null;
-  const tipC = receipt.tip && receipt.tip > 0 ? cents(receipt.tip) : 0;
+  const itemsC = items.reduce((s, i) => s + cents(i.net), 0);
   const taxC = receipt.tax && receipt.tax > 0 ? cents(receipt.tax) : 0;
-  // Fees and coupons with no line of their own are what is left of the charge.
-  const otherC = chargeC - itemsC - tipC - taxC;
+  // A tip line reads 0 when it is blank, so a charge above the total on a receipt with a tip line is the tip.
+  let tipC = receipt.tip && receipt.tip > 0 ? cents(receipt.tip) : 0;
+  if (tipC === 0 && receipt.tip !== null && receipt.total !== null && chargeC > cents(receipt.total)) tipC = chargeC - cents(receipt.total);
+  const restC = chargeC - itemsC - couponsC - taxC - tipC;
+  if (Math.abs(restC) > 1) {
+    const subC = receipt.subtotal === null ? null : cents(receipt.subtotal);
+    if (subC === null || (Math.abs(subC - itemsC) > 1 && Math.abs(subC - itemsC - couponsC) > 1)) return null;
+  }
 
-  // Tax is shared over the items the receipt marks taxed when it marks any; otherwise over every item.
   const marked = items.some((i) => i.taxed === true);
   const sharers = mode === 'taxed' && marked ? items.filter((i) => i.taxed === true) : items;
-  const sharePool = (poolC: number, over: typeof items): Map<SplitItem, number> => {
-    const out = new Map<SplitItem, number>(items.map((i) => [i, 0]));
-    if (poolC === 0) return out;
-    const shares = allocateAmounts(poolC / 100, over.map((i) => i.net));
-    over.forEach((i, k) => out.set(i, cents(shares[k])));
-    return out;
+  const spread = (poolC: number, over: typeof items): Map<number, number> => {
+    const base = new Map<number, number>();
+    for (const i of over) base.set(i.categoryId, (base.get(i.categoryId) ?? 0) + cents(i.net));
+    const cats = [...base.keys()];
+    const shares = allocateAmounts(poolC / 100, cats.map((c) => base.get(c)! / 100));
+    return new Map(cats.map((c, k) => [c, cents(shares[k])]));
   };
-  const taxShare = sharePool(taxC + otherC, sharers);
-  const tipShare = sharePool(tipC, items);
+  const shared = spread(taxC + couponsC + restC, sharers);
+  const tipped = spread(tipC, items);
 
   const buckets = new Map<number, { amountC: number; items: SplitItem[] }>();
   for (const i of items) {
     const b = buckets.get(i.categoryId) ?? { amountC: 0, items: [] };
-    b.amountC += cents(i.net) + taxShare.get(i)! + tipShare.get(i)!;
+    b.amountC += cents(i.net);
     b.items.push(i);
     buckets.set(i.categoryId, b);
   }
-  const parts = [...buckets].map(([categoryId, b]) => ({ categoryId, amount: b.amountC / 100, items: b.items }));
-  // allocateAmounts' leftover cents make the pools exact, so the parts always sum to the charge; refuse anything else.
+  const parts = [...buckets].map(([categoryId, b]) => ({
+    categoryId, amount: (b.amountC + (shared.get(categoryId) ?? 0) + (tipped.get(categoryId) ?? 0)) / 100, items: b.items,
+  }));
+  // The pools are exact, so the parts always sum to the charge; refuse anything else.
   if (parts.some((p) => p.amount <= 0) || parts.reduce((s, p) => s + cents(p.amount), 0) !== chargeC) return null;
   return parts;
 }
 
+/** The legs a set of parts becomes on a charge: positive on a purchase, negative on a refund's credit. */
+const legsOf = (parts: Parts, sign: 1 | -1): SplitInput[] => parts.map((p) => ({ categoryId: p.categoryId, amount: (sign * cents(p.amount)) / 100, note: legNote(p.items) }));
+
 // ── What a charge may take ──────────────────────────────────────────────────────────────────────
 
-/** A charge splits by items only when it is what the receipt says was paid by card: its total, its card line, or a total plus a tip the receipt has a line for. */
+/** A charge splits by items only when it is what the receipt says was paid by card: its total, its card line, or a total plus a tip the receipt has a line for. `charge` is positive. */
 export function chargeAgrees(r: ReceiptFacts, charge: number): boolean {
   if (r.total !== null && Math.abs(charge - r.total) <= EPS) return true;
   if (r.card_charge !== null && Math.abs(charge - r.card_charge) <= EPS) return true;
@@ -158,31 +182,42 @@ export function chargeAgrees(r: ReceiptFacts, charge: number): boolean {
 
 interface TxnState {
   id: number; amount: number; category_id: number | null; categorize_confidence: number | null; categorize_source: string | null;
-  merchant_id: number | null; needs_review: number; splits: { category_id: number; amount: number; merchant_id: number | null; note: string | null }[];
+  merchant_id: number | null; splits: { id: number; category_id: number; amount: number; merchant_id: number | null; note: string | null }[];
 }
 function txnState(sqlite: Database.Database, txnId: number): TxnState | null {
-  const t = sqlite.prepare('SELECT id, amount, category_id, categorize_confidence, categorize_source, merchant_id, needs_review FROM transactions WHERE id = ?').get(txnId) as Omit<TxnState, 'splits'> | undefined;
+  const t = sqlite.prepare('SELECT id, amount, category_id, categorize_confidence, categorize_source, merchant_id FROM transactions WHERE id = ?').get(txnId) as Omit<TxnState, 'splits'> | undefined;
   if (!t) return null;
-  const splits = sqlite.prepare('SELECT category_id, amount, merchant_id, note FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(txnId) as TxnState['splits'];
+  const splits = sqlite.prepare('SELECT id, category_id, amount, merchant_id, note FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(txnId) as TxnState['splits'];
   return { ...t, splits };
 }
 
-interface MatchRow { transaction_id: number; split_kind: string | null; split_json: string | null; split_declined: number }
+interface MatchRow { transaction_id: number; created_at: string; split_kind: string | null; split_json: string | null; split_declined: number }
+/** What a receipt wrote on a charge, as written (sanitized notes and saved ids included). */
 interface Made {
   kind: 'split' | 'category';
+  /** The charge's amount when it was written; a changed amount is a hand edit. */
+  amount: number;
   categoryId?: number;
-  legs?: { categoryId: number; amount: number; note: string | null }[];
-  before: { categoryId: number | null; confidence: number | null; source: string | null; needsReview: number; splits: TxnState['splits'] };
-  /** The Review item was opened by this split, so Unmatch may close it. */
+  confidence?: number;
+  /** The receipt_items rows the single category stands for. */
+  rows?: number[];
+  legs?: { id: number; categoryId: number; amount: number; note: string | null; rows: number[] }[];
+  before: { confidence: number | null; source: string | null };
+  /** The Review item was opened by this split and is still its own, so Undo may close it. */
   flagged: boolean;
+  /** A person edited the charge after the receipt wrote it; ownership ended even if the values were put back. */
+  edited?: boolean;
 }
 
-/** True while the charge still reads exactly as the receipt left it. */
+/** True while the charge still reads exactly as the receipt wrote it. */
 function untouched(t: TxnState, made: Made): boolean {
-  if (made.kind === 'category') return t.splits.length === 0 && t.category_id === made.categoryId;
+  if (made.edited || Math.abs(t.amount - made.amount) >= EPS) return false;
+  if (made.kind === 'category') {
+    return t.splits.length === 0 && t.category_id === made.categoryId && t.categorize_confidence === made.confidence && t.categorize_source === 'receipt';
+  }
   const legs = made.legs ?? [];
   return t.category_id === null && t.splits.length === legs.length
-    && t.splits.every((s, i) => s.category_id === legs[i].categoryId && Math.abs(s.amount - legs[i].amount) < EPS && (s.note ?? null) === legs[i].note);
+    && t.splits.every((s, i) => s.id === legs[i].id && s.category_id === legs[i].categoryId && Math.abs(s.amount - legs[i].amount) < EPS && s.merchant_id === null && s.note === legs[i].note);
 }
 
 /** A category or split a person set: a category with no recorded confidence, any split not made by a receipt, or a recorded correction or confirmation. */
@@ -192,10 +227,21 @@ function personSet(sqlite: Database.Database, t: TxnState): boolean {
   return !!sqlite.prepare("SELECT 1 FROM category_feedback WHERE transaction_id = ? AND kind IN ('correction', 'confirmation') LIMIT 1").get(t.id);
 }
 
+/**
+ * Record that a person changed a charge a receipt split: called after every route that writes a
+ * charge's category, amount or legs, so the receipt stops treating what it wrote as its own.
+ */
+export function receiptEdited(sqlite: Database.Database, txnId: number): void {
+  const m = sqlite.prepare('SELECT split_json FROM receipt_matches WHERE transaction_id = ? AND split_json IS NOT NULL').get(txnId) as { split_json: string } | undefined;
+  const t = m ? txnState(sqlite, txnId) : null;
+  if (!m || !t || untouched(t, JSON.parse(m.split_json))) return;
+  sqlite.prepare("UPDATE receipt_matches SET split_json = json_set(split_json, '$.edited', json('true')) WHERE transaction_id = ?").run(txnId);
+}
+
 // ── Status ──────────────────────────────────────────────────────────────────────────────────────
 
 export type SplitState =
-  | 'not_matched' | 'refund' | 'no_items' | 'applied' | 'categorized' | 'declined' | 'handled'
+  | 'not_matched' | 'no_items' | 'applied' | 'categorized' | 'declined' | 'handled'
   | 'differs' | 'unreconciled' | 'needs_pick' | 'ready';
 
 export interface SplitStatus {
@@ -204,18 +250,32 @@ export interface SplitStatus {
   pickItems: { rowId: number; description: string; amount: number }[];
   /** Every item the receipt lists, with the category it would carry and where that came from. */
   items: { rowId: number; description: string; amount: number; categoryId: number | null; source: SplitItem['categorySource'] }[];
-  /** The split this receipt would make, once every item has a category. */
+  /** The split this receipt would make, once every item has a category (signed: negative on a refund's credit). */
   preview: { categoryId: number; amount: number; note: string }[] | null;
   /** The person-set category or split a receipt split would replace. */
   replaces: boolean;
 }
 
+/** The receipt as the split sees it: a refund receipt's amounts are read as positive, since its credit is what they add up to. */
 function load(sqlite: Database.Database, receiptId: number) {
-  const receipt = sqlite.prepare('SELECT id, store_name, total, tax, tip, card_charge, is_refund FROM receipts WHERE id = ?').get(receiptId) as ReceiptFacts | undefined;
-  const match = sqlite.prepare('SELECT transaction_id, split_kind, split_json, split_declined FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as MatchRow | undefined;
-  if (!receipt || !match) return null;
-  const rows = sqlite.prepare('SELECT id, description, quantity, amount, taxed, category_id, category_source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(receiptId) as ItemRow[];
-  return { receipt, match, rows, txn: txnState(sqlite, match.transaction_id) };
+  const raw = sqlite.prepare('SELECT id, store_name, total, subtotal, tax, tip, card_charge, is_refund FROM receipts WHERE id = ?').get(receiptId) as (ReceiptFacts & { is_refund: number }) | undefined;
+  const match = sqlite.prepare('SELECT transaction_id, created_at, split_kind, split_json, split_declined FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as MatchRow | undefined;
+  if (!raw || !match) return null;
+  const refund = raw.is_refund === 1 || (raw.card_charge ?? raw.total ?? 0) < 0;
+  const abs = (n: number | null): number | null => (n === null ? null : Math.abs(n));
+  const receipt: ReceiptFacts = { ...raw, total: abs(raw.total), subtotal: abs(raw.subtotal), tax: abs(raw.tax), tip: abs(raw.tip), card_charge: abs(raw.card_charge) };
+  let rows = sqlite.prepare('SELECT id, description, quantity, amount, taxed, category_id, category_source FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(receiptId) as ItemRow[];
+  if (refund && rows.reduce((s, r) => s + r.amount, 0) < 0) rows = rows.map((r) => ({ ...r, amount: -r.amount }));
+  return { receipt, refund, match, rows, txn: txnState(sqlite, match.transaction_id) };
+}
+type Loaded = NonNullable<ReturnType<typeof load>>;
+
+/** The split the loaded receipt makes on its charge, or null while an item has no category or the lines do not account for the charge. */
+function plan(sqlite: Database.Database, l: Loaded & { txn: TxnState }): { parts: Parts; sign: 1 | -1 } | null {
+  const lines = readLines(sqlite, l.receipt, l.rows);
+  if (!lines.items.length || lines.items.some((i) => i.categoryId === null)) return null;
+  const parts = computeParts(Math.abs(l.txn.amount), { items: lines.items as (SplitItem & { categoryId: number })[], couponsC: lines.couponsC }, l.receipt, taxShareMode(sqlite));
+  return parts && { parts, sign: l.txn.amount < 0 ? -1 : 1 };
 }
 
 export function splitStatus(sqlite: Database.Database, receiptId: number, opts: { explicit?: boolean } = {}): SplitStatus {
@@ -225,18 +285,21 @@ export function splitStatus(sqlite: Database.Database, receiptId: number, opts: 
   const { receipt, match, rows, txn } = l;
   const made: Made | null = match.split_json ? JSON.parse(match.split_json) : null;
   if (made && untouched(txn, made)) return bare(made.kind === 'split' ? 'applied' : 'categorized');
-  if (receipt.is_refund === 1 || txn.amount <= 0) return bare('refund');
   if (match.split_declined === 1 && !opts.explicit) return bare('declined');
-  const items = itemsOf(sqlite, receipt, rows);
+  const lines = readLines(sqlite, receipt, rows);
+  const items = lines.items;
   if (!items.length) return bare('no_items');
   const listed = items.map((i) => ({ rowId: i.rowId, description: i.description, amount: i.net, categoryId: i.categoryId, source: i.categorySource }));
   const handled = !!made || personSet(sqlite, txn);
-  if (!chargeAgrees(receipt, txn.amount)) return bare(handled ? 'handled' : 'differs', { items: listed, replaces: handled });
+  // A refund receipt splits a credit and a purchase receipt a charge; any other pairing is for a person.
+  if (txn.amount === 0 || l.refund !== txn.amount < 0 || !chargeAgrees(receipt, Math.abs(txn.amount))) {
+    return bare(handled ? 'handled' : 'differs', { items: listed, replaces: handled });
+  }
   const pickItems = items.filter((i) => i.categoryId === null).map((i) => ({ rowId: i.rowId, description: i.description, amount: i.net }));
   if (pickItems.length) return bare(handled ? 'handled' : 'needs_pick', { items: listed, pickItems, replaces: handled });
-  const parts = computeParts(txn.amount, items as (SplitItem & { categoryId: number })[], receipt, taxShareMode(sqlite));
-  if (!parts) return bare(handled ? 'handled' : 'unreconciled', { items: listed, replaces: handled });
-  const preview = parts.map((p) => ({ categoryId: p.categoryId, amount: p.amount, note: legNote(p.items) }));
+  const p = plan(sqlite, l as Loaded & { txn: TxnState });
+  if (!p) return bare(handled ? 'handled' : 'unreconciled', { items: listed, replaces: handled });
+  const preview = legsOf(p.parts, p.sign).map((s, k) => ({ categoryId: s.categoryId, amount: s.amount, note: legNote(p.parts[k].items) }));
   return bare(handled ? 'handled' : 'ready', { items: listed, preview, replaces: handled });
 }
 
@@ -254,6 +317,14 @@ export type ApplyResult =
   | { ok: true; kind: 'split' | 'category' }
   | { ok: false; reason: 'not_matched' | 'not_ready' | 'person_set' };
 
+/** Keep what the charge reads now, so Undo split and Unmatch can put it back. */
+function keepBefore(sqlite: Database.Database, receiptId: number, txn: TxnState): void {
+  sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ?').run(receiptId);
+  const add = sqlite.prepare('INSERT INTO receipt_split_before (receipt_id, kind, category_id, merchant_id, amount, note) VALUES (?, ?, ?, ?, ?, ?)');
+  if (txn.splits.length) for (const s of txn.splits) add.run(receiptId, 'leg', s.category_id, s.merchant_id, s.amount, s.note);
+  else if (txn.category_id !== null) add.run(receiptId, 'category', txn.category_id, null, 0, null);
+}
+
 /**
  * Write the split or the single category. A charge a person set is only replaced when `replace` is true,
  * which only a person asking to use the receipt's split passes.
@@ -266,44 +337,53 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
     const status = splitStatus(sqlite, receiptId, { explicit: true });
     if (status.state === 'handled' && !opts.replace) return { ok: false, reason: 'person_set' };
     if (!status.preview) return { ok: false, reason: 'not_ready' };
-    const { txn, receipt, match } = l;
+    const { txn, match } = l;
+    const p = plan(sqlite, l as Loaded & { txn: TxnState })!;
     const prior: Made | null = match.split_json ? JSON.parse(match.split_json) : null;
     // A receipt re-splitting its own earlier result keeps the state from before the first one.
-    const before: Made['before'] = prior && untouched(txn, prior) ? prior.before : {
-      categoryId: txn.category_id, confidence: txn.categorize_confidence, source: txn.categorize_source,
-      needsReview: txn.needs_review, splits: txn.splits,
-    };
-    const items = itemsOf(sqlite, receipt, l.rows) as (SplitItem & { categoryId: number })[];
-    const parts = computeParts(txn.amount, items, receipt, taxShareMode(sqlite))!;
-    const confidence = trustedConfidence(1);
-    const openManual = !!sqlite.prepare("SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open' AND reason = 'manual'").get(txn.id);
-    const reviewWasOpen = !!sqlite.prepare("SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open'").get(txn.id);
+    const keep = prior && untouched(txn, prior) ? prior : null;
+    const before: Made['before'] = keep ? keep.before : { confidence: txn.categorize_confidence, source: txn.categorize_source };
+    if (!keep) keepBefore(sqlite, receiptId, txn);
 
     let made: Made;
-    if (parts.length === 1) {
+    if (p.parts.length === 1) {
+      const confidence = trustedConfidence(1);
       sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(txn.id);
-      sqlite.prepare("UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = 'receipt' WHERE id = ?").run(parts[0].categoryId, confidence, txn.id);
-      made = { kind: 'category', categoryId: parts[0].categoryId, before, flagged: !reviewWasOpen };
+      sqlite.prepare("UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = 'receipt' WHERE id = ?").run(p.parts[0].categoryId, confidence, txn.id);
+      made = { kind: 'category', amount: txn.amount, categoryId: p.parts[0].categoryId, confidence, rows: p.parts[0].items.map((i) => i.rowId), before, flagged: false };
     } else {
-      const legs: SplitInput[] = parts.map((p) => ({ categoryId: p.categoryId, amount: p.amount, note: legNote(p.items) }));
+      const legs = legsOf(p.parts, p.sign);
       if (validateSplits(legs, txn.amount) !== null) return { ok: false, reason: 'not_ready' };
       sqlite.prepare("UPDATE transactions SET category_id = NULL, categorize_confidence = NULL, categorize_source = 'receipt' WHERE id = ?").run(txn.id);
       saveSplits(txn.id, legs, txn.merchant_id);
-      made = { kind: 'split', legs: legs.map((s) => ({ categoryId: s.categoryId, amount: s.amount, note: s.note ?? null })), before, flagged: !reviewWasOpen };
+      const saved = txnState(sqlite, txn.id)!.splits;
+      made = {
+        kind: 'split', amount: txn.amount, before, flagged: false,
+        legs: saved.map((s, k) => ({ id: s.id, categoryId: s.category_id, amount: s.amount, note: s.note, rows: p.parts[k].items.map((i) => i.rowId) })),
+      };
     }
-    // Results land in Review like Amazon splits; a person's own flag is kept.
-    if (!reviewWasOpen && !openManual) {
+    // Results land in Review like Amazon splits, but a Review row that already exists, open or resolved, is somebody's and is left as it is.
+    const hasReview = !!sqlite.prepare('SELECT 1 FROM transaction_reviews WHERE transaction_id = ?').get(txn.id);
+    if (!hasReview) {
       flagReview(sqlite, { txnId: txn.id, reason: 'auto_low_confidence', assigneeId: defaultAssigneeForTxn(sqlite, txn.id), note: REVIEW_NOTE });
-    }
+      made.flagged = true;
+    } else made.flagged = keep ? keep.flagged : false;
     sqlite.prepare('UPDATE receipt_matches SET split_kind = ?, split_json = ?, split_declined = 0 WHERE receipt_id = ?').run(made.kind, JSON.stringify(made), receiptId);
     return { ok: true, kind: made.kind };
   })();
 }
 
+/** Close the Review item the split opened, if it is still exactly that: still open, never flagged or noted by a person. */
+function closeOwnReview(sqlite: Database.Database, txnId: number, userId: number | null): void {
+  const own = sqlite.prepare("SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND status = 'open' AND reason = 'auto_low_confidence' AND flagged_by IS NULL AND note = ?").get(txnId, REVIEW_NOTE);
+  if (own) resolveReview(sqlite, { txnId, resolvedBy: userId });
+}
+
 /**
- * Take back what the receipt made, if the charge still reads as it left it: the earlier category or
+ * Take back what the receipt made, if the charge still reads as it wrote it: the earlier category or
  * split returns and the Review item the split opened closes. A charge a person has since edited stays
- * as they left it. `decline` also stops it being made again by itself (the person's Undo split).
+ * as they left it, and so does one whose earlier split no longer adds up to it. `decline` also stops
+ * the split being made again by itself (the person's Undo split).
  */
 export function undoReceiptSplit(sqlite: Database.Database, receiptId: number, opts: { decline?: boolean; userId?: number | null } = {}): boolean {
   return sqlite.transaction(() => {
@@ -312,16 +392,21 @@ export function undoReceiptSplit(sqlite: Database.Database, receiptId: number, o
     const made: Made | null = l.match.split_json ? JSON.parse(l.match.split_json) : null;
     if (made && untouched(l.txn, made)) {
       const id = l.txn.id;
-      sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
-      sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = ? WHERE id = ?')
-        .run(made.before.categoryId, made.before.confidence, made.before.source, id);
-      const insert = sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount, merchant_id, note) VALUES (?, ?, ?, ?, ?)');
-      for (const s of made.before.splits) insert.run(id, s.category_id, s.amount, s.merchant_id, s.note);
-      if (made.flagged) resolveReview(sqlite, { txnId: id, resolvedBy: opts.userId ?? null });
+      const was = sqlite.prepare('SELECT kind, category_id, merchant_id, amount, note FROM receipt_split_before WHERE receipt_id = ? ORDER BY id').all(receiptId) as
+        { kind: 'category' | 'leg'; category_id: number; merchant_id: number | null; amount: number; note: string | null }[];
+      const legs = was.filter((w) => w.kind === 'leg');
+      if (!legs.length || Math.abs(legs.reduce((s, w) => s + w.amount, 0) - l.txn.amount) <= 0.01) {
+        sqlite.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
+        sqlite.prepare('UPDATE transactions SET category_id = ?, categorize_confidence = ?, categorize_source = ? WHERE id = ?')
+          .run(was.find((w) => w.kind === 'category')?.category_id ?? null, made.before.confidence, made.before.source, id);
+        const insert = sqlite.prepare('INSERT INTO transaction_splits (transaction_id, category_id, amount, merchant_id, note) VALUES (?, ?, ?, ?, ?)');
+        for (const s of legs) insert.run(id, s.category_id, s.amount, s.merchant_id, s.note);
+        if (made.flagged) closeOwnReview(sqlite, id, opts.userId ?? null);
+      }
     }
-    const had = !!made;
+    sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id = ?').run(receiptId);
     sqlite.prepare('UPDATE receipt_matches SET split_kind = NULL, split_json = NULL, split_declined = ? WHERE receipt_id = ?').run(opts.decline ? 1 : 0, receiptId);
-    return had || !!opts.decline;
+    return !!made || !!opts.decline;
   })();
 }
 
@@ -339,43 +424,84 @@ export function pickItemCategory(sqlite: Database.Database, receiptId: number, r
   return true;
 }
 
-const aiInflight = new Set<number>();
-
-/** Ask the optional model about the items that still have no category. It only adds: any failure leaves them waiting for a pick. */
-async function categorizeWithAi(sqlite: Database.Database, receiptId: number): Promise<void> {
+/** The category an item of a matched receipt carries now, remembered or typed or model-made, or null. */
+export function itemCategory(sqlite: Database.Database, receiptId: number, rowId: number): number | null {
   const l = load(sqlite, receiptId);
-  if (!l) return;
-  const missing = itemsOf(sqlite, l.receipt, l.rows).filter((i) => i.categoryId === null);
-  if (!missing.length) return;
-  const cfg = await verifiedVision(sqlite);
-  if (!cfg) return;
-  const merchantIds = (sqlite.prepare('SELECT merchant_id FROM transactions WHERE id = ?').get(l.match.transaction_id) as { merchant_id: number | null } | undefined)?.merchant_id;
-  const examples = fewShotExamples(sqlite, merchantIds ? [merchantIds] : []);
-  const picks = await categorizeItems(sqlite, cfg, l.receipt.store_name, missing.map((i) => ({ key: i.rowId, description: i.description, amount: i.net })), examples);
+  return l ? readLines(sqlite, l.receipt, l.rows).items.find((i) => i.rowId === rowId)?.categoryId ?? null : null;
+}
+
+/**
+ * The one place an item gets its category, for reading a receipt and for splitting a matched one:
+ * a person's pick stays; otherwise the store's memory; otherwise, when a model is set up (`cfg`),
+ * the model with the household's past corrections. It only adds, so a failure leaves items waiting
+ * for a pick. Returns false, saving no model answer, when `valid` says the receipt moved on while the
+ * model was thinking.
+ */
+export async function resolveItemCategories(sqlite: Database.Database, receiptId: number, cfg: Vision | null, valid: () => boolean = () => true): Promise<boolean> {
+  const rows = sqlite.prepare(`
+    SELECT i.id, i.description, i.amount, i.category_id, i.category_source, r.store_name
+    FROM receipt_items i JOIN receipts r ON r.id = i.receipt_id WHERE i.receipt_id = ? AND i.amount > 0 ORDER BY i.position
+  `).all(receiptId) as { id: number; description: string; amount: number; category_id: number | null; category_source: string | null; store_name: string | null }[];
+  const remember = sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'remembered' WHERE id = ?");
+  const open: typeof rows = [];
+  for (const row of rows) {
+    if (row.category_source === 'typed') continue;
+    const mem = remembered(sqlite, row.store_name, row.description);
+    if (mem !== null) {
+      if (row.category_id !== mem || row.category_source !== 'remembered') remember.run(mem, row.id);
+    } else if (row.category_id === null) open.push(row);
+  }
+  if (!cfg || !open.length) return true;
+  const merchantId = (sqlite.prepare('SELECT t.merchant_id FROM receipt_matches m JOIN transactions t ON t.id = m.transaction_id WHERE m.receipt_id = ?').get(receiptId) as { merchant_id: number | null } | undefined)?.merchant_id;
+  const examples = fewShotExamples(sqlite, merchantId ? [merchantId] : []);
+  const picks = await categorizeItems(sqlite, cfg, open[0].store_name, open.map((r) => ({ key: r.id, description: r.description, amount: r.amount })), examples);
+  if (!valid()) return false;
   const set = sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'ai' WHERE id = ? AND category_id IS NULL");
   for (const [rowId, categoryId] of picks) set.run(categoryId, rowId);
+  return true;
 }
+
+/** Everything a split depends on: which charge the receipt is matched to, and the lines and totals it reads. A change in any of these ends work begun earlier. */
+function stampOf(sqlite: Database.Database, receiptId: number): string | null {
+  const l = load(sqlite, receiptId);
+  if (!l) return null;
+  return JSON.stringify([l.match.transaction_id, l.match.created_at, l.txn?.amount, l.receipt, l.rows.map((r) => [r.id, r.description, r.quantity, r.amount, r.taxed])]);
+}
+
+async function splitOnce(sqlite: Database.Database, receiptId: number): Promise<void> {
+  if (!splitAutoOn(sqlite)) return;
+  const stamp = stampOf(sqlite, receiptId);
+  if (stamp === null) return;
+  const current = (): boolean => splitAutoOn(sqlite) && stampOf(sqlite, receiptId) === stamp;
+  if (splitStatus(sqlite, receiptId).state === 'needs_pick') {
+    if (!(await resolveItemCategories(sqlite, receiptId, await verifiedVision(sqlite), current))) return;
+  }
+  if (current() && splitStatus(sqlite, receiptId).state === 'ready') applyReceiptSplit(sqlite, receiptId);
+}
+
+const running = new Set<number>();
+const queued = new Set<number>();
 
 /**
  * The automatic step for one matched receipt: categorize the items, then split if everything is
  * settled. Does nothing when Split by item automatically is off, when a person undid the split, or
- * when a person's own category or split is on the charge. Never throws.
+ * when a person's own category or split is on the charge. Work begun for an earlier match, earlier
+ * lines or before the switch went off saves nothing; a change that arrives while a run is waiting
+ * for the model queues one more run. Never throws.
  */
 export async function autoSplitReceipt(sqlite: Database.Database, receiptId: number): Promise<void> {
-  if (aiInflight.has(receiptId)) return;
-  aiInflight.add(receiptId);
+  if (running.has(receiptId)) { queued.add(receiptId); return; }
+  running.add(receiptId);
   try {
-    if (!splitAutoOn(sqlite)) return;
-    const first = splitStatus(sqlite, receiptId);
-    if (first.state === 'needs_pick') {
-      await categorizeWithAi(sqlite, receiptId);
-    }
-    const now = splitStatus(sqlite, receiptId);
-    if (now.state === 'ready') applyReceiptSplit(sqlite, receiptId);
+    do {
+      queued.delete(receiptId);
+      await splitOnce(sqlite, receiptId);
+    } while (queued.has(receiptId));
   } catch (err) {
     console.error(`[receipts] splitting receipt ${receiptId} failed:`, err instanceof Error ? err.message : err);
   } finally {
-    aiInflight.delete(receiptId);
+    running.delete(receiptId);
+    queued.delete(receiptId);
   }
 }
 
@@ -391,12 +517,9 @@ export function autoSplitSoon(sqlite: Database.Database, receiptId: number): voi
   if (l.match.split_json && l.txn) {
     const made: Made = JSON.parse(l.match.split_json);
     if (untouched(l.txn, made)) {
-      const items = itemsOf(sqlite, l.receipt, l.rows);
-      const parts = items.length && items.every((i) => i.categoryId !== null)
-        ? computeParts(l.txn.amount, items as (SplitItem & { categoryId: number })[], l.receipt, taxShareMode(sqlite)) : null;
-      const now = parts && parts.length > 1
-        ? JSON.stringify(parts.map((p) => [p.categoryId, p.amount, legNote(p.items)]))
-        : parts ? JSON.stringify([[parts[0].categoryId]]) : null;
+      const p = plan(sqlite, l as Loaded & { txn: TxnState });
+      const now = p && p.parts.length > 1 ? JSON.stringify(legsOf(p.parts, p.sign).map((g) => [g.categoryId, g.amount, g.note]))
+        : p ? JSON.stringify([[p.parts[0].categoryId]]) : null;
       const was = made.kind === 'split' ? JSON.stringify(made.legs!.map((g) => [g.categoryId, g.amount, g.note])) : JSON.stringify([[made.categoryId]]);
       if (now === was) return;
       undoReceiptSplit(sqlite, receiptId);
@@ -413,27 +536,32 @@ export function sweepReceiptSplits(sqlite: Database.Database): void {
 
 // ── Learning from a person's correction ─────────────────────────────────────────────────────────
 
-/** An item's description as itemNote writes it: "2× Milk" is Milk; a truncated tail is not an item. */
-const noteTokens = (note: string): string[] => note.split('; ').map((t) => t.replace(/^\d+×\s*/, '').trim()).filter((t) => t && !t.endsWith('…'));
-
 /**
- * A person corrected the category of a receipt-made split's part (or of the single category the receipt
- * set): the items it lists are remembered for the store under the corrected category, and the receipt's
- * items carry it. Never throws.
+ * A person set the category of a part a receipt made (`splitId` names the leg; null is the whole
+ * charge, which speaks for every item): the receipt rows that part was written from are remembered
+ * for the store under the new category and carry it, whatever the part's note now says. A part given
+ * the category it already had teaches nothing. Never throws.
  */
-export function learnFromCorrection(sqlite: Database.Database, txnId: number, corrected: { categoryId: number; note?: string | null }[]): void {
+export function learnFromCorrection(sqlite: Database.Database, txnId: number, edits: { splitId: number | null; categoryId: number }[]): void {
   try {
-    const m = sqlite.prepare('SELECT receipt_id, split_kind FROM receipt_matches WHERE transaction_id = ?').get(txnId) as { receipt_id: number; split_kind: string | null } | undefined;
-    if (!m || !m.split_kind) return;
-    const rows = sqlite.prepare('SELECT i.id, i.description, r.store_name FROM receipt_items i JOIN receipts r ON r.id = i.receipt_id WHERE i.receipt_id = ? AND i.amount > 0').all(m.receipt_id) as { id: number; description: string; store_name: string | null }[];
+    const m = sqlite.prepare('SELECT receipt_id, split_json FROM receipt_matches WHERE transaction_id = ? AND split_json IS NOT NULL').get(txnId) as { receipt_id: number; split_json: string } | undefined;
+    if (!m) return;
+    const made: Made = JSON.parse(m.split_json);
+    const parts = made.kind === 'category'
+      ? [{ id: null as number | null, categoryId: made.categoryId!, rows: made.rows ?? [] }]
+      : (made.legs ?? []).map((g) => ({ id: g.id as number | null, categoryId: g.categoryId, rows: g.rows }));
+    const store = (sqlite.prepare('SELECT store_name FROM receipts WHERE id = ?').get(m.receipt_id) as { store_name: string | null } | undefined)?.store_name ?? null;
+    const row = sqlite.prepare('SELECT id, description FROM receipt_items WHERE id = ? AND receipt_id = ?');
     sqlite.transaction(() => {
-      for (const part of corrected) {
-        const names = part.note ? new Set(noteTokens(part.note)) : null;
-        for (const row of rows) {
-          // A single-category correction names no items: it speaks for all of them.
-          if (names && !names.has(row.description)) continue;
-          sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed' WHERE id = ?").run(part.categoryId, row.id);
-          rememberItem(sqlite, row.store_name, row.description, part.categoryId);
+      for (const edit of edits) {
+        for (const part of parts.filter((p) => edit.splitId === null || p.id === edit.splitId)) {
+          if (part.categoryId === edit.categoryId) continue;
+          for (const rowId of part.rows) {
+            const r = row.get(rowId, m.receipt_id) as { id: number; description: string } | undefined;
+            if (!r) continue;
+            sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed' WHERE id = ?").run(edit.categoryId, r.id);
+            rememberItem(sqlite, store, r.description, edit.categoryId);
+          }
         }
       }
     })();
