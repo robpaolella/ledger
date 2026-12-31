@@ -710,6 +710,19 @@ describe('keeping a split current', () => {
     expect(parts(t6).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 11], [GROCERIES, 15]]);
   });
 
+  it('reads a missing tax line as tax only when the merchandise subtotal agrees with the lines, never as missing items', () => {
+    // $5 and $15 read, but the receipt prints a $27 subtotal and total: $7 of merchandise is missing, not tax.
+    const missing = receipt({ total: 27, subtotal: 27, lines: [{ d: 'DEODORANT', amount: 5, category: SUPPLIES, taxed: true }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES, taxed: false }] });
+    match(missing, charge(27));
+    expect(splitStatus(db, missing).state).toBe('unreconciled');
+    // A $20 subtotal with a $27 total and no tax line: the $7 is the tax, shared over the one taxed item.
+    const unprinted = receipt({ total: 27, subtotal: 20, lines: [{ d: 'DEODORANT', amount: 5, category: SUPPLIES, taxed: true }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES, taxed: false }] });
+    const t = charge(27);
+    match(unprinted, t);
+    expect(applyReceiptSplit(db, unprinted)).toMatchObject({ ok: true });
+    expect(parts(t).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 12], [GROCERIES, 15]]);
+  });
+
   it('splits a receipt the built-in reader read with its fee above the subtotal, sharing the fee like tax', () => {
     const read = parseReceiptText(['SAMPLE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 26.00', 'VISA ****4416 26.00'].join('\n'));
     const cats = [SUPPLIES, GROCERIES, GROCERIES];

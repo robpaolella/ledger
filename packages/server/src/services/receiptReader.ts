@@ -7,7 +7,7 @@ import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
 import { failClosedTender } from './receiptPaymentGuard.js';
-import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
+import { parseReceiptText, FEE_LINE_RE, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { readWithVision, verifiedVision } from './receiptAi.js';
 import { resolveItemCategories } from './receiptSplit.js';
@@ -185,8 +185,10 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       if (!items.length) return null;
       const sum = items.reduce((acc, it) => acc + it.amount, 0);
       const reference = subtotal ?? (total !== null && tax !== null ? total - tax - (known('tip') ?? 0) : null);
-      if (reference !== null) return Math.abs(sum - reference) <= 0.02;
-      return total !== null && Math.abs(sum - (total - (known('tip') ?? 0))) <= 0.02 ? true : null;
+      // A fee printed below the subtotal is kept as a line but is not in it, so the lines also add up without their fees.
+      const withoutFees = sum - items.filter((it) => it.amount > 0 && FEE_LINE_RE.test(it.description)).reduce((acc, it) => acc + it.amount, 0);
+      if (reference !== null) return Math.abs(sum - reference) <= 0.02 || Math.abs(withoutFees - reference) <= 0.02;
+      return total !== null && (Math.abs(sum - (total - (known('tip') ?? 0))) <= 0.02 || Math.abs(withoutFees - (total - (known('tip') ?? 0))) <= 0.02) ? true : null;
     };
     // Lines the model read are marked, and only ever added: a built-in line keeps its words,
     // quantity and tax mark, and takes the model's tax mark only where it had none.

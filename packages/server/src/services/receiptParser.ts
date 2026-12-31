@@ -570,8 +570,8 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
   return null;
 }
 
-/** A fee line printed after the subtotal: the same words the split shares like tax. */
-const LATE_FEE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
+/** A fee line: a whole-receipt charge that belongs to no item, whether printed in the item list or below the subtotal. */
+export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
 
 function parseItems(lines: string[], stopAt: number): ParsedItem[] {
   const items: ParsedItem[] = [];
@@ -816,7 +816,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   // can share it like tax (a fee above the subtotal is already an item line).
   if (subtotalAt >= 0) {
     const end = Math.min(totalAt >= 0 ? totalAt : lines.length, paymentStart >= 0 ? paymentStart : lines.length);
-    out.items.push(...parseItems(lines.slice(subtotalAt + 1, end), end).filter((i) => i.amount > 0 && LATE_FEE_RE.test(i.description)));
+    out.items.push(...parseItems(lines.slice(subtotalAt + 1, end), end).filter((i) => i.amount > 0 && FEE_LINE_RE.test(i.description)));
   }
   return out;
 }

@@ -527,6 +527,31 @@ describe('optional local vision model', () => {
     sqlite.prepare("DELETE FROM receipt_item_memory WHERE store_key = 'target'").run();
   });
 
+  it('reads a complete bill with its fee below the subtotal without a missing-lines warning, keeps the fee out of the categorization request and shares it like tax', async () => {
+    const supplies = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Home', 'Cleaning', 'Home: Cleaning', 'expense')").run().lastInsertRowid);
+    const food = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Food', 'Pantry', 'Food: Pantry', 'expense')").run().lastInsertRowid);
+    sqlite.prepare("INSERT OR REPLACE INTO receipt_item_memory (store_key, item_key, category_id) VALUES ('fee mart', 'deodorant', ?)").run(supplies);
+    await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' });
+    let prompt = '';
+    replies = [(body) => { prompt = String(body.messages[1].content); return { status: 200, content: '{"results":[]}' }; }];
+    const pdf = textPdf(['FEE MART', '12/18/2026 09:10 AM', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 26.00', 'VISA ****4242 26.00']);
+    const up = await post('editor', [{ name: 'fee.pdf', data: pdf }]);
+    await waitForReads();
+    const id = up.body.data.receipts[0].id;
+    const r = (await call('viewer', 'GET', `/api/receipts/${id}`)).body.data;
+    expect(r.readError).toBeNull();
+    expect(r.items.map((i: Detail['items'][number]) => [i.description, i.amount])).toEqual([['DEODORANT', 5], ['GROCERIES BAG', 15], ['SERVICE FEE', 4]]);
+    expect(prompt.split('Items:\n')[1]).toContain('GROCERIES BAG');
+    expect(prompt.split('Items:\n')[1]).not.toContain('SERVICE FEE');
+    const bag = (r.items as (Detail['items'][number] & { id: number })[]).find((i) => i.description === 'GROCERIES BAG')!;
+    expect((await call('editor', 'PUT', `/api/receipts/${id}/items/${bag.id}/category`, { categoryId: food })).status).toBe(200);
+    const acct = Number(sqlite.prepare("INSERT INTO accounts (name, type, classification, owner) VALUES ('Fee Card', 'credit', 'liquid', 'owner')").run().lastInsertRowid);
+    const txn = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'FEE MART', 29)").run(acct).lastInsertRowid);
+    expect((await call('editor', 'POST', `/api/receipts/${id}/match`, { transactionId: txn })).status).toBe(200);
+    await vi.waitFor(() => expect(sqlite.prepare('SELECT category_id AS c, amount AS a FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(txn)).toEqual([{ c: supplies, a: 7.25 }, { c: food, a: 21.75 }]));
+    sqlite.prepare("DELETE FROM receipt_item_memory WHERE store_key = 'fee mart'").run();
+  });
+
   it('keeps the built-in result when the model fails or answers with junk', async () => {
     const copy = await sharp(fixture('target-clean.png')).extend({ bottom: 12, background: '#ffffff' }).png().toBuffer();
     replies = [() => ({ status: 200, content: 'not json at all' })];

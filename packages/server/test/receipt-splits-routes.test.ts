@@ -346,4 +346,35 @@ describe('a person\'s edits through the routes', () => {
     expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
     expect(reviewOf(t).status).toBe('open');
   });
+
+  it('leaves the Review item open after a split-list edit of the charge resolves it and the receipt\'s split replaces that edit, then Undo', async () => {
+    const { r, t } = await guessedCharge();
+    const parts = legs(t);
+    expect((await call('editor', 'PUT', `/api/transactions/${t}`, { splits: parts.map((p, k) => ({ id: p.id, categoryId: k === 0 ? groceries : p.c, amount: p.a, note: p.note })) })).status).toBe(200);
+    expect(reviewOf(t).status).toBe('resolved');
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, { replace: true })).status).toBe(200);
+    expect(reviewOf(t).status).toBe('open');
+    expect((await call('editor', 'DELETE', `/api/receipts/${r}/split`)).status).toBe(200);
+    expect(reviewOf(t).status).toBe('open');
+  });
+
+  it('takes a split back and shows it under Needs you with automatic splitting off when a correction makes the bill unsupported', async () => {
+    expect((await call('editor', 'PUT', '/api/receipts/settings', { splitAuto: false })).status).toBe(200);
+    try {
+      const r = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }, { d: 'SERVICE FEE', amount: 3 }]);
+      const t = charge(28);
+      expect((await call('editor', 'PATCH', `/api/receipts/${r}`, { subtotal: 23, tax: 2, total: 25, tip: 3 })).status).toBe(200);
+      expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(200);
+      expect((await call('editor', 'POST', `/api/receipts/${r}/split`, {})).status).toBe(200);
+      expect(legs(t).map((p) => [p.c, p.a])).toEqual([[supplies, 7], [groceries, 21]]);
+      // The correction drops the fee: the $25 total now holds the tip, so $28 counts it twice.
+      const fixed = await call('editor', 'PATCH', `/api/receipts/${r}`, { subtotal: 20, items: [{ description: 'DEODORANT', amount: 5, categoryId: supplies }, { description: 'GROCERIES BAG', amount: 15, categoryId: groceries }] });
+      expect(fixed.status).toBe(200);
+      expect(legs(t)).toEqual([]);
+      const detail = (await call('editor', 'GET', `/api/receipts/${r}`)).body.data;
+      expect(detail).toMatchObject({ stage: 'needs', reason: 'split_differs' });
+    } finally {
+      await call('editor', 'PUT', '/api/receipts/settings', { splitAuto: true });
+    }
+  });
 });

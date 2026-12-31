@@ -6,6 +6,7 @@ import { validateSplits, saveSplits, type SplitInput } from './splits.js';
 import { flagReview, reopenReview, resolveReview, defaultAssigneeForTxn } from './reviews.js';
 import { trustedConfidence, fewShotExamples } from './llmCategorize.js';
 import { categorizeItems, verifiedVision } from './receiptAi.js';
+import { FEE_LINE_RE } from './receiptParser.js';
 
 type Vision = NonNullable<Awaited<ReturnType<typeof verifiedVision>>>;
 
@@ -45,7 +46,6 @@ export const taxShareMode = (sqlite: Database.Database): TaxShare => (getConfig(
 export const storeKey = (name: string | null): string => normalizeMerchantName(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 /** "DOVE DEO STICK 00123456" and "Dove Deo Stick" are one item: long digit runs (UPCs, SKUs) and punctuation are dropped. */
-const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
 
 export const itemKey = (description: string): string =>
   description.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((t) => t && !/^\d{3,}$/.test(t)).join(' ');
@@ -100,7 +100,7 @@ export function readLines(sqlite: Database.Database, receipt: ReceiptFacts, rows
   const items: SplitItem[] = [];
   let couponsC = 0;
   for (const row of rows) {
-    // A printed fee is part of the subtotal but belongs to no item, so it is shared like tax.
+    // A printed fee belongs to no item, whether the receipt lists it above its subtotal or below it, so it is shared like tax.
     if (row.amount > 0 && FEE_LINE_RE.test(row.description)) couponsC += cents(row.amount);
     else if (row.amount > 0) {
       const mem = row.category_source === 'typed' ? null : remembered(sqlite, receipt.store_name, row.description);
@@ -154,7 +154,10 @@ export function computeParts(
     let includedC = 0;
     if (printedTipC > 0 && Math.abs(gapC - printedTipC) <= 1) includedC = printedTipC;
     else if (Math.abs(gapC) > 1) {
-      if (receipt.tax !== null || gapC < 0) return null;
+      // An unprinted tax is inferred only when the merchandise subtotal agrees with the lines read; otherwise lines are missing.
+      const subC = receipt.subtotal === null ? null : cents(receipt.subtotal);
+      const linesAgree = subC === null || Math.abs(subC - itemsC) <= 1 || Math.abs(subC - itemsC - couponsC) <= 1;
+      if (receipt.tax !== null || gapC < 0 || !linesAgree) return null;
       taxC += gapC;
     }
     const paidC = receipt.card_charge === null || receipt.card_charge === undefined ? totalC : cents(receipt.card_charge);
@@ -329,12 +332,24 @@ function load(sqlite: Database.Database, receiptId: number) {
 }
 type Loaded = NonNullable<ReturnType<typeof load>>;
 
-/** The split the loaded receipt makes on its charge, or null while an item has no category or the lines do not account for the charge. */
-/** The charge must still be what the receipt says was paid, in the right direction, or nothing is allocated. */
-const chargeSupported = (l: Loaded & { txn: TxnState }): boolean => l.txn.amount !== 0 && l.refund === l.txn.amount < 0 && chargeAgrees(l.receipt, Math.abs(l.txn.amount));
+/** The charge must still be what the receipt says was paid, in the right direction: the tender and tip line only, not the bill. */
+const tenderSupported = (l: Loaded & { txn: TxnState }): boolean => l.txn.amount !== 0 && l.refund === l.txn.amount < 0 && chargeAgrees(l.receipt, Math.abs(l.txn.amount));
 
+/**
+ * A charge a receipt can still explain: its tender agrees and the lines read add up to the bill (items, fees, tax and the tip paid).
+ * Categories play no part, so a category-only change never fails it. A receipt with no items left explains nothing and is left to the status.
+ */
+function chargeSupported(sqlite: Database.Database, l: Loaded & { txn: TxnState }): boolean {
+  if (!tenderSupported(l)) return false;
+  const lines = readLines(sqlite, l.receipt, l.rows);
+  if (!lines.items.length) return true;
+  const probe = lines.items.map((i) => ({ ...i, categoryId: 0 }));
+  return computeParts(Math.abs(l.txn.amount), { items: probe, couponsC: lines.couponsC }, l.receipt, 'all') !== null;
+}
+
+/** The split the loaded receipt makes on its charge, or null while an item has no category or the lines do not account for the charge. */
 function plan(sqlite: Database.Database, l: Loaded & { txn: TxnState }): { parts: Parts; sign: 1 | -1 } | null {
-  if (!chargeSupported(l)) return null;
+  if (!tenderSupported(l)) return null;
   const lines = readLines(sqlite, l.receipt, l.rows);
   if (!lines.items.length || lines.items.some((i) => i.categoryId === null)) return null;
   const parts = computeParts(Math.abs(l.txn.amount), { items: lines.items as (SplitItem & { categoryId: number })[], couponsC: lines.couponsC }, l.receipt, taxShareMode(sqlite));
@@ -370,7 +385,7 @@ export function splitStatus(sqlite: Database.Database, receiptId: number, opts: 
 export function splitHold(sqlite: Database.Database, receiptId: number): 'split_pick' | 'split_differs' | null {
   const l = load(sqlite, receiptId);
   // A split taken back for an unsupported charge stays visible however the charge reads now (a person's own allocation may be back on it).
-  if (l?.txn && l.match.split_unsupported === 1 && !chargeSupported(l as Loaded & { txn: TxnState })) return 'split_differs';
+  if (l?.txn && l.match.split_unsupported === 1 && !chargeSupported(sqlite, l as Loaded & { txn: TxnState })) return 'split_differs';
   if (!splitAutoOn(sqlite)) return null;
   const { state } = splitStatus(sqlite, receiptId);
   if (state === 'needs_pick') return 'split_pick';
@@ -606,7 +621,7 @@ export function autoSplitSoon(sqlite: Database.Database, receiptId: number): voi
       }
       // With the switch off nobody re-splits by themselves, but a split the receipt no longer supports is still taken back.
       // Parts whose items cannot be verified are left as they are, with links that no longer point at any item.
-      const supported = chargeSupported(l as Loaded & { txn: TxnState });
+      const supported = chargeSupported(sqlite, l as Loaded & { txn: TxnState });
       if (!auto && supported) return;
       if (!supported) sqlite.prepare('UPDATE receipt_matches SET split_unsupported = 1 WHERE receipt_id = ?').run(receiptId);
       undoReceiptSplit(sqlite, receiptId);
