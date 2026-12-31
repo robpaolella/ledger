@@ -407,8 +407,10 @@ describe('a person\'s edits through the routes', () => {
       await call('editor', 'POST', `/api/receipts/${c}/match`, { transactionId: t3 });
       expect((await call('editor', 'POST', `/api/receipts/${c}/split`, {})).status).toBe(200);
       expect((await call('editor', 'PATCH', `/api/transactions/${t3}/splits/${legs(t3)[0].id}`, { categoryId: groceries })).status).toBe(200);
+      const edited = legs(t3).map((l) => ({ id: l.id, c: l.c, a: l.a, note: l.note }));
+      expect(edited[0].c).toBe(groceries);
       await clear(c);
-      expect(legs(t3)).toHaveLength(2);
+      expect(legs(t3)).toEqual(edited);
       // A matched receipt that never had a split, cleared, is not held for one.
       const d = receipt(lines);
       const t4 = charge();

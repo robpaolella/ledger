@@ -81,10 +81,10 @@ function detail(id: number) {
   }));
   const items = (sqlite.prepare('SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(id) as {
     id: number; position: number; description: string; quantity: number | null; amount: number; taxed: number | null;
-    category_id: number | null; category_source: string | null; source: string;
+    category_id: number | null; category_source: string | null; source: string; after_subtotal: number;
   }[]).map((i) => ({
     id: i.id, position: i.position, description: i.description, quantity: i.quantity, amount: i.amount,
-    taxed: i.taxed === null ? null : i.taxed === 1, categoryId: i.category_id, categorySource: i.category_source, source: i.source,
+    taxed: i.taxed === null ? null : i.taxed === 1, categoryId: i.category_id, categorySource: i.category_source, source: i.source, afterSubtotal: i.after_subtotal === 1,
   }));
   const fields = Object.fromEntries((sqlite.prepare('SELECT name, source, confidence FROM receipt_fields WHERE receipt_id = ?').all(id) as
     { name: string; source: string; confidence: number | null }[]).map((f) => [f.name, { source: f.source, confidence: f.confidence }]));
@@ -446,7 +446,9 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
       }
       const quantity = raw.quantity == null ? null : toFinite(raw.quantity);
       if (raw.taxed != null && typeof raw.taxed !== 'boolean') return res.status(400).json({ error: 'taxed must be true, false or empty' });
+      if (raw.afterSubtotal != null && typeof raw.afterSubtotal !== 'boolean') return res.status(400).json({ error: 'afterSubtotal must be true, false or empty' });
       items.push({
+        afterSubtotal: raw.afterSubtotal === true,
         description: raw.description.trim().slice(0, 200), quantity, amount: Math.round(amount * 100) / 100,
         taxed: (raw.taxed as boolean | null | undefined) ?? null, categoryId, categorySource: categoryId ? 'typed' : null,
       });

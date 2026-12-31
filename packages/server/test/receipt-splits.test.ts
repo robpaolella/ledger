@@ -100,7 +100,7 @@ function fixture(): Database.Database {
   return d;
 }
 
-interface Line { d: string; amount: number; taxed?: boolean | null; category?: number; source?: 'typed' | 'ai' }
+interface Line { d: string; amount: number; taxed?: boolean | null; category?: number; source?: 'typed' | 'ai'; /** A fee printed below the receipt's subtotal. */ late?: boolean }
 
 function receipt(o: { store?: string; total: number; subtotal?: number | null; tax?: number | null; tip?: number | null; cardCharge?: number | null; lines: Line[] }): number {
   const id = Number(db.prepare(`
@@ -108,8 +108,8 @@ function receipt(o: { store?: string; total: number; subtotal?: number | null; t
     VALUES ('open', 'read', ?, '2026-12-18', ?, ?, ?, ?, ?, '4416', 'card')
   `).run(o.store ?? 'Target', o.total, o.subtotal ?? null, o.tax ?? null, o.tip ?? null, o.cardCharge ?? null).lastInsertRowid);
   o.lines.forEach((l, i) => db.prepare(`
-    INSERT INTO receipt_items (receipt_id, position, description, amount, taxed, category_id, category_source, source) VALUES (?, ?, ?, ?, ?, ?, ?, 'builtin')
-  `).run(id, i, l.d, l.amount, l.taxed === undefined || l.taxed === null ? null : l.taxed ? 1 : 0, l.category ?? null, l.category ? (l.source ?? 'typed') : null));
+    INSERT INTO receipt_items (receipt_id, position, description, amount, taxed, category_id, category_source, source, after_subtotal) VALUES (?, ?, ?, ?, ?, ?, ?, 'builtin', ?)
+  `).run(id, i, l.d, l.amount, l.taxed === undefined || l.taxed === null ? null : l.taxed ? 1 : 0, l.category ?? null, l.category ? (l.source ?? 'typed') : null, l.late ? 1 : 0));
   return id;
 }
 
@@ -726,7 +726,7 @@ describe('keeping a split current', () => {
   it('leaves a bill with no printed tax to a person unless the merchandise subtotal is there and no printed tip hides in the gap', async () => {
     const two = [{ d: 'DEODORANT', amount: 5, category: SUPPLIES, taxed: true }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES, taxed: false }];
     // A $4 item the reader missed, then a printed $24 subtotal and a $4 fee below it: the fee cannot stand in for the item.
-    const masked = receipt({ total: 30, subtotal: 24, lines: [...two, { d: 'SERVICE FEE', amount: 4 }] });
+    const masked = receipt({ total: 30, subtotal: 24, lines: [...two, { d: 'SERVICE FEE', amount: 4, late: true }] });
     const t1 = charge(30);
     match(masked, t1);
     expect(splitStatus(db, masked).state).toBe('unreconciled');
@@ -750,10 +750,52 @@ describe('keeping a split current', () => {
     await autoSplitReceipt(db, tipped);
     expect(parts(t3)).toEqual([]);
     // Controls: the subtotal agrees (a fee outside it is left out of the sum), so the whole gap is tax.
-    const fee = receipt({ total: 31, subtotal: 20, lines: [...two, { d: 'SERVICE FEE', amount: 4 }] });
+    const fee = receipt({ total: 31, subtotal: 20, lines: [...two, { d: 'SERVICE FEE', amount: 4, late: true }] });
     const t4 = charge(31);
     match(fee, t4);
     expect(splitStatus(db, fee).state).toBe('ready');
+  });
+
+  it('infers the unprinted tax of a bill whose fee sits inside the subtotal, and refuses the same lines when the fee is below it', async () => {
+    // $5 and $15 with a $4 fee above a $24 subtotal: the gap to the $26 total is tax, shared with the fee over 5:15.
+    const inside = parseReceiptText(['SAMPLE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TOTAL 26.00'].join('\n'));
+    const cats = [SUPPLIES, GROCERIES, null];
+    const fromRead = (read: ReturnType<typeof parseReceiptText>) => receipt({ total: read.total!, subtotal: read.subtotal, lines: read.items.map((i, k) => ({ d: i.description, amount: i.amount, category: cats[k] ?? undefined, late: i.afterSubtotal })) });
+    const r = fromRead(inside);
+    const t = charge(26);
+    match(r, t);
+    expect(applyReceiptSplit(db, r)).toMatchObject({ ok: true });
+    expect(parts(t).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 6.5], [GROCERIES, 19.5]]);
+    // The same lines with the fee printed below a $20 subtotal and a $30 total leave $6 of tax; with a $24 subtotal they lack an item.
+    const below = parseReceiptText(['SAMPLE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TOTAL 30.00'].join('\n'));
+    const ok = fromRead(below);
+    const t2 = charge(30);
+    match(ok, t2);
+    expect(splitStatus(db, ok).state).toBe('ready');
+    const short = parseReceiptText(['SAMPLE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TOTAL 30.00'].join('\n'));
+    const missing = fromRead(short);
+    const t3 = charge(30);
+    match(missing, t3);
+    expect(splitStatus(db, missing).state).toBe('unreconciled');
+    expect(applyReceiptSplit(db, missing)).toMatchObject({ ok: false });
+  });
+
+  it('leaves a card payment above what the lines explain to a person when the receipt has no grand total', async () => {
+    const lines = [{ d: 'DEODORANT', amount: 5, category: SUPPLIES, taxed: true }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES, taxed: false }];
+    // $20 of items with $2 tax is $22: the other $3 of a $25 card payment has no line.
+    const over = receipt({ total: null as unknown as number, subtotal: 20, tax: 2, cardCharge: 25, lines });
+    const t = charge(25);
+    match(over, t);
+    expect(splitStatus(db, over).state).toBe('unreconciled');
+    expect(applyReceiptSplit(db, over)).toMatchObject({ ok: false });
+    await autoSplitReceipt(db, over);
+    expect(parts(t)).toEqual([]);
+    // Control: a card payment of exactly what the lines explain splits.
+    const exact = receipt({ total: null as unknown as number, subtotal: 20, tax: 2, cardCharge: 22, lines });
+    const t2 = charge(22);
+    match(exact, t2);
+    expect(applyReceiptSplit(db, exact)).toMatchObject({ ok: true });
+    expect(parts(t2).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 7], [GROCERIES, 15]]);
   });
 
   it('splits a receipt the built-in reader read with its fee above the subtotal, sharing the fee like tax', () => {
@@ -771,7 +813,7 @@ describe('keeping a split current', () => {
     const read = parseReceiptText(text);
     expect(read.items.map((i) => [i.description, i.amount])).toEqual([['DEODORANT', 5], ['GROCERIES BAG', 15], ['SERVICE FEE', 4]]);
     const cats = [SUPPLIES, GROCERIES, null];
-    const r = receipt({ total: read.total!, subtotal: read.subtotal, tax: read.tax, tip: read.tip, cardCharge: read.cardCharge, lines: read.items.map((i, k) => ({ d: i.description, amount: i.amount, category: cats[k] ?? undefined })) });
+    const r = receipt({ total: read.total!, subtotal: read.subtotal, tax: read.tax, tip: read.tip, cardCharge: read.cardCharge, lines: read.items.map((i, k) => ({ d: i.description, amount: i.amount, category: cats[k] ?? undefined, late: i.afterSubtotal })) });
     const t = charge(29);
     match(r, t);
     expect(splitStatus(db, r).state).toBe('ready');

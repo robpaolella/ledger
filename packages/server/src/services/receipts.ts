@@ -56,6 +56,8 @@ export interface ItemInput {
   quantity?: number | null;
   amount: number;
   taxed?: boolean | null;
+  /** A fee printed below the receipt's subtotal, which the subtotal does not include. */
+  afterSubtotal?: boolean;
   categoryId?: number | null;
   categorySource?: 'remembered' | 'ai' | 'typed' | null;
   /** Who read this line, when it differs from the list's source (a model-read line beside built-in ones). */
@@ -68,15 +70,15 @@ export interface ItemInput {
  */
 export function replaceItems(sqlite: Database.Database, receiptId: number, items: ItemInput[], source: FieldSource): void {
   const insert = sqlite.prepare(`
-    INSERT INTO receipt_items (receipt_id, position, description, quantity, amount, taxed, category_id, category_source, source)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO receipt_items (receipt_id, position, description, quantity, amount, taxed, category_id, category_source, source, after_subtotal)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   sqlite.transaction(() => {
     sqlite.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(receiptId);
     items.forEach((it, i) => insert.run(
       receiptId, i, it.description, it.quantity ?? null, it.amount,
       it.taxed === undefined || it.taxed === null ? null : it.taxed ? 1 : 0,
-      it.categoryId ?? null, it.categoryId ? (it.categorySource ?? null) : null, it.source ?? source,
+      it.categoryId ?? null, it.categoryId ? (it.categorySource ?? null) : null, it.source ?? source, it.afterSubtotal ? 1 : 0,
     ));
     if (source === 'typed') {
       sqlite.prepare(`

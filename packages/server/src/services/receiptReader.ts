@@ -7,7 +7,7 @@ import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
 import { failClosedTender } from './receiptPaymentGuard.js';
-import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
+import { FEE_LINE_RE, parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { readWithVision, verifiedVision } from './receiptAi.js';
 import { resolveItemCategories } from './receiptSplit.js';
@@ -125,6 +125,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     const texts: string[] = [];
     const scans: { file: string; text: string; items: ParsedItem[]; image: boolean }[] = [];
     let source: FieldSource = 'builtin';
+    let subtotalSeen = false;
     for (const f of files) {
       const file = openReceiptFile(f.sha256, f.kind, 'original', false);
       if (!file) continue;
@@ -140,7 +141,10 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
           scan.text = await withinPageTimeout((job) => ocr(bytes, job), ms);
         }
         texts.push(scan.text);
-        scan.items = parseReceiptText(scan.text).items;
+        const page = parseReceiptText(scan.text);
+        // The subtotal splits the whole receipt, not one picture: a fee on a later picture than the subtotal is printed below it.
+        scan.items = subtotalSeen ? page.items.map((it) => (it.amount > 0 && FEE_LINE_RE.test(it.description) ? { ...it, afterSubtotal: true } : it)) : page.items;
+        if (page.subtotal !== null) subtotalSeen = true;
       } catch (err) {
         console.error(`Receipt ${receiptId} page ${f.page}: reading failed:`, err instanceof Error ? err.message : err);
       }

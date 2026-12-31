@@ -34,7 +34,7 @@ interface Detail {
   id: number; state: string; readStatus: string; readError: string | null; reader: string | null; storeName: string | null; purchaseDate: string | null;
   total: number | null; subtotal: number | null; tax: number | null; cardCharge: number | null; cardLastFour: string | null;
   files: { id: number; page: number; kind: string; missing: boolean; hasPreview: boolean; width: number | null; height: number | null }[];
-  items: { description: string; amount: number; taxed: boolean | null; categoryId: number | null; categorySource: string | null; source: string }[];
+  items: { description: string; amount: number; taxed: boolean | null; categoryId: number | null; categorySource: string | null; source: string; afterSubtotal: boolean }[];
   fields: Record<string, { source: string }>;
   match: unknown;
 }
@@ -556,13 +556,17 @@ describe('optional local vision model', () => {
     const { readReceipt } = await import('../src/services/receiptReader.js');
     await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' });
     const visionRequests = () => (asked as { messages: { images?: string[] }[] }[]).filter((b) => b.messages[1]?.images?.length).length;
-    const readAs = async (seed: number, text: string): Promise<{ detail: Detail; asked: number }> => {
-      const up = await post('editor', [{ name: `fees${seed}.png`, data: await sharp(fixture('target-clean.png')).extend({ top: 40 + seed, background: '#ffffff' }).png().toBuffer() }]);
+    // One text per picture; several pictures are combined into one receipt, read in page order.
+    const readAs = async (seed: number, text: string | string[]): Promise<{ detail: Detail; asked: number }> => {
+      const texts = Array.isArray(text) ? text : [text];
+      const pictures = await Promise.all(texts.map(async (_, k) => ({ name: `fees${seed}-${k}.png`, data: await sharp(fixture('target-clean.png')).extend({ top: 40 + seed + 7 * k, background: '#ffffff' }).png().toBuffer() })));
+      const up = await post('editor', pictures, '/api/receipts', texts.length > 1 ? { combine: 'true' } : {});
       const id = up.body.data.receipts[0].id;
       await waitForReads();
       replies = [];
       const before = visionRequests();
-      await readReceipt(sqlite, id, { ocr: async () => text });
+      let page = 0;
+      await readReceipt(sqlite, id, { ocr: async () => texts[page++] });
       return { detail: (await call('viewer', 'GET', `/api/receipts/${id}`)).body.data, asked: visionRequests() - before };
     };
     // Fees on both sides of the subtotal: 20 + 1 above it make 21, and the 4 below it is on the bill only.
@@ -574,6 +578,14 @@ describe('optional local vision model', () => {
     const short = await readAs(2, ['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'].join('\n'));
     expect(short.asked).toBeGreaterThan(0);
     expect(short.detail.readError).toMatch(/may be missing/);
+    // The same bills with the subtotal ending the first picture and the fee, tax and total starting the second.
+    const sectionsBoth = await readAs(3, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 1.00', 'SUBTOTAL 21.00'].join('\n'), ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 27.00', 'VISA ****4242 27.00'].join('\n')]);
+    expect(sectionsBoth.detail.items.map((i) => [i.amount, i.afterSubtotal])).toEqual([[5, false], [15, false], [1, false], [4, true]]);
+    expect(sectionsBoth.detail.readError).toBeNull();
+    expect(sectionsBoth.asked).toBe(0);
+    const sectionsShort = await readAs(4, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'].join('\n')]);
+    expect(sectionsShort.asked).toBeGreaterThan(0);
+    expect(sectionsShort.detail.readError).toMatch(/may be missing/);
   });
 
   it('keeps the built-in result when the model fails or answers with junk', async () => {
