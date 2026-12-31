@@ -686,6 +686,12 @@ describe('optional local vision model', () => {
     expect((await call('editor', 'POST', `/api/receipts/${competingId}/match`, { transactionId: competingTxn })).status).toBe(200);
     expect((await call('editor', 'POST', `/api/receipts/${competingId}/split`, {})).status).toBe(409);
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(competingTxn)).toEqual({ n: 0 });
+    // A last picture that repeats TOTAL and the card line above its card slip keeps the total boundary: the slip's lines never become items, and no picture is sent to the model for them.
+    const slip = await readAs(1000, [['SLIP MART', 'MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 8.00', 'TAX 0.50', 'TOTAL 8.50', 'VISA ****4242 8.50'].join('\n'),
+      ['TOTAL 8.50', 'VISA ****4242 8.50', 'APPROVED 8.50', 'AUTH CODE 123456', 'TERMINAL 00012 CHIP READ 8.50', 'CUSTOMER COPY 4.00'].join('\n')]);
+    expect(slip.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(slip.detail.readError).toBeNull();
+    expect(slip.asked).toBe(0);
     // A different fee of the same price is not the repeated one, whichever order the model lists them in.
     for (const order of [[{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }], [{ description: 'DELIVERY FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }]]) {
       const twoFees = await readAs(order[0].description === 'SERVICE FEE' ? 100 : 200, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],
