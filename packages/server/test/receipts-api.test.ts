@@ -607,6 +607,26 @@ describe('optional local vision model', () => {
     expect(recoveredOverlap.asked).toBe(2);
     expect(recoveredOverlap.detail.items.map((i) => [i.amount, i.afterSubtotal])).toEqual([[5, false], [15, false], [4, false]]);
     expect(recoveredOverlap.detail.readError).toBeNull();
+    // Two distinct purchases of the same two items that follow each other across a join are not overlap when only the lines as printed add up to the subtotal.
+    const separate = await readAs(9, [['FEE MART', 'MILK 5.00', 'CHEESE 15.00'].join('\n'), ['MILK 5.00', 'CHEESE 15.00', 'SUBTOTAL 40.00', 'TAX 2.00', 'TOTAL 42.00', 'VISA ****4242 42.00'].join('\n')]);
+    expect(separate.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['CHEESE', 15], ['MILK', 5], ['CHEESE', 15]]);
+    expect(separate.detail.readError).toBeNull();
+    expect(separate.asked).toBe(0);
+    // A different fee of the same price is not the repeated one, whichever order the model lists them in.
+    for (const order of [[{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }], [{ description: 'DELIVERY FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }]]) {
+      const twoFees = await readAs(order[0].description === 'SERVICE FEE' ? 100 : 200, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],
+        [() => ({ status: 200, content: JSON.stringify({ items: [] }) }), () => ({ status: 200, content: JSON.stringify({ total: 30, items: order }) })]);
+      expect(twoFees.detail.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, false], ['DELIVERY FEE', 4, true]]);
+      expect(twoFees.detail.readError).toBeNull();
+    }
+    // A picture that only repeats lines can still hold an item the text missed: it is asked when the receipt falls short, and its new line is kept.
+    const asks: number[] = [];
+    const overlapShort = await readAs(20, [['FEE MART', 'MILK 5.00', 'BREAD 3.00'].join('\n'), ['MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 20.00', 'TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00'].join('\n')],
+      [(body) => { asks.push(1); expect(body.messages[1].images).toHaveLength(1); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }] }) }; },
+        (body) => { asks.push(2); expect(body.messages[1].images).toHaveLength(1); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }, { description: 'PAPER TOWELS', amount: 12 }] }) }; }]);
+    expect(asks).toEqual([1, 2]);
+    expect(overlapShort.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3], ['PAPER TOWELS', 12]]);
+    expect(overlapShort.detail.readError).toBeNull();
   });
 
   it('keeps the built-in result when the model fails or answers with junk', async () => {

@@ -435,14 +435,7 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
   if ('items' in body) {
     if (!Array.isArray(body.items) || body.items.length > 200) return res.status(400).json({ error: 'items must be a list of up to 200 lines' });
     items = [];
-    const stored = (sqlite.prepare('SELECT description, amount FROM receipt_items WHERE receipt_id = ? AND after_subtotal = 1 ORDER BY position').all(id) as { description: string; amount: number }[])
-      .map((r) => ({ key: `${r.description.trim().toLowerCase()}|${Math.round(r.amount * 100)}` }));
-    const takeStoredPosition = (description: string, amount: number): boolean => {
-      const at = stored.findIndex((r) => r.key === `${description.trim().slice(0, 200).toLowerCase()}|${Math.round(amount * 100)}`);
-      if (at < 0) return false;
-      stored.splice(at, 1);
-      return true;
-    };
+    const placed: { claimed: number | null; id: unknown; stated: boolean | null }[] = [];
     for (const raw of body.items as Record<string, unknown>[]) {
       const amount = toFinite(raw?.amount);
       if (typeof raw?.description !== 'string' || !raw.description.trim() || amount === null || Math.abs(amount) > 1_000_000) {
@@ -455,14 +448,24 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
       const quantity = raw.quantity == null ? null : toFinite(raw.quantity);
       if (raw.taxed != null && typeof raw.taxed !== 'boolean') return res.status(400).json({ error: 'taxed must be true, false or empty' });
       if (raw.afterSubtotal != null && typeof raw.afterSubtotal !== 'boolean') return res.status(400).json({ error: 'afterSubtotal must be true, false or empty' });
-      // An omitted position is unknown, not "above": the same fee keeps where the receipt printed it, so a rewritten list cannot turn a late fee into one the subtotal counts.
-      const known = raw.afterSubtotal == null ? takeStoredPosition(raw.description, Math.round(amount * 100) / 100) : raw.afterSubtotal;
+      placed.push({ claimed: null, id: raw.id, stated: raw.afterSubtotal ?? null });
       items.push({
-        afterSubtotal: known,
         description: raw.description.trim().slice(0, 200), quantity, amount: Math.round(amount * 100) / 100,
         taxed: (raw.taxed as boolean | null | undefined) ?? null, categoryId, categorySource: categoryId ? 'typed' : null,
       });
     }
+    // Where a fee was printed is not changed by editing it: a line that names its stored row (by id), or repeats a stored line's name and price, keeps that row's position
+    // unless the edit states one. Each stored row answers one line, so two equal fees keep one mark each.
+    const rows = (sqlite.prepare('SELECT id, description, amount, after_subtotal FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(id) as { id: number; description: string; amount: number; after_subtotal: number }[])
+      .map((r) => ({ id: r.id, key: `${r.description.trim().toLowerCase()}|${Math.round(r.amount * 100)}`, late: r.after_subtotal === 1, taken: false }));
+    const keyOf = (i: ItemInput): string => `${i.description.toLowerCase()}|${Math.round(i.amount * 100)}`;
+    const claim = (at: number, row: (typeof rows)[number]): void => { row.taken = true; placed[at].claimed = row.id; items![at].afterSubtotal = placed[at].stated ?? row.late; };
+    items.forEach((_, at) => { const row = rows.find((r) => !r.taken && r.id === placed[at].id); if (row) claim(at, row); });
+    items.forEach((it, at) => {
+      if (placed[at].claimed !== null) return;
+      const row = rows.find((r) => !r.taken && r.key === keyOf(it));
+      if (row) claim(at, row); else items![at].afterSubtotal = placed[at].stated ?? false;
+    });
   }
 
   sqlite.transaction(() => {

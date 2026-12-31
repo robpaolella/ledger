@@ -415,6 +415,37 @@ describe('a person\'s edits through the routes', () => {
     expect(mark(whole)).toBe(0);
   });
 
+  it('keeps a fee below the subtotal when its amount is corrected by row, and gives two equal fees one mark each', async () => {
+    const lines = [{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }, { d: 'SERVICE FEE', amount: 4 }];
+    const marks = (r: number) => (sqlite.prepare("SELECT after_subtotal AS late FROM receipt_items WHERE receipt_id = ? AND description = 'SERVICE FEE' ORDER BY position").all(r) as { late: number }[]).map((m) => m.late);
+    const rowsOf = (r: number) => (sqlite.prepare('SELECT id, description, amount FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(r) as { id: number; description: string; amount: number }[]);
+    // $5 of merchandise is missing under a $25 subtotal; the fee below it was read as $4 and is corrected to $5, which must not let it stand for the missing item.
+    const r = receipt(lines);
+    sqlite.prepare("UPDATE receipts SET total = 30, subtotal = 25, tax = NULL WHERE id = ?").run(r);
+    sqlite.prepare("UPDATE receipt_items SET after_subtotal = 1 WHERE receipt_id = ? AND description = 'SERVICE FEE'").run(r);
+    const t = charge(30);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    const [a, b, fee] = rowsOf(r);
+    const payload = [{ id: a.id, description: a.description, amount: 5, categoryId: supplies }, { id: b.id, description: b.description, amount: 15, categoryId: groceries }, { id: fee.id, description: 'SERVICE FEE', amount: 5 }];
+    expect((await call('editor', 'PATCH', `/api/receipts/${r}`, { items: payload })).status).toBe(200);
+    expect(marks(r)).toEqual([1]);
+    await call('editor', 'POST', `/api/receipts/${r}/split`, {});
+    await vi.waitFor(async () => expect((await call('editor', 'GET', `/api/receipts/${r}`)).body.data).toMatchObject({ stage: 'needs', reason: 'split_differs' }));
+    expect(legs(t)).toEqual([]);
+    // Two $4 fees, one printed above the subtotal and one below it, keep their own marks whether the edit states one, both or neither.
+    const two = receipt([...lines, { d: 'SERVICE FEE', amount: 4 }]);
+    sqlite.prepare("UPDATE receipt_items SET after_subtotal = 1 WHERE id = (SELECT MAX(id) FROM receipt_items WHERE receipt_id = ?)").run(two);
+    expect(marks(two)).toEqual([0, 1]);
+    const fees = [{ description: 'SERVICE FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }];
+    const send = async (second: boolean | undefined) => (await call('editor', 'PATCH', `/api/receipts/${two}`, { items: [{ description: 'DEODORANT', amount: 5 }, { description: 'GROCERIES BAG', amount: 15 }, fees[0], { ...fees[1], ...(second === undefined ? {} : { afterSubtotal: second }) }] })).status;
+    expect(await send(undefined)).toBe(200);
+    expect(marks(two)).toEqual([0, 1]);
+    expect(await send(true)).toBe(200);
+    expect(marks(two)).toEqual([0, 1]);
+    expect(await send(false)).toBe(200);
+    expect(marks(two)).toEqual([0, 0]);
+  });
+
   it('takes a split back when a correction clears every item with automatic splitting off, keeping a person\'s earlier category and hand edits apart', async () => {
     expect((await call('editor', 'PUT', '/api/receipts/settings', { splitAuto: false })).status).toBe(200);
     try {
