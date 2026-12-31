@@ -1,0 +1,8 @@
+{
+  "design_issue": 470,
+  "covers": [470],
+  "revision": 1,
+  "versions": { "approved": "index.html" },
+  "states": ["one-card", "month-picked", "bar-hover", "drilled-expense", "drilled-income", "weekly-range", "phone-tap"],
+  "themes": ["light", "dark"]
+}
