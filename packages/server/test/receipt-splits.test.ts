@@ -665,6 +665,77 @@ describe('keeping a split current', () => {
     }
   });
 
+  it('tells a printed fee from a tip the total already holds: an additional tip is charged once, an included one never twice', () => {
+    const lines = (fee: number): Line[] => [...twoParts, { d: 'SERVICE FEE', amount: fee, category: GROCERIES }];
+    const extra = receipt({ total: 26, subtotal: 20, tax: 2, tip: 3, cardCharge: 26, lines: lines(4) });
+    const t1 = charge(29);
+    match(extra, t1);
+    expect(splitStatus(db, extra).state).toBe('ready');
+    expect(applyReceiptSplit(db, extra)).toMatchObject({ ok: true });
+    expect(sum(parts(t1).map((p) => p.a))).toBe(29);
+    unmatchReceipt(db, extra);
+
+    const included = receipt({ total: 26, subtotal: 20, tax: 2, tip: 3, cardCharge: 26, lines: lines(1) });
+    const t2 = charge(29);
+    match(included, t2);
+    expect(splitStatus(db, included).state).toBe('differs');
+    unmatchReceipt(db, included);
+    const t3 = charge(26);
+    match(included, t3);
+    expect(splitStatus(db, included).state).toBe('ready');
+  });
+
+  it('keeps a receipt whose split was taken back for its tender under Needs you even with Split by item automatically off', async () => {
+    setConfig(db, SPLIT_AUTO_KEY, '0');
+    const r = receipt({ total: 22, tax: 2, lines: twoParts });
+    const t = charge(22);
+    match(r, t);
+    expect(applyReceiptSplit(db, r)).toMatchObject({ ok: true });
+    expect(stageOf(db, r, { today: '2026-12-20' })).toEqual({ stage: 'matched', reason: null });
+    db.prepare('UPDATE receipts SET card_charge = 12 WHERE id = ?').run(r);
+    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
+    autoSplitSoon(db, r);
+    expect(parts(t)).toEqual([]);
+    expect(stageOf(db, r, { today: '2026-12-20' })).toEqual({ stage: 'needs', reason: 'split_differs' });
+    const plain = receipt({ total: 30, lines: twoParts });
+    match(plain, charge(31));
+    expect(stageOf(db, plain, { today: '2026-12-20' })).toEqual({ stage: 'matched', reason: null });
+  });
+
+  it('keeps a reassigned Review item the household\'s through Unmatch and picking the same charge again', async () => {
+    const r = receipt({ total: 22, tax: 2, lines: twoParts });
+    const t = charge(22, { category: KIDS, confidence: 0.6 });
+    match(r, t);
+    await autoSplitReceipt(db, r);
+    reviewTakenOver(db, t);
+    db.prepare('UPDATE transaction_reviews SET assignee_id = 1 WHERE transaction_id = ?').run(t);
+    unmatchReceipt(db, r);
+    db.prepare('DELETE FROM receipt_match_rejections').run();
+    match(r, t);
+    expect(applyReceiptSplit(db, r, { replace: true })).toMatchObject({ ok: true });
+    undoReceiptSplit(db, r);
+    expect(reviewRow(t)).toMatchObject({ status: 'open' });
+  });
+
+  it('does not reconnect a leg to another item when two same-priced lines swap categories with automatic splitting off', async () => {
+    const lines: Line[] = [{ d: 'DEODORANT', amount: 5, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 5, category: GROCERIES }];
+    const r = receipt({ total: 11, tax: 1, lines });
+    const t = charge(11);
+    match(r, t);
+    setConfig(db, SPLIT_AUTO_KEY, '0');
+    expect(applyReceiptSplit(db, r)).toMatchObject({ ok: true });
+    const before = (db.prepare('SELECT id, category_id AS c FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t));
+    // A reread: the same lines come back with new ids, their categories swapped.
+    db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
+    [['DEODORANT', GROCERIES], ['GROCERIES BAG', SUPPLIES]].forEach(([d, c], i) => db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, category_id, category_source, source) VALUES (?, ?, ?, 5, ?, 'typed', 'builtin')").run(r, i, d, c));
+    const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
+    autoSplitSoon(db, r);
+    expect(db.prepare('SELECT id, category_id AS c FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t)).toEqual(before);
+    // The leg still noted Deodorant must not teach the bag.
+    learnFromCorrection(db, t, [{ splitId: legId(t, SUPPLIES), categoryId: KIDS, was: SUPPLIES }]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_item_memory').get()).toEqual({ n: 0 });
+  });
+
   it('does not close a Review item a household member took over, through Undo, an explicit reapply and a second Undo', async () => {
     const r = receipt({ total: 22, tax: 2, lines: twoParts });
     const t = charge(22, { category: KIDS, confidence: 0.6 });
@@ -688,7 +759,9 @@ describe('keeping a split current', () => {
     db.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(r);
     lines.reverse().forEach((l, i) => db.prepare('INSERT INTO receipt_items (receipt_id, position, description, quantity, amount, taxed, category_id, category_source, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r, i, l.description, l.quantity, l.amount, l.taxed, l.category_id, l.category_source, l.source));
     const { autoSplitSoon } = await import('../src/services/receiptSplit.js');
+    const legIds = db.prepare('SELECT id FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t);
     autoSplitSoon(db, r);
+    expect(db.prepare('SELECT id FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t)).toEqual(legIds);
     expect(parts(t).map((p) => [p.c, p.a])).toEqual([[SUPPLIES, 5.5], [GROCERIES, 16.5]]);
     learnFromCorrection(db, t, [{ splitId: legId(t, GROCERIES), categoryId: KIDS, was: GROCERIES }]);
     expect(db.prepare('SELECT item_key AS k, category_id AS c FROM receipt_item_memory').all()).toEqual([{ k: 'groceries bag', c: KIDS }]);

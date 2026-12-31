@@ -448,7 +448,7 @@ function openedReview(sqlite: Database.Database, receiptId: number, txnId: numbe
 /** A person acting on the Review item ends the receipt's ownership of it, whether the match or the split opened it. */
 export function reviewTakenOver(sqlite: Database.Database, txnId: number): void {
   sqlite.prepare(`
-    UPDATE receipt_matches SET review_opened = 0, review_taken = 1,
+    UPDATE receipt_matches SET review_opened = 0, review_owned = 0,
       split_json = CASE WHEN split_json IS NULL THEN NULL ELSE json_set(split_json, '$.flagged', json('false')) END
     WHERE transaction_id = ?
   `).run(txnId);

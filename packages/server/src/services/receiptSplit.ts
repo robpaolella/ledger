@@ -71,6 +71,8 @@ function remembered(sqlite: Database.Database, store: string | null, description
 interface ReceiptFacts {
   id: number; store_name: string | null; total: number | null; subtotal: number | null; tax: number | null; tip: number | null;
   card_charge: number | null;
+  /** Printed fee and surcharge lines, in dollars. */
+  fees?: number;
 }
 interface ItemRow {
   id: number; description: string; quantity: number | null; amount: number; taxed: number | null;
@@ -173,6 +175,8 @@ const legsOf = (parts: Parts, sign: 1 | -1): SplitInput[] => parts.map((p) => ({
 
 // ── What a charge may take ──────────────────────────────────────────────────────────────────────
 
+const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
+
 /**
  * A charge splits by items only when it is what the receipt says was paid by card: the card payment
  * when the receipt prints one, else the total; or that plus a tip the receipt has a line for. A
@@ -184,8 +188,8 @@ export function chargeAgrees(r: ReceiptFacts, charge: number): boolean {
   if (paid === null) return false;
   if (Math.abs(charge - paid) <= EPS) return true;
   if (r.tip === null || charge <= paid) return false;
-  // A printed tip that the total holds beyond subtotal and tax (a fee may sit beside it) is already inside it, so it cannot be charged again.
-  if (r.tip > 0 && r.subtotal !== null && r.total !== null && r.total - r.subtotal - (r.tax ?? 0) >= r.tip - EPS) return false;
+  // A printed tip that the total holds beyond subtotal, tax and the printed fee lines is already inside it, so it cannot be charged again.
+  if (r.tip > 0 && r.subtotal !== null && r.total !== null && r.total - r.subtotal - (r.tax ?? 0) - (r.fees ?? 0) >= r.tip - EPS) return false;
   return r.tip > 0 ? Math.abs(charge - paid - r.tip) <= EPS : charge <= paid * TIP_ALLOWANCE + EPS;
 }
 
@@ -282,7 +286,9 @@ function load(sqlite: Database.Database, receiptId: number) {
   const refund = isRefund(raw);
   const abs = (n: number | null): number | null => (n === null ? null : Math.abs(n));
   const receipt: ReceiptFacts = { ...raw, total: abs(raw.total), subtotal: abs(raw.subtotal), tax: abs(raw.tax), tip: abs(raw.tip), card_charge: abs(raw.card_charge) };
-  return { receipt, refund, match, rows: normalizedRows(sqlite, receiptId, refund), txn: txnState(sqlite, match.transaction_id) };
+  const rows = normalizedRows(sqlite, receiptId, refund);
+  receipt.fees = rows.filter((r) => r.amount > 0 && FEE_LINE_RE.test(r.description)).reduce((sum, r) => sum + r.amount, 0);
+  return { receipt, refund, match, rows, txn: txnState(sqlite, match.transaction_id) };
 }
 type Loaded = NonNullable<ReturnType<typeof load>>;
 
@@ -323,10 +329,14 @@ export function splitStatus(sqlite: Database.Database, receiptId: number, opts: 
   return bare(handled ? 'handled' : 'ready', { items: listed, preview, replaces: handled });
 }
 
-/** Why a matched receipt belongs under Needs you for its split, or null. Only while Split by item automatically is on. */
+/** Why a matched receipt belongs under Needs you for its split, or null. With Split by item automatically off, only a split taken back for an unsupported charge. */
 export function splitHold(sqlite: Database.Database, receiptId: number): 'split_pick' | 'split_differs' | null {
-  if (!splitAutoOn(sqlite)) return null;
+  const auto = splitAutoOn(sqlite);
   const { state } = splitStatus(sqlite, receiptId);
+  if (!auto) {
+    const taken = sqlite.prepare('SELECT split_unsupported AS u FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as { u: number } | undefined;
+    return taken?.u === 1 && (state === 'differs' || state === 'unreconciled') ? 'split_differs' : null;
+  }
   if (state === 'needs_pick') return 'split_pick';
   return state === 'differs' || state === 'unreconciled' ? 'split_differs' : null;
 }
@@ -386,14 +396,16 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
     // reopened); the split's own earlier item, closed by a refresh, is reopened and stays the split's to close.
     const row = sqlite.prepare('SELECT status, reason, flagged_by, resolved_by, note FROM transaction_reviews WHERE transaction_id = ?').get(txn.id) as
       { status: string; reason: string; flagged_by: number | null; resolved_by: number | null; note: string | null } | undefined;
-    // A person acting on the item (receiptMatch.reviewTakenOver) ends the receipt's claim on it for good, through Undo and reapply.
-    const taken = (sqlite.prepare('SELECT review_taken AS t FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as { t: number }).t === 1;
-    const ownRow = !taken && !!row && row.reason === 'auto_low_confidence' && row.flagged_by === null && row.note === REVIEW_NOTE && (row.status === 'open' || row.resolved_by === null);
+    // Ownership is what this match recorded when it opened the item (review_owned); a person acting on the item clears it
+    // for good (receiptMatch.reviewTakenOver), through Undo, reapply and a refresh. The item's text never proves it.
+    const owned = (sqlite.prepare('SELECT review_owned AS o FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as { o: number }).o === 1;
+    const ownRow = owned && !!row && row.reason === 'auto_low_confidence' && row.flagged_by === null && row.note === REVIEW_NOTE && (row.status === 'open' || row.resolved_by === null);
     if (!row) {
       flagReview(sqlite, { txnId: txn.id, reason: 'auto_low_confidence', assigneeId: defaultAssigneeForTxn(sqlite, txn.id), note: REVIEW_NOTE });
     } else if (row.status === 'resolved') reopenReview(sqlite, txn.id);
     made.flagged = !row || ownRow;
-    sqlite.prepare('UPDATE receipt_matches SET split_kind = ?, split_json = ?, split_declined = 0 WHERE receipt_id = ?').run(made.kind, JSON.stringify(made), receiptId);
+    sqlite.prepare('UPDATE receipt_matches SET split_kind = ?, split_json = ?, split_declined = 0, split_unsupported = 0, review_owned = ? WHERE receipt_id = ?')
+      .run(made.kind, JSON.stringify(made), made.flagged ? 1 : 0, receiptId);
     return { ok: true, kind: made.kind };
   })();
 }
@@ -542,14 +554,14 @@ export function autoSplitSoon(sqlite: Database.Database, receiptId: number): voi
     const made: Made = JSON.parse(l.match.split_json);
     if (untouched(l.txn, made)) {
       const p = plan(sqlite, l as Loaded & { txn: TxnState });
-      // Parts are matched by category, never by position: the same lines in another order are the same allocation.
+      // Parts are matched by category and their note (the names of their items), never by position: the same lines in another order are the same allocation.
       const keyOf = (g: { categoryId: number; amount: number }): string => `${g.categoryId}:${g.amount}`;
       const nowLegs = p && p.parts.length > 1 ? legsOf(p.parts, p.sign).map((g, k) => ({ ...g, part: p.parts[k] })) : null;
       const sameAllocation = !!p && (made.kind === 'split'
         ? !!nowLegs && JSON.stringify(nowLegs.map(keyOf).sort()) === JSON.stringify(made.legs!.map(keyOf).sort())
         : p.parts.length === 1 && p.parts[0].categoryId === made.categoryId);
       const sameNotes = made.kind !== 'split' || (!!nowLegs && nowLegs.every((g) => made.legs!.find((o) => o.categoryId === g.categoryId)?.note === g.note));
-      if (sameAllocation && (sameNotes || !auto)) {
+      if (sameAllocation && sameNotes) {
         // A reread or corrected line list gives the same allocation new row ids; keep learning pointed at them, switch on or off.
         if (made.kind === 'category') made.rows = p!.parts[0].items.map((i) => i.rowId);
         else for (const g of nowLegs!) made.legs!.find((o) => o.categoryId === g.categoryId)!.rows = g.part.items.map((i) => i.rowId);
@@ -557,7 +569,10 @@ export function autoSplitSoon(sqlite: Database.Database, receiptId: number): voi
         return;
       }
       // With the switch off nobody re-splits by themselves, but a split the receipt no longer supports is still taken back.
-      if (!auto && chargeSupported(l as Loaded & { txn: TxnState })) return;
+      // Parts whose items cannot be verified are left as they are, with links that no longer point at any item.
+      const supported = chargeSupported(l as Loaded & { txn: TxnState });
+      if (!auto && supported) return;
+      if (!supported) sqlite.prepare('UPDATE receipt_matches SET split_unsupported = 1 WHERE receipt_id = ?').run(receiptId);
       undoReceiptSplit(sqlite, receiptId);
     }
   }

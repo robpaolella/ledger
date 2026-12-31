@@ -11,8 +11,10 @@ import Database from 'better-sqlite3';
  *  - receipt_matches.split_kind / split_json: what the receipt made on the charge ('split' with its
  *    legs as written, or 'category' with the one category it set), kept so Unmatch removes exactly
  *    that and a later hand edit is recognized and left alone. split_declined: the person undid the
- *    split, so it is not made again by itself. review_taken: a person acted on the Review item, so
- *    the receipt never closes it, whatever the split does afterward.
+ *    split, so it is not made again by itself. review_owned: the Review item the split opened is still
+ *    the split's to close (a person acting on it clears this for good). split_unsupported: a split was taken
+ *    back because the receipt no longer explains the charge, so the receipt stays under Needs you even
+ *    with Split by item automatically off.
  *  - receipt_split_before: the category (one 'category' row) or split legs (one 'leg' row each) the
  *    charge had before the receipt replaced them, which Undo split and Unmatch put back. They are real
  *    rows, not JSON, so deleting a category or merchant they name is refused or repointed
@@ -28,7 +30,8 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
   addColumn(sqlite, 'receipt_matches', 'split_kind', 'TEXT');
   addColumn(sqlite, 'receipt_matches', 'split_json', 'TEXT');
   addColumn(sqlite, 'receipt_matches', 'split_declined', 'INTEGER NOT NULL DEFAULT 0');
-  addColumn(sqlite, 'receipt_matches', 'review_taken', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(sqlite, 'receipt_matches', 'review_owned', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(sqlite, 'receipt_matches', 'split_unsupported', 'INTEGER NOT NULL DEFAULT 0');
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS receipt_item_memory (
       store_key TEXT NOT NULL,
