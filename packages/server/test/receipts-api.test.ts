@@ -311,19 +311,28 @@ describe('who can do what', () => {
     expect((await call('deleter', 'DELETE', `/api/receipts/${other.body.data.receipts[0].id}`)).status).toBe(200);
   });
 
-  it('refuses to delete a receipt that is matched to a transaction', async () => {
+  it('refuses to set a matched receipt aside, and deleting one takes its link with it', async () => {
     const up = await post('editor', [{ name: 'm.jpg', data: await photoWithGps(61) }]);
     const id = up.body.data.receipts[0].id;
     await waitForReads();
     const acct = Number(sqlite.prepare("INSERT INTO accounts (name, type, classification, owner) VALUES ('Card', 'credit', 'liquid', 'owner')").run().lastInsertRowid);
     const txn = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'TARGET', 25.7)").run(acct).lastInsertRowid);
     sqlite.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, before_json) VALUES (?, ?, '{}')").run(id, txn);
-    expect((await call('editor', 'DELETE', `/api/receipts/${id}`)).status).toBe(409);
     expect((await call('editor', 'PATCH', `/api/receipts/${id}`, { state: 'aside' })).status).toBe(409);
     // Deleting the transaction frees only the link: the receipt returns to the inbox.
     sqlite.prepare('DELETE FROM transactions WHERE id = ?').run(txn);
     expect((await call('owner', 'GET', `/api/receipts/${id}`)).body.data.match).toBeNull();
     expect((await call('editor', 'DELETE', `/api/receipts/${id}`)).status).toBe(200);
+
+    // A receipt that is still matched can be deleted too; the transaction stays.
+    const again = await post('editor', [{ name: 'n.jpg', data: await photoWithGps(62) }]);
+    const second = again.body.data.receipts[0].id;
+    await waitForReads();
+    const txn2 = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'TARGET', 25.7)").run(acct).lastInsertRowid);
+    sqlite.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, before_json) VALUES (?, ?, '{}')").run(second, txn2);
+    expect((await call('editor', 'DELETE', `/api/receipts/${second}`)).status).toBe(200);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transactions WHERE id = ?').get(txn2)).toEqual({ n: 1 });
   });
 });
 
@@ -657,6 +666,168 @@ describe('optional local vision model', () => {
     expect(r.items.map((i: Detail['items'][number]) => [i.description, i.amount])).toEqual([['Model soap', 9]]);
   });
 
+  it('never lets the model fill the card amount or digits of a receipt paid by two cards, by gift card, or in cash', async () => {
+    const slips: [string, string[], string][] = [
+      ['twocards.png', ['TOTAL 80.00', 'VISA 50.00', 'MASTERCARD 30.00'], 'split'],
+      ['gift.png', ['TOTAL 80.00', 'GIFT CARD 80.00'], 'other'],
+      ['cash.png', ['TOTAL 80.00', 'CASH 100.00', 'CHANGE 20.00'], 'cash'],
+      ['equalsplit.png', ['TOTAL 80.00', 'VISA 40.00', 'PAID BY DEBIT ****2222', 'AMOUNT 40.00'], 'split'],
+      ['creditdebit.png', ['TOTAL 80.00', 'CREDIT ****1111 40.00', 'PAID BY DEBIT ****1111', 'AMOUNT 40.00'], 'split'],
+      ['paidcard.png', ['TOTAL 80.00', 'VISA 40.00', 'PAID BY CARD ****2222', 'AMOUNT 40.00'], 'split'],
+      ['twopaid.png', ['TOTAL 80.00', 'PAID BY CREDIT ****1111', 'PAID BY DEBIT ****1111', 'AMOUNT 40.00'], 'split'],
+      ['twounbranded.png', ['TOTAL 80.00', 'PAID BY CARD X1111', 'PAYMENT BY CARD X2222', 'AMOUNT 40.00'], 'split'],
+      ['paidcash.png', ['TOTAL 80.00', 'PAID BY CASH 80.00'], 'cash'],
+      ['wrapped.png', ['TOTAL 80.00', 'CASH', 'AMOUNT 80.00'], 'cash'],
+      ['pricedtwo.png', ['TOTAL 80.00', 'VISA ****1111 50.00 MASTERCARD ****2222 30.00'], 'split'],
+      ['latercard.png', ['TOTAL 80.00', 'VISA ****1111', 'AMOUNT 30.00 CARD ****2222'], 'split'],
+      ['twolabels.png', ['TOTAL 80.00', 'PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222', 'AMOUNT 30.00'], 'split'],
+      ['nolabelamount.png', ['TOTAL 80.00', 'PAID BY VISA ****1111', 'PAID BY MASTERCARD ****2222'], 'split'],
+      ['loyalcash.png', ['TOTAL 80.00', 'CASH 80.00 LOYALTY ACCOUNT ****2222'], 'cash'],
+      ['singlex.png', ['TOTAL 80.00', 'VISA X1111 50.00', 'CARD X2222'], 'split'],
+      ['unbranded.png', ['TOTAL 80.00', 'CARD X1111 50.00', 'CARD X2222 30.00'], 'split'],
+      ['refcash.png', ['TOTAL 80.00', 'CASH 80.00 REF #1234'], 'cash'],
+      ['paidcash.png', ['TOTAL 80.00', 'PAID CASH 80.00'], 'cash'],
+      ['giftamount.png', ['TOTAL 80.00', 'GIFT CARD 80.00', 'AMOUNT 80.00 CARD ****1234'], 'other'],
+      ['giftbrand.png', ['TOTAL 80.00', 'GIFT CARD ****1234 80.00', 'AMOUNT 80.00 VISA ****1234'], 'other'],
+      ['prefixed.png', ['TOTAL 80.00', 'VISA ****1111', 'PAID BY MASTERCARD ****2222 30.00'], 'split'],
+    ];
+    for (const [name, tenders, tender] of slips) {
+      const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...tenders]);
+      replies = [
+        () => ({ status: 200, content: JSON.stringify({ cardCharge: 50, cardLastFour: '1234', items: [{ description: 'Model soap', amount: 80 }] }) }),
+        () => ({ status: 200, content: '{"results":[]}' }),
+      ];
+      const up = await post('editor', [{ name, data: picture }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      expect(r).toMatchObject({ total: 80, tender, cardCharge: null, cardLastFour: null });
+    }
+  });
+
+  it('keeps a card payment read from a slip that never prints the purchase total, and leaves the total empty', async () => {
+    // LEDG-41: the purchase total is read apart from what one card paid; a partial payment is not the total, yet the receipt can still match on it.
+    const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'CASH 30.00', 'PAID BY VISA ****1111 50.00', 'BALANCE DUE 0.00']);
+    replies = [
+      () => ({ status: 200, content: '{}' }),
+      () => ({ status: 200, content: '{}' }),
+      () => ({ status: 200, content: '{"results":[]}' }),
+    ];
+    const up = await post('editor', [{ name: 'partial.png', data: picture }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', total: null, cardCharge: 50, cardLastFour: '1111' });
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
+  });
+
+  it('keeps the card amount but sends a slip with any other payment cue to Needs you, while one plain card is left to attach', async () => {
+    // LEDG-69: fail closed on mixed or uncertain payments; the card's tender line stays the suggested amount.
+    for (const [rows, expected] of [
+      [['TACO 84.00 N', 'TOTAL 84.00', 'DEBIT ****1111 84.00 CASH BACK 10.00'], { tender: 'split', stage: 'needs', reason: 'split_tender', cardCharge: 84 }],
+      [['TACO 84.00 N', 'TOTAL 84.00', 'VISA ****1111 84.00'], { tender: 'card', cardCharge: 84 }],
+    ] as const) {
+      const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...rows], 1300);
+      replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+      const up = await post('editor', [{ name: `${expected.tender}.png`, data: picture }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      expect(r).toMatchObject(expected);
+    }
+  });
+
+  it('keeps a payment out of the items when a closing total-due row follows it', async () => {
+    // LEDG-41: purchased items classify the purchase; a payment line is never one, whichever way the slip closes.
+    const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY VISA ****1111 50.00', 'CASH 30.00', 'TOTAL DUE 0.00']);
+    replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+    const up = await post('editor', [{ name: 'closing.png', data: picture }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ total: null, cardCharge: 50, cardLastFour: '1111' });
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
+  });
+
+  it('keeps a gift payment and a payment before a closing total out of the items', async () => {
+    // LEDG-41: purchased items classify the purchase; a gift or card payment line is never one.
+    const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'GIFT CARD ****1234 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00']);
+    replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+    const up = await post('editor', [{ name: 'gift-closing.png', data: picture }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ total: null, cardCharge: 50, cardLastFour: '1111' });
+    expect(r.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
+    // A gift payment printed without a card number is a payment too.
+    const plain = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY GIFT CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00']);
+    replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+    const up2 = await post('editor', [{ name: 'gift-plain.png', data: plain }]);
+    await waitForReads();
+    const r2 = (await call('viewer', 'GET', `/api/receipts/${up2.body.data.receipts[0].id}`)).body.data;
+    expect(r2).toMatchObject({ total: null, cardCharge: 50, cardLastFour: '1111' });
+    expect(r2.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
+    const credit = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY STORE CREDIT 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL DUE 0.00']);
+    replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+    const up3 = await post('editor', [{ name: 'credit-plain.png', data: credit }]);
+    await waitForReads();
+    const r3 = (await call('viewer', 'GET', `/api/receipts/${up3.body.data.receipts[0].id}`)).body.data;
+    expect(r3).toMatchObject({ total: null, cardCharge: 50, cardLastFour: '1111' });
+    expect(r3.items.map((i: Detail['items'][number]) => i.description)).toEqual(['TACO']);
+  });
+
+  it('stores only purchases for fee rows, gift owners and a purchased gift card holder', async () => {
+    // LEDG-41: purchased items classify the purchase; a fee, a gift payment and its card detail are never one, and a purchased gift card holder is.
+    const slips: [string, string[], string[], Record<string, unknown>][] = [
+      ['marked-fee', ['TACO 50.00 N', 'CARD PROCESSING FEE 2.00 N', 'TOTAL 52.00', 'VISA ****1111 52.00'], ['TACO'], { total: 52, cardCharge: 52, cardLastFour: '1111' }],
+      ['gift-auth', ['TACO 80.00 N', 'GIFT CARD 30.00', 'AUTH: 418273', 'CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL 80.00'], ['TACO'], { total: 80, cardCharge: 50, cardLastFour: '1111' }],
+      ['gift-amount-closing', ['TACO 30.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00', 'CARD 30.00', 'TOTAL DUE 0.00'], ['TACO'], { total: null, tender: 'other', cardCharge: null }],
+      ['standalone-fee', ['PAYMENT PROCESSING CARD ****2222 FEE 2.00', 'BREAD 50.00 N', 'TACO 5.00 N', 'VISA ****1111 55.00'], ['BREAD', 'TACO'], { cardCharge: 55, cardLastFour: '1111' }],
+      ['gift-amount-digits', ['TACO 80.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00 CARD ****1234', 'PAID BY VISA ****1111 50.00', 'TOTAL 80.00'], ['TACO'], { total: 80, cardCharge: 50, cardLastFour: '1111' }],
+      ['holder-wrapped-card', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'CARD ****1111', 'AMOUNT 50.00', 'TOTAL 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['gift-repeated-mask-zero-due', ['TACO 30.00 N', 'GIFT CARD ****1234 30.00', 'TOTAL DUE 0.00', 'CARD ****1234 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-zero-due-bare-card', ['TACO 30.00 N', 'GIFT CARD 30.00', 'TOTAL DUE 0.00', 'CARD 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-zero-due-amount-digits', ['TACO 30.00 N', 'GIFT CARD 30.00', 'TOTAL DUE 0.00', 'AMOUNT 30.00 CARD ****1234'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-repeated-amount-bare-card', ['TACO 80.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00', 'CARD 30.00', 'PAID BY VISA ****1111 50.00', 'TOTAL 80.00'], ['TACO'], { total: 80, cardCharge: 50, cardLastFour: '1111' }],
+      ['gift-only-amount-digits', ['TACO 30.00 N', 'GIFT CARD 30.00', 'AMOUNT 30.00 CARD ****1234', 'TOTAL 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-wrapped-price-zero-due', ['TACO 30.00 N', 'GIFT CARD', 'AMOUNT 30.00', 'TOTAL DUE 0.00', 'AMOUNT 30.00 CARD ****1234'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-first-mask-zero-due', ['TACO 30.00 N', 'GIFT CARD 30.00', 'TOTAL DUE 0.00', 'CARD ****1234 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-before-visa-then-second-card', ['TACO 100.00 N', 'GIFT CARD 20.00', 'VISA ****1111 30.00', 'TOTAL DUE 0.00', 'CARD ****2222 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['balance-footer-visa', ['TACO 50.00 N', 'TOTAL 50.00', 'PAID BY VISA ****1111 50.00 (STORE CREDIT BALANCE 18.00)'], ['TACO'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['gift-priced-mask-second-bank-payment', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234 20.00', 'CARD ****2222 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['purchased-gift-before-item-zero-due', ['GIFT CARD 20.00', 'TACO 30.00 N', 'VISA ****1111 50.00', 'TOTAL DUE 0.00'], ['GIFT CARD', 'TACO'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['purchased-charge-cable-zero-due', ['GIFT CARD 20.00', 'CHARGE CABLE 30.00 N', 'VISA ****1111 50.00', 'TOTAL DUE 0.00'], ['GIFT CARD', 'CHARGE CABLE'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['purchased-unmarked-charge-cable', ['GIFT CARD 20.00', 'CHARGE CABLE 29.00', 'VISA ****1111 49.00', 'TOTAL DUE 0.00'], ['GIFT CARD', 'CHARGE CABLE'], { cardCharge: 49, cardLastFour: '1111' }],
+      ['purchased-numbered-charge-speaker', ['GIFT CARD 20.00', 'CHARGE 6 SPEAKER 129.00', 'VISA ****1111 149.00', 'TOTAL DUE 0.00'], ['GIFT CARD', 'CHARGE 6 SPEAKER'], { cardCharge: 149, cardLastFour: '1111' }],
+      ['gift-heading-past-authorization', ['TACO 100.00 N', 'VISA ****1111 36.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AUTH: 418273 APPROVED', 'AMOUNT 44.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['card-and-cash-on-one-row', ['TACO 104.00 N', 'TOTAL 104.00', 'VISA ****1111 74.00 CASH 30.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['authorization-with-card-type-word', ['TACO 75.00 N', 'TOTAL 75.00', 'VISA 75.00', 'AUTH: 418273 VISA CREDIT APPROVED', 'REWARDS:', 'ACCOUNT ENDING IN 2222', 'AMOUNT 75.00'], ['TACO'], { cardCharge: 75, cardLastFour: null }],
+      ['bare-balance-is-note', ['TACO 76.00 N', 'TOTAL 76.00', 'VISA ****1111 76.00 YOUR GIFT CARD BALANCE IS $18.00'], ['TACO'], { cardCharge: 76, cardLastFour: '1111' }],
+      ['card-cash-and-fee-on-one-row', ['TACO 106.00 N', 'TOTAL 106.00', 'VISA ****1111 74.00 CASH 30.00 SERVICE CHARGE 2.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['card-with-cash-back', ['TACO 84.00 N', 'TOTAL 84.00', 'DEBIT ****1111 84.00 CASH BACK 10.00'], ['TACO'], { cardCharge: 84, cardLastFour: '1111' }],
+      ['gift-same-heading-other-price', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****1234', 'AMOUNT 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['gift-payment-with-status-text', ['TACO 80.00 N', 'GIFT CARD 30.00', 'VISA ****1111 50.00', 'APPROVED', 'TOTAL DUE 0.00'], ['TACO'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['gift-wrapped-second-card', ['TACO 100.00 N', 'VISA ****1111 30.00', 'GIFT CARD ****1234 20.00', 'TOTAL DUE 0.00', 'CARD ****2222', 'AMOUNT 50.00'], ['TACO'], { cardCharge: null, cardLastFour: null }],
+      ['holder-parenthesized', ['BREAD 45.00 N', 'GIFT CARD (HOLIDAY) HOLDER 5.00', 'CARD ****1111', 'AMOUNT 50.00', 'TOTAL 50.00'], ['BREAD', 'GIFT CARD (HOLIDAY) HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['holder-unbranded', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'CARD ****1111 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
+      ['holder', ['BREAD 45.00 N', 'GIFT CARD HOLDER 5.00', 'AMOUNT DUE 50.00', 'VISA ****1111 50.00'], ['BREAD', 'GIFT CARD HOLDER'], { cardCharge: 50, cardLastFour: '1111' }],
+    ];
+    for (const [name, rows, items, fields] of slips) {
+      const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', ...rows], Math.max(1100, 120 + 32 * Math.max(...rows.map((r) => r.length))));
+      replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+      const up = await post('editor', [{ name: `${name}.png`, data: picture }]);
+      await waitForReads();
+      const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+      expect(r, name).toMatchObject(fields);
+      expect(r.items.map((i: Detail['items'][number]) => i.description), name).toEqual(items);
+    }
+  });
+
+  it('explains a split tender with no purchase total instead of calling the receipt unreadable', async () => {
+    // LEDG-41: two payments that cannot be assigned are left for a person, and the reason says so.
+    const picture = await textPicture(['CORNER MARKET', 'DATE 12/21/2026', 'TACO 80.00 N', 'PAID BY VISA ****1111 30.00', 'AMOUNT DUE 50.00', 'PAID BY MASTERCARD ****2222 50.00']);
+    replies = [() => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{}' }), () => ({ status: 200, content: '{"results":[]}' })];
+    const up = await post('editor', [{ name: 'split.png', data: picture }]);
+    await waitForReads();
+    const r = (await call('viewer', 'GET', `/api/receipts/${up.body.data.receipts[0].id}`)).body.data;
+    expect(r).toMatchObject({ readStatus: 'read', total: null, tender: 'split', stage: 'needs', reason: 'split_tender' });
+  });
+
   it('looks through later pages for what is missing, stopping once nothing is', async () => {
     const pages = await Promise.all([40, 41, 42, 43, 44].map((n) => sharp({ create: { width: 600, height: 800, channels: 3, background: { r: 240, g: 240, b: n } } }).png().toBuffer()));
     const before = asked.length;
@@ -878,9 +1049,9 @@ describe('optional local vision model', () => {
 });
 
 /** A picture of printed text, large enough for the built-in reader. */
-async function textPicture(lines: string[]): Promise<Buffer> {
+async function textPicture(lines: string[], width = 1100): Promise<Buffer> {
   const text = lines.map((l, i) => `<text x="40" y="${90 + i * 80}" font-family="Courier New, monospace" font-size="52" font-weight="bold">${l}</text>`).join('');
-  return sharp(Buffer.from(`<svg width="1100" height="${150 + lines.length * 80}" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="white"/>${text}</svg>`)).png().toBuffer();
+  return sharp(Buffer.from(`<svg width="${width}" height="${150 + lines.length * 80}" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="white"/>${text}</svg>`)).png().toBuffer();
 }
 
 describe('pages and what was read from them', () => {

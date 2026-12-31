@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { aiDigitsOnly } from './receiptCards.js';
 
 /** Data access shared by the receipt routes and the reader. */
 
@@ -14,6 +15,9 @@ export const FIELD_COLUMNS = {
   tip: 'tip',
   cardCharge: 'card_charge',
   cardLastFour: 'card_last_four',
+  cardBrand: 'card_brand',
+  wallet: 'wallet',
+  tender: 'tender',
   isRefund: 'is_refund',
 } as const;
 export type FieldName = keyof typeof FIELD_COLUMNS;
@@ -95,12 +99,18 @@ export function hasTypedItems(sqlite: Database.Database, receiptId: number): boo
  */
 export function resetReading(sqlite: Database.Database, receiptId: number): void {
   sqlite.transaction(() => {
+    // A pick or confirmation made while the digits were only the AI's guess was never about verified digits: drop it before the guess's source is forgotten, so a later built-in read of the same number cannot revive it.
+    sqlite.prepare(`UPDATE receipt_matches SET card_decision = NULL, card_decision_digits = NULL
+      WHERE receipt_id = ? AND EXISTS (SELECT 1 FROM receipts x WHERE x.id = receipt_matches.receipt_id AND ${aiDigitsOnly('x')})`).run(receiptId);
+    sqlite.prepare(`DELETE FROM receipt_card_evidence WHERE receipt_id = ? AND EXISTS (SELECT 1 FROM receipts x WHERE x.id = receipt_card_evidence.receipt_id AND ${aiDigitsOnly('x')})`).run(receiptId);
     const names = (sqlite.prepare("SELECT name FROM receipt_fields WHERE receipt_id = ? AND source != 'typed'").all(receiptId) as { name: FieldName }[]);
     for (const { name } of names) {
       const column = FIELD_COLUMNS[name];
       if (column) sqlite.prepare(`UPDATE receipts SET ${column} = ${column === 'is_refund' ? '0' : 'NULL'} WHERE id = ?`).run(receiptId);
     }
     sqlite.prepare("DELETE FROM receipt_fields WHERE receipt_id = ? AND source != 'typed'").run(receiptId);
+    // What a match learned from digits that were just discarded is withdrawn with them; digits a person typed stay. A person's pick or confirmation stays too, with the brand it was recorded with: the reread keeps it for the same number and withdraws it for another.
+    sqlite.prepare("DELETE FROM receipt_card_evidence WHERE receipt_id = ? AND how NOT IN ('picked', 'confirmed') AND last_four IS NOT (SELECT card_last_four FROM receipts WHERE id = ?)").run(receiptId, receiptId);
     if (!hasTypedItems(sqlite, receiptId)) sqlite.prepare('DELETE FROM receipt_items WHERE receipt_id = ?').run(receiptId);
     sqlite.prepare("UPDATE receipts SET read_status = 'queued', read_error = NULL, reader = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(receiptId);
   })();

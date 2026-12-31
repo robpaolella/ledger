@@ -10,8 +10,9 @@ import Database from 'better-sqlite3';
  *  - receipt_fields: where each value came from (builtin reader, AI, typed) — typed
  *    values are never overwritten by a later read.
  *  - receipt_items: the lines of the receipt; `taxed` is NULL when the receipt marks none.
- *  - account_card_numbers: extra last-four numbers learned per account when a person
- *    confirms a match (Apple Pay, replacement or a partner's card).
+ *  - account_card_numbers: extra last-four numbers added to an account by hand (Apple Pay,
+ *    replacement or a partner's card). Receipt matching treats them as trusted but writes none;
+ *    what a match teaches goes in receipt_card_evidence, which Undo can take back.
  *  - receipt_matches: the link to a transaction plus `before_json`, the transaction's
  *    category and splits before the match, so an unmatch can put them back. Deleting the
  *    transaction deletes only this row, which returns the receipt to the inbox.

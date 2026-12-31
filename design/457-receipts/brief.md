@@ -1,5 +1,8 @@
 # Design: Receipts
 
+> **Current behavior (amendment).** Ledger no longer attaches receipts by itself. Every receipt waits in the inbox until a person picks its charge; a likely charge is shown under Needs you, and Unmatch still undoes a pick. Card digits that only the AI reader supplied are a hint and are never saved as verified. The lines below that say a receipt is matched "with no further tap", that describe the automatic-match switch, or that show the automatic-match Review row describe the earlier design; the screens and wording for the new flow are separate follow-up work.
+
+
 - Design issue: #457 (the plan issue; this design is part 2 of its breakdown)
 - Revision: 1
 - Replaces: none
@@ -7,13 +10,12 @@
 - Base: `package/457-receipts` (cut from `feature/platform-retheme`)
 
 ## Job and audience
-Someone buys a mixed basket at a store, takes a picture of the receipt, and later finds
-the bank's charge already attached to it, optionally split by item with the tax shared.
+Someone buys a mixed basket at a store, takes a picture of the receipt, and later picks the bank's charge from a short list of likely ones; the receipt is then attached to it, optionally split by item with the tax shared.
 
 - **Who adds receipts:** anyone who can edit transactions (owner, admin, member), mostly on a phone right after buying, sometimes on a desktop from a PDF or screenshot.
 - **Who reads them:** everyone who can see transactions (decision 4 of the plan).
-- **Who sets the two switches and the AI reader:** the panel for the two switches is for people who can edit transactions (like Merchants and Rules); the AI receipt reader is under Optional extras, owner and admin only.
-- **Success:** a receipt added at the till is matched and split with no further tap, and anything Ledger is unsure of waits in one place (Needs you) with the reason stated.
+- **Who sets the receipt settings and the AI reader:** the Receipts panel is for people who can edit transactions (like Merchants and Rules). Current flow: there is no automatic-matching switch, because nothing attaches by itself; the split switch and the reading status stay. The AI receipt reader is under Optional extras, owner and admin only.
+- **Success:** a receipt added at the till waits in the inbox with its likely charge listed under Needs you; one pick attaches it and it can be split, and anything Ledger is unsure of states the reason.
 
 ## Boundaries and visual authority
 - `PRODUCT.md`: Settings rules (hide what a person can't use; plain status messages), Money rules, Safety (in-app confirmation, no browser dialogs).
@@ -62,12 +64,12 @@ Themes: light and dark. Widths: 390×844 and 1440×900. Every state in every the
 | receipt-aside | Set aside, with how to bring it back | Bring back, Add as a transaction |
 | txn-receipt | Transactions page, transaction window with Receipt section (picture, items, parts) | View picture, Unmatch |
 | txn-none | Same window with no receipt; one inbox receipt fits | Attach, Add a receipt |
-| review-auto | Review item: receipt matched by itself and split, with Undo | Looks right, Undo |
+| review-auto | Historical (an earlier design, not built as drawn): Review item for a receipt matched by itself; only matches made by an earlier version still show it | Looks right, Undo |
 | split-review | Item-by-item split with tax shares (AI on): remembered and suggested categories, parts, total equals the charge | Apply split |
 | split-pick | AI off: an item the reader found but nothing categorized needs a pick; the split waits | Pick a category |
 | split-applied | Split applied, parts listed | Undo split |
 | settings-index | Settings menu with Receipts under Household | |
-| settings-receipts | Two switches (both on by default), reading status, how long Ledger looks | Toggle |
+| settings-receipts | Historical two-switch drawing: today the automatic-match switch is gone (it can only be off); the split switch, reading status and how long Ledger looks remain | Toggle |
 | settings-extras / settings-extras-off | AI receipt reader card set up / not set up | Switch, Connect, Test |
 | member-*, admin-* | Member: no Optional extras, can't delete another person's receipt; admin: full extras | |
 
@@ -78,7 +80,7 @@ Themes: light and dark. Widths: 390×844 and 1440×900. Every state in every the
 
 ## Interaction notes for the build
 - Nothing attaches on amount alone; when two charges fit, none is preselected.
-- Every automatic action appears in Review with Undo; Unmatch restores the transaction's earlier category or split and anything a person changed by hand stays.
+- Matches an earlier version made by itself appear in Review with Undo; Unmatch restores the transaction's earlier category or split and anything a person changed by hand stays.
 - Without AI, an item with no remembered category waits for a pick; the split happens when every item has one.
 - Paid cash and Set aside are the only ways to leave a receipt unmatched on purpose.
 - Prototype only: the state picker, role picker and theme buttons in the yellow bar are not product UI.

@@ -4,13 +4,15 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { runMigrations } from '../src/db/migrate.js';
+import { migrateReceipts } from '../src/db/migrate-receipts.js';
+import { migrateReceiptMatching } from '../src/db/migrate-receipt-matching.js';
 
 // Intent (LEDG-41, receipt-storage): the receipt tables arrive by additive migrations that are safe on
 // a v1.0.2 database and on a new one, and a link records the transaction's earlier state for undo.
 // The wider "nothing in a v1.0.2 database is lost" check lives in v102-upgrade.test.ts, which already
 // runs this migration as part of the chain.
 const FIXTURE = path.join(__dirname, 'fixtures', 'v1.0.2', 'ledger.db');
-const NEW_TABLES = ['receipts', 'receipt_files', 'receipt_fields', 'receipt_items', 'account_card_numbers', 'receipt_matches'];
+const NEW_TABLES = ['receipts', 'receipt_files', 'receipt_fields', 'receipt_items', 'account_card_numbers', 'receipt_matches', 'receipt_card_evidence', 'receipt_card_refusals'];
 
 let tmpDir: string | undefined;
 afterEach(() => {
@@ -94,6 +96,60 @@ describe('receipt tables', { timeout: 60_000 }, () => {
       db.prepare('DELETE FROM receipts WHERE id = ?').run(receipt);
       for (const t of ['receipt_files', 'receipt_fields', 'receipt_items']) expect(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get(), t).toEqual({ n: 0 });
       expect(db.prepare('SELECT COUNT(*) AS n FROM users').get()).toEqual({ n: 2 });
+    } finally { db.close(); }
+  });
+
+  // The two tests below need only the tables the receipt migrations point at, so they skip the full
+  // startup chain, whose synchronous work already fills most of this file's time budget.
+  const small = (): Database.Database => {
+    const db = new Database(':memory:');
+    db.pragma('foreign_keys = ON');
+    db.exec(`
+      CREATE TABLE users (id INTEGER PRIMARY KEY);
+      CREATE TABLE categories (id INTEGER PRIMARY KEY);
+      CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT, last_four TEXT);
+      CREATE TABLE transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES accounts(id), date TEXT, description TEXT, amount REAL);
+      INSERT INTO accounts (id, name, last_four) VALUES (1, 'Sample Visa', '4416');
+    `);
+    return db;
+  };
+
+  it('add the matching columns and tables to a database storage already migrated, without touching its receipts (LEDG-49 rule 10)', () => {
+    const db = small();
+    try {
+      migrateReceipts(db); // the database as storage's own migration left it: no brand or wallet column, no evidence tables
+      expect((db.pragma('table_info(receipts)') as { name: string }[]).map((c) => c.name)).not.toContain('card_brand');
+      const id = Number(db.prepare("INSERT INTO receipts (store_name, total, card_last_four) VALUES ('TARGET', 25.7, '7733')").run().lastInsertRowid);
+
+      migrateReceiptMatching(db);
+      migrateReceiptMatching(db);
+      migrateReceipts(db);
+      expect(db.prepare('SELECT store_name, total, card_last_four, card_brand, wallet FROM receipts WHERE id = ?').get(id))
+        .toEqual({ store_name: 'TARGET', total: 25.7, card_last_four: '7733', card_brand: null, wallet: null });
+      expect(tables(db)).toEqual(expect.arrayContaining(['receipt_card_evidence', 'receipt_card_refusals']));
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('drop a receipt\'s card evidence with its match however the match goes: unmatch, deleted transaction or deleted receipt', () => {
+    const db = small();
+    try {
+      migrateReceipts(db);
+      migrateReceiptMatching(db);
+      const link = (): { receipt: number; txn: number } => {
+        const txn = Number(db.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (1, '2026-12-19', 'TARGET', 25.7)").run().lastInsertRowid);
+        const receipt = Number(db.prepare("INSERT INTO receipts (store_name, total) VALUES ('TARGET', 25.7)").run().lastInsertRowid);
+        db.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, matched_by, before_json) VALUES (?, ?, 'auto', '{}')").run(receipt, txn);
+        db.prepare("INSERT INTO receipt_card_evidence (receipt_id, account_id, last_four, how) VALUES (?, 1, '6650', 'auto')").run(receipt);
+        return { receipt, txn };
+      };
+      const evidence = () => (db.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence').get() as { n: number }).n;
+      const a = link(); db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(a.receipt); expect(evidence()).toBe(0);
+      const b = link(); db.prepare('DELETE FROM transactions WHERE id = ?').run(b.txn); expect(evidence()).toBe(0);
+      const c = link(); db.prepare('DELETE FROM receipts WHERE id = ?').run(c.receipt); expect(evidence()).toBe(0);
+      const d = link(); // a valid linked receipt: only the method can make this row refuse
+      db.prepare('DELETE FROM receipt_card_evidence WHERE receipt_id = ?').run(d.receipt);
+      expect(() => db.prepare("INSERT INTO receipt_card_evidence (receipt_id, account_id, last_four, how) VALUES (?, 1, '6650', 'guess')").run(d.receipt)).toThrow(/CHECK/);
     } finally { db.close(); }
   });
 });

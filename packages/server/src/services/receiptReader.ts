@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import type Database from 'better-sqlite3';
 import sharp from 'sharp';
+import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
+import { failClosedTender } from './receiptPaymentGuard.js';
 import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
@@ -144,6 +146,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     }
     // Parsed in memory only: the raw text of a receipt is not kept.
     const parsed: ParsedReceipt = parseReceiptText(texts.join('\n'));
+    // Fail closed: a card payment that shows any hint of another payment goes to Needs you, with its card amount kept as the suggestion.
+    parsed.tender = failClosedTender(parsed.tender, texts.join('\n'));
     let readBy = source === 'pdf' ? 'pdf' : 'builtin';
     const vision = await verifiedVision(sqlite);
 
@@ -238,6 +242,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       else if (addsUp(base) === false) itemsNote = 'Some item lines may be missing: they do not add up to the receipt subtotal.';
       else if (known('total') !== null && base.length) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     }
+    // The model never fills the card's amount or digits for a payment the built-in rules found ambiguous or not a bank card.
+    if (parsed.tender === 'split' || parsed.tender === 'other' || parsed.tender === 'cash') { delete aiFields.cardCharge; delete aiFields.cardLastFour; }
     if (Object.keys(aiFields).length || items.some((it) => modelMade.has(it))) readBy = 'ollama';
 
     // The pictures may have changed while this read ran; a newer read is already queued for them.
@@ -248,6 +254,10 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       if (parsed[name] !== null && parsed[name] !== undefined) values[name] = parsed[name];
     }
     if (parsed.isRefund) values.isRefund = true;
+    // Brand and wallet are read by the built-in rules only; the model is never asked for them.
+    if (parsed.cardBrand) values.cardBrand = parsed.cardBrand;
+    if (parsed.wallet) values.wallet = parsed.wallet;
+    if (parsed.tender) values.tender = parsed.tender;
     sqlite.transaction(() => {
       applyFields(sqlite, receiptId, values, source, parsed.confidence);
       applyFields(sqlite, receiptId, aiFields, 'ai', Object.fromEntries(Object.keys(aiFields).map((k) => [k, 0.6])));
@@ -273,9 +283,13 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       for (const [itemId, categoryId] of picks) update.run(categoryId, itemId);
     }
 
-    const total = (sqlite.prepare('SELECT total FROM receipts WHERE id = ?').get(receiptId) as { total: number | null }).total;
-    if (total !== null) set('read', itemsNote, readBy);
+    const stored = sqlite.prepare('SELECT total, card_charge, tender FROM receipts WHERE id = ?').get(receiptId) as { total: number | null; card_charge: number | null; tender: string | null };
+    // A card payment, or a tender that says why a person must pick, is enough without a purchase total.
+    if (stored.total !== null || stored.card_charge !== null || stored.tender !== null) set('read', itemsNote, readBy);
     else set('unreadable', files.length ? 'Could not find a total on this receipt.' : 'No picture was found for this receipt.', readBy);
+    // Receipts attach only when a person picks the charge; this refreshes what a picked receipt's
+    // number taught after a reread, and the inbox then shows the likely charge under Needs you.
+    receiptChangedQuietly(sqlite, receiptId);
   } catch (err) {
     console.error(`Receipt ${receiptId}: reading failed:`, err instanceof Error ? err.message : err);
     if (pageSet(sqlite, receiptId) === pages) {
