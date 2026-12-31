@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { normalizeMerchantName } from './merchantNormalize.js';
 import { flagReview, defaultAssigneeForTxn, resolveReview } from './reviews.js';
+import { autoSplitSoon, splitHold, undoReceiptSplit } from './receiptSplit.js';
 import { aiDigitsOnly, cardClue, loadCardBook, recordEvidence, type CardBook, type CardClue, type EvidenceHow } from './receiptCards.js';
 
 /**
@@ -308,6 +309,8 @@ export function unmatchReceipt(sqlite: Database.Database, receiptId: number, opt
     const m = sqlite.prepare('SELECT transaction_id FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as { transaction_id: number } | undefined;
     if (!m) return false;
     closeReceiptReview(sqlite, receiptId, m.transaction_id, opts.userId ?? null);
+    // What the receipt made on the charge goes with the link; a category or split a person set since stays.
+    undoReceiptSplit(sqlite, receiptId, { userId: opts.userId ?? null });
     sqlite.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(receiptId);
     sqlite.prepare('INSERT OR IGNORE INTO receipt_match_rejections (receipt_id, transaction_id) VALUES (?, ?)').run(receiptId, m.transaction_id);
     sqlite.prepare('UPDATE receipts SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(receiptId);
@@ -485,6 +488,7 @@ export function pendingLooks(sqlite: Database.Database): {
 export function receiptChangedQuietly(sqlite: Database.Database, receiptId: number, opts: { typedEdit?: boolean } = {}): void {
   try {
     refreshEvidence(sqlite, receiptId, opts);
+    autoSplitSoon(sqlite, receiptId);
   } catch (err) {
     console.error(`[receipts] updating card evidence for receipt ${receiptId} failed:`, err instanceof Error ? err.message : err);
   }
@@ -493,7 +497,7 @@ export function receiptChangedQuietly(sqlite: Database.Database, receiptId: numb
 // ── Where a receipt stands ──────────────────────────────────────────────────────────────────────
 
 export type Stage = 'needs' | 'waiting' | 'matched' | 'aside';
-export type StageReason = 'reading' | 'unreadable' | 'pick' | 'paid_cash' | 'not_card' | 'split_tender' | 'possible_duplicate' | 'no_charge_yet' | 'waiting_for_bank' | null;
+export type StageReason = 'reading' | 'unreadable' | 'pick' | 'paid_cash' | 'not_card' | 'split_tender' | 'possible_duplicate' | 'no_charge_yet' | 'waiting_for_bank' | 'split_pick' | 'split_differs' | null;
 
 /**
  * The inbox group a receipt belongs in and why, derived from the receipt and the charges now in
@@ -508,7 +512,11 @@ export function stageOf(
   const today = opts.today ?? localToday();
   const r = opts.row ? withoutAiDigits(sqlite, opts.row) : receiptRow(sqlite, receiptId);
   if (!r) return { stage: 'waiting', reason: null };
-  if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(receiptId)) return { stage: 'matched', reason: null };
+  if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(receiptId)) {
+    // A matched receipt whose split waits on a person's pick, or whose charge is not what the receipt says, needs them.
+    const hold = splitHold(sqlite, receiptId);
+    return hold ? { stage: 'needs', reason: hold } : { stage: 'matched', reason: null };
+  }
   if (r.state !== 'open') return { stage: 'aside', reason: null };
   if (r.read_status === 'queued' || r.read_status === 'reading') return { stage: 'waiting', reason: 'reading' };
   // A tender the reader knows explains why a person must pick, with or without a total.

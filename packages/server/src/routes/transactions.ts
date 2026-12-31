@@ -9,8 +9,9 @@ import { findOrCreateMerchant } from '../db/merchants.js';
 import { resolveReview, openReviewAssignees, syncReviewNotification, ensureUncategorizedReviews } from '../services/reviews.js';
 import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
+import { learnFromCorrection } from '../services/receiptSplit.js';
 import { chargeAccountChanged } from '../services/receiptMatch.js';
-import { validateSplits, saveSplits, resolveLegMerchantId } from '../services/splits.js';
+import { validateSplits, saveSplits, resolveLegMerchantId, type SplitInput } from '../services/splits.js';
 import { isValidYmd, likeEscape, clampInt } from '../utils/validate.js';
 
 const router = Router();
@@ -627,11 +628,15 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           'SELECT category_id, amount FROM transaction_splits WHERE transaction_id = ?'
         ).all(id) as { category_id: number; amount: number }[];
         const existingKeys = new Set(existingLegs.map((l) => `${l.category_id}:${l.amount}`));
+        const newLegs: SplitInput[] = [];
         for (const s of splits) {
           if (!existingKeys.has(`${s.categoryId}:${s.amount}`)) {
             recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: s.categoryId, kind: 'split_leg', userId: req.user!.userId, amountOverride: s.amount });
+            newLegs.push(s);
           }
         }
+        // The items a receipt listed under a part a person re-categorized are remembered for that store.
+        learnFromCorrection(sqlite, id, newLegs.map((s) => ({ categoryId: s.categoryId, note: s.note })));
         db.update(transactions)
           .set({
             account_id: accountId ?? existing[0].account_id,
@@ -657,6 +662,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
       sqlite.transaction(() => {
         if (catChanged) {
           recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: categoryId, kind: 'correction', userId: req.user!.userId });
+          learnFromCorrection(sqlite, id, [{ categoryId }]);
         }
         // Switching to single category (or staying single) — clear any existing splits
         db.delete(transactionSplits).where(eq(transactionSplits.transaction_id, id)).run();

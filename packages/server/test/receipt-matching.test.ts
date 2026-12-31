@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { migrateReceipts } from '../src/db/migrate-receipts.js';
 import { migrateReceiptMatching } from '../src/db/migrate-receipt-matching.js';
+import { migrateReceiptSplits } from '../src/db/migrate-receipt-splits.js';
 
 const handle = vi.hoisted(() => ({ current: undefined as unknown }));
 vi.mock('../src/db/index.js', () => ({ get sqlite() { return handle.current; } }));
@@ -60,11 +61,13 @@ function fixture(): Database.Database {
       to_transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE, status TEXT NOT NULL DEFAULT 'linked'
     );
     CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE category_feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, transaction_id INTEGER, kind TEXT NOT NULL DEFAULT 'correction');
     INSERT INTO users (id, username, role) VALUES (1, 'sample-owner', 'owner');
     INSERT INTO categories (id, display_name) VALUES (1, 'Groceries'), (2, 'Personal Supplies');
   `);
   migrateReceipts(d);
   migrateReceiptMatching(d);
+  migrateReceiptSplits(d);
   return d;
 }
 
