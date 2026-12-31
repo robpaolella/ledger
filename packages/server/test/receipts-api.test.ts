@@ -607,11 +607,25 @@ describe('optional local vision model', () => {
     expect(recoveredOverlap.asked).toBe(2);
     expect(recoveredOverlap.detail.items.map((i) => [i.amount, i.afterSubtotal])).toEqual([[5, false], [15, false], [4, false]]);
     expect(recoveredOverlap.detail.readError).toBeNull();
-    // Two distinct purchases of the same two items that follow each other across a join are not overlap when only the lines as printed add up to the subtotal.
-    const separate = await readAs(9, [['FEE MART', 'MILK 5.00', 'CHEESE 15.00'].join('\n'), ['MILK 5.00', 'CHEESE 15.00', 'SUBTOTAL 40.00', 'TAX 2.00', 'TOTAL 42.00', 'VISA ****4242 42.00'].join('\n')]);
+    // Two distinct purchases of the same two items that follow each other across a join are not overlap when the receipt's own item count says four.
+    const separate = await readAs(9, [['FEE MART', 'MILK 5.00', 'CHEESE 15.00'].join('\n'), ['MILK 5.00', 'CHEESE 15.00', 'SUBTOTAL 40.00', 'TAX 2.00', 'TOTAL 42.00', 'ITEMS SOLD: 4', 'VISA ****4242 42.00'].join('\n')]);
     expect(separate.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['CHEESE', 15], ['MILK', 5], ['CHEESE', 15]]);
     expect(separate.detail.readError).toBeNull();
     expect(separate.asked).toBe(0);
+    // The same lines repeated with no item count are as likely an overlap that hides an unread $8 item: the lines stay as the overlap leaves them, the read says some may be missing, and no split is made.
+    const ambiguous = await readAs(300, [['FEE MART', 'MILK 5.00', 'BREAD 3.00'].join('\n'), ['MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'VISA ****4242 18.00'].join('\n')]);
+    expect(ambiguous.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(ambiguous.detail.readError).toMatch(/may be missing/);
+    const aisle = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Food', 'Dairy', 'Food: Dairy', 'expense')").run().lastInsertRowid);
+    const bakery = Number(sqlite.prepare("INSERT INTO categories (group_name, sub_name, display_name, type) VALUES ('Food', 'Bakery', 'Food: Bakery', 'expense')").run().lastInsertRowid);
+    const ambiguousId = (ambiguous.detail as Detail & { id: number }).id;
+    sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed' WHERE receipt_id = ? AND description = 'MILK'").run(aisle, ambiguousId);
+    sqlite.prepare("UPDATE receipt_items SET category_id = ?, category_source = 'typed' WHERE receipt_id = ? AND description = 'BREAD'").run(bakery, ambiguousId);
+    const acct = Number(sqlite.prepare("INSERT INTO accounts (name, type, classification, owner) VALUES ('Dup Card', 'credit', 'liquid', 'owner')").run().lastInsertRowid);
+    const txn = Number(sqlite.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'FEE MART', 18)").run(acct).lastInsertRowid);
+    expect((await call('editor', 'POST', `/api/receipts/${ambiguousId}/match`, { transactionId: txn })).status).toBe(200);
+    expect((await call('editor', 'POST', `/api/receipts/${ambiguousId}/split`, {})).status).toBe(409);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(txn)).toEqual({ n: 0 });
     // A different fee of the same price is not the repeated one, whichever order the model lists them in.
     for (const order of [[{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }], [{ description: 'DELIVERY FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }]]) {
       const twoFees = await readAs(order[0].description === 'SERVICE FEE' ? 100 : 200, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00'].join('\n')],
@@ -619,12 +633,23 @@ describe('optional local vision model', () => {
       expect(twoFees.detail.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, false], ['DELIVERY FEE', 4, true]]);
       expect(twoFees.detail.readError).toBeNull();
     }
+    // A printed total of $30 leaves the bill $4 short of the lines, tax and a subtotal that look complete: the pictures are asked, in order, and the new fee is stored once below the subtotal.
+    const pictures: string[] = [];
+    const lateFee = await readAs(400, [['FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'].join('\n'), ['SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'].join('\n')],
+      [(body) => { pictures.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [] }) }; },
+        (body) => { pictures.push(body.messages[1].images![0]); return { status: 200, content: JSON.stringify({ items: [{ description: 'SERVICE FEE', amount: 4 }, { description: 'DELIVERY FEE', amount: 4 }] }) }; }]);
+    expect(pictures).toHaveLength(2);
+    expect(pictures[0]).not.toBe(pictures[1]);
+    expect(lateFee.detail.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, false], ['DELIVERY FEE', 4, true]]);
+    expect(lateFee.detail.readError).toBeNull();
     // A picture that only repeats lines can still hold an item the text missed: it is asked when the receipt falls short, and its new line is kept.
     const asks: number[] = [];
+    const overlapPictures: string[] = [];
     const overlapShort = await readAs(20, [['FEE MART', 'MILK 5.00', 'BREAD 3.00'].join('\n'), ['MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 20.00', 'TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00'].join('\n')],
-      [(body) => { asks.push(1); expect(body.messages[1].images).toHaveLength(1); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }] }) }; },
-        (body) => { asks.push(2); expect(body.messages[1].images).toHaveLength(1); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }, { description: 'PAPER TOWELS', amount: 12 }] }) }; }]);
+      [(body) => { asks.push(1); overlapPictures.push(body.messages[1].images![0]); expect(body.messages[1].images).toHaveLength(1); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }] }) }; },
+        (body) => { asks.push(2); overlapPictures.push(body.messages[1].images![0]); expect(body.messages[1].images).toHaveLength(1); return { status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 5 }, { description: 'BREAD', amount: 3 }, { description: 'PAPER TOWELS', amount: 12 }] }) }; }]);
     expect(asks).toEqual([1, 2]);
+    expect(overlapPictures[0]).not.toBe(overlapPictures[1]);
     expect(overlapShort.detail.items.map((i) => [i.description, i.amount])).toEqual([['MILK', 5], ['BREAD', 3], ['PAPER TOWELS', 12]]);
     expect(overlapShort.detail.readError).toBeNull();
   });

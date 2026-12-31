@@ -460,6 +460,11 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
       .map((r) => ({ id: r.id, key: `${r.description.trim().toLowerCase()}|${Math.round(r.amount * 100)}`, late: r.after_subtotal === 1, taken: false }));
     const keyOf = (i: ItemInput): string => `${i.description.toLowerCase()}|${Math.round(i.amount * 100)}`;
     const claim = (at: number, row: (typeof rows)[number]): void => { row.taken = true; placed[at].claimed = row.id; items![at].afterSubtotal = placed[at].stated ?? row.late; };
+    // A line naming a row that is no longer this receipt's (it was read again since) or naming one twice cannot say where its fee was printed: the edit is refused, nothing is saved.
+    const named = placed.map((p) => p.id).filter((v) => v !== undefined && v !== null);
+    if (named.some((v) => !rows.some((r) => r.id === v)) || new Set(named).size !== named.length) {
+      return res.status(409).json({ error: 'This receipt\'s lines changed since you opened it; reload and try again' });
+    }
     items.forEach((_, at) => { const row = rows.find((r) => !r.taken && r.id === placed[at].id); if (row) claim(at, row); });
     items.forEach((it, at) => {
       if (placed[at].claimed !== null) return;

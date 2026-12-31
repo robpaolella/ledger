@@ -432,6 +432,17 @@ describe('a person\'s edits through the routes', () => {
     await call('editor', 'POST', `/api/receipts/${r}/split`, {});
     await vi.waitFor(async () => expect((await call('editor', 'GET', `/api/receipts/${r}`)).body.data).toMatchObject({ stage: 'needs', reason: 'split_differs' }));
     expect(legs(t)).toEqual([]);
+    // The same edit sent with ids from before the lines were saved again (a reread gives every line a new id) is refused and changes nothing, so the fee cannot slip above the subtotal.
+    const before = rowsOf(r);
+    const stale = await call('editor', 'PATCH', `/api/receipts/${r}`, { items: payload.map((p) => ({ ...p, amount: p.description === 'SERVICE FEE' ? 4 : p.amount })) });
+    expect(stale.status).toBe(409);
+    expect(rowsOf(r)).toEqual(before);
+    expect(marks(r)).toEqual([1]);
+    expect(legs(t)).toEqual([]);
+    const current = rowsOf(r);
+    const twice = await call('editor', 'PATCH', `/api/receipts/${r}`, { items: [{ id: current[0].id, description: 'DEODORANT', amount: 5 }, { id: current[0].id, description: 'GROCERIES BAG', amount: 15 }, { id: current[2].id, description: 'SERVICE FEE', amount: 5 }] });
+    expect(twice.status).toBe(409);
+    expect(rowsOf(r)).toEqual(current);
     // Two $4 fees, one printed above the subtotal and one below it, keep their own marks whether the edit states one, both or neither.
     const two = receipt([...lines, { d: 'SERVICE FEE', amount: 4 }]);
     sqlite.prepare("UPDATE receipt_items SET after_subtotal = 1 WHERE id = (SELECT MAX(id) FROM receipt_items WHERE receipt_id = ?)").run(two);
