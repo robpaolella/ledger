@@ -420,7 +420,7 @@ export type ApplyResult =
 const recoveryPending = (sqlite: Database.Database, txnId: number): boolean =>
   !!sqlite.prepare('SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?').get(txnId);
 
-/** Whether the next start will attempt to give that charge its earlier split back. The attempt still needs a verified safety copy, an untouched charge and balanced saved rows, and otherwise leaves the charge and records as they are; a record that is not eligible stays as it is, which no restart changes. */
+/** Whether the next start will attempt to give that charge its earlier split back. Eligibility is only the first check. Without a verified safety copy the pass is skipped and every record stays for a later start. With one, the pass runs and consumes an eligible record whatever it finds: an untouched charge with balanced saved rows gets its earlier split back, while a charge a person edited, or whose rows do not balance, is left as it is and both its saved rows and its record are deleted. A record that is not eligible stays as it is, which no restart changes. */
 export const recoveryRetryable = (sqlite: Database.Database, txnId: number): boolean =>
   !!sqlite.prepare(`SELECT 1 FROM (${RECOVERABLE_UNMATCHED}) WHERE transaction_id = ?`).get(txnId);
 
@@ -526,8 +526,9 @@ function restoreEarlier(sqlite: Database.Database, receiptId: number | null, txn
  * Older code unmatches without restoring, and the database keeps what it was told to forget in
  * receipt_split_unmatched (migrate-receipt-splits.ts). After an upgrade, recovery attempts to give the
  * charge what Unmatch would have: its earlier category or split back if it is eligible (RECOVERABLE_UNMATCHED)
- * and still reads as the receipt wrote it. A charge a person has edited since is left as they left it,
- * and a record that is not eligible stays held.
+ * and still reads as the receipt wrote it. With a verified copy, an eligible record is consumed either way: a charge a person
+ * edited (or whose saved rows do not balance) is left as it is and its saved rows and record are deleted.
+ * Without a verified copy the pass does not run, and a record that is not eligible stays held.
  */
 export function recoverUnmatchedSplits(sqlite: Database.Database): number {
   const rows = sqlite.prepare(`${RECOVERABLE_UNMATCHED} ORDER BY u.id`).all() as { id: number; receipt_id: number | null; transaction_id: number; split_json: string }[];

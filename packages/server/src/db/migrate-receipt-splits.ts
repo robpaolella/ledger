@@ -41,11 +41,11 @@ import Database from 'better-sqlite3';
  * Undo, Unmatch and refresh of such a receipt do the same (undoReceiptSplit), and a charge with two or more records is never restored.
  * The older code's category delete fails on the foreign key to a kept snapshot while it stands (a 500 that changes nothing).
  * On the next boot after the upgrade, and only once the verified safety copy exists, recoverUnmatchedSplits
- * (services/receiptSplit.ts) gives a charge what Unmatch would have: the earlier category or split returns if the charge still
- * reads as the receipt wrote it, a charge a person edited is left alone, a Review item is left as it is (older code never
+ * (services/receiptSplit.ts) attempts to give a charge what Unmatch would have: the earlier category or split returns if the charge still
+ * reads as the receipt wrote it, a charge a person edited is left alone (its saved rows and record are then deleted), a Review item is left as it is (older code never
  * recorded who took it over), and the saved rows go. Recovery acts only on a charge with exactly one record and no other
  * receipt's split on it (RECOVERABLE_UNMATCHED); anything else stays untouched, still holding the charge against receipt writes,
- * and so does an unrecoverable record. Any real change to a charge holding a receipt's allocation, live or pending, marks that record edited (receipt_split_pending_edit_*), even in the older app, so putting the values back later never makes it look untouched; the record stays until recovery, which then leaves the charge as the household has it. Saved rows nothing can tie to a charge never change. Deleting the charge drops everything with it.
+ * and so does an unrecoverable record. Any real change to a charge holding a receipt's allocation, live or pending, marks that record edited (receipt_split_pending_edit_*), even in the older app, so putting the values back later never makes it look untouched; the record stays until recovery, which then leaves the charge as the household has it and deletes the record. Saved rows nothing can tie to a charge never change. Deleting the charge drops everything with it.
  */
 function addColumn(sqlite: Database.Database, table: string, column: string, definition: string): void {
   const have = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);

@@ -99,7 +99,7 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   migrateReceipts(sqlite);              // receipts + files/fields/items/links + hand-added card numbers (additive)
   migrateReceiptMatching(sqlite);       // learned card numbers (receipt_card_evidence), brand/wallet, undone pairs; after receipts
   migrateReceiptSplits(sqlite);         // item memory + what a receipt split made; after receipt matching
-  if (backup.allows(unmatchedSplitsPending(sqlite))) recoverUnmatchedSplits(sqlite); // after a verified copy: gives back what an older Unmatch left on a charge, once, before anything can match again
+  if (backup.allows(unmatchedSplitsPending(sqlite))) recoverUnmatchedSplits(sqlite); // only after a verified copy: attempts to give back what an older Unmatch left on a charge (an edited charge is kept as it is) and consumes each eligible record, before anything can match again
   migrateContributions(sqlite);         // contribution_setups (+ accounts): tracked Transfers categories; before the category folds below
 
   // Backfill/refresh transfer links on boot: cheap (bucketed by amount) and
