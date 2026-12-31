@@ -176,13 +176,13 @@ describe('backup before the row-deleting startup migrations', () => {
       const account = (db.prepare('SELECT id FROM accounts ORDER BY id LIMIT 1').get() as { id: number }).id;
       const t = Number(db.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'TARGET', 22)").run(account).lastInsertRowid);
       const r = Number(db.prepare("INSERT INTO receipts (state, read_status, store_name) VALUES ('open', 'read', 'Target')").run().lastInsertRowid);
-      const leg = db.prepare("INSERT INTO transaction_splits (transaction_id, category_id, amount, note) VALUES (?, ?, ?, NULL)");
-      const ids = [leg.run(t, cat, 5.5).lastInsertRowid, leg.run(t, cat, 16.5).lastInsertRowid].map(Number);
+      const leg = db.prepare("INSERT INTO transaction_splits (transaction_id, category_id, amount, note) VALUES (?, ?, ?, ?)");
+      const ids = [leg.run(t, cat, 5.5, 'deodorant').lastInsertRowid, leg.run(t, cat, 16.5, 'groceries').lastInsertRowid].map(Number);
       // What the receipt wrote (two legs), and the one category the charge had before, as an older Unmatch leaves them.
       db.prepare("INSERT INTO receipt_split_before (receipt_id, transaction_id, kind, category_id) VALUES (?, ?, 'category', ?)").run(r, t, cat);
       db.prepare('INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, ?)').run(r, t, JSON.stringify({
         kind: 'split', amount: 22, before: { confidence: null, source: null }, flagged: false,
-        legs: ids.map((id, i) => ({ id, categoryId: cat, amount: i ? 16.5 : 5.5, note: null, rows: [], keys: [] })),
+        legs: ids.map((id, i) => ({ id, categoryId: cat, amount: i ? 16.5 : 5.5, note: i ? 'groceries' : 'deodorant', rows: [], keys: [] })),
       }));
       const rows = () => count(db, 'SELECT 1 FROM receipt_split_unmatched UNION ALL SELECT 1 FROM receipt_split_before');
       const legs = () => count(db, 'SELECT 1 FROM transaction_splits WHERE transaction_id = ?', t);
@@ -201,8 +201,10 @@ describe('backup before the row-deleting startup migrations', () => {
       // The copy was taken before recovery: it still holds the receipt's two legs and the saved row.
       const copy = new Database(path.join(dir, 'backups', backups(dir)[0]), { readonly: true });
       try {
-        expect(copy.prepare('SELECT COUNT(*) AS n FROM transaction_splits WHERE transaction_id = ?').get(t)).toEqual({ n: 2 });
-        expect(copy.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE transaction_id = ?').get(t)).toEqual({ n: 1 });
+        expect(copy.prepare('SELECT amount AS a, note AS n FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t))
+          .toEqual([{ a: 5.5, n: 'deodorant' }, { a: 16.5, n: 'groceries' }]);
+        expect(copy.prepare('SELECT category_id AS c, kind AS k FROM receipt_split_before WHERE transaction_id = ?').all(t)).toEqual([{ c: cat, k: 'category' }]);
+        expect(copy.prepare('SELECT receipt_id AS r, transaction_id AS t FROM receipt_split_unmatched').all()).toEqual([{ r, t }]);
       } finally { copy.close(); }
     } finally { db.close(); }
   });

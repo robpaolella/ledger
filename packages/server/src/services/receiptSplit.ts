@@ -303,7 +303,9 @@ export function receiptEdited(sqlite: Database.Database, txnId: number): void {
 
 export type SplitState =
   | 'not_matched' | 'no_items' | 'applied' | 'categorized' | 'declined' | 'handled'
-  | 'differs' | 'unreconciled' | 'needs_pick' | 'ready';
+  | 'differs' | 'unreconciled' | 'needs_pick' | 'ready'
+  /** An older Unmatch left a split to give back to this charge; nothing may write to it until the next start does. */
+  | 'recovering';
 
 export interface SplitStatus {
   state: SplitState;
@@ -365,6 +367,7 @@ export function splitStatus(sqlite: Database.Database, receiptId: number, opts: 
   const bare = (state: SplitState, extra: Partial<SplitStatus> = {}): SplitStatus => ({ state, items: [], pickItems: [], preview: null, replaces: false, ...extra });
   const l = load(sqlite, receiptId);
   if (!l || !l.txn) return bare('not_matched');
+  if (recoveryPending(sqlite, l.txn.id)) return bare('recovering');
   const { receipt, match, rows, txn } = l;
   const made: Made | null = match.split_json ? JSON.parse(match.split_json) : null;
   if (made && untouched(txn, made)) return bare(made.kind === 'split' ? 'applied' : 'categorized');
@@ -401,7 +404,11 @@ export function splitHold(sqlite: Database.Database, receiptId: number): 'split_
 
 export type ApplyResult =
   | { ok: true; kind: 'split' | 'category' }
-  | { ok: false; reason: 'not_matched' | 'not_ready' | 'person_set' };
+  | { ok: false; reason: 'not_matched' | 'not_ready' | 'person_set' | 'recovery_pending' };
+
+/** A charge an older Unmatch left a split to give back: no receipt may write to it, nor delete what is saved for it, until recovery runs. */
+const recoveryPending = (sqlite: Database.Database, txnId: number): boolean =>
+  !!sqlite.prepare('SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?').get(txnId);
 
 /** Keep what the charge reads now, so Undo split and Unmatch can put it back. */
 function keepBefore(sqlite: Database.Database, receiptId: number, txn: TxnState): void {
@@ -420,7 +427,7 @@ export function applyReceiptSplit(sqlite: Database.Database, receiptId: number, 
     const l = load(sqlite, receiptId);
     if (!l || !l.txn) return { ok: false, reason: 'not_matched' };
     // Until the next boot gives the charge back what an older Unmatch left on it, no receipt may write to it over that saved earlier split.
-    if (sqlite.prepare('SELECT 1 FROM receipt_split_unmatched WHERE transaction_id = ?').get(l.txn.id)) return { ok: false, reason: 'not_ready' };
+    if (recoveryPending(sqlite, l.txn.id)) return { ok: false, reason: 'recovery_pending' };
     // An explicit apply is a person's ask, so it also makes a split they undid before.
     const status = splitStatus(sqlite, receiptId, { explicit: true });
     if (status.state === 'handled' && !opts.replace) return { ok: false, reason: 'person_set' };
@@ -497,14 +504,14 @@ function restoreEarlier(sqlite: Database.Database, receiptId: number | null, txn
  * and a charge a person has edited since is left as they left it. Either way the saved rows go.
  */
 export function recoverUnmatchedSplits(sqlite: Database.Database): number {
-  const rows = sqlite.prepare(RECOVERABLE_UNMATCHED).all() as { receipt_id: number | null; transaction_id: number; split_json: string }[];
+  const rows = sqlite.prepare(`${RECOVERABLE_UNMATCHED} ORDER BY u.id`).all() as { id: number; receipt_id: number | null; transaction_id: number; split_json: string }[];
   for (const r of rows) {
     sqlite.transaction(() => {
       const txn = txnState(sqlite, r.transaction_id);
       // Older code's Review edits never recorded a takeover (an assignment leaves the item looking untouched), so nothing proves the item is still the split's own: it stays open.
       if (txn) restoreEarlier(sqlite, r.receipt_id, txn, JSON.parse(r.split_json) as Made, null, false);
       sqlite.prepare('DELETE FROM receipt_split_before WHERE receipt_id IS ? AND transaction_id = ?').run(r.receipt_id, r.transaction_id);
-      sqlite.prepare('DELETE FROM receipt_split_unmatched WHERE transaction_id = ?').run(r.transaction_id);
+      sqlite.prepare('DELETE FROM receipt_split_unmatched WHERE id = ?').run(r.id);
     })();
   }
   return rows.length;

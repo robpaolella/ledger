@@ -115,7 +115,7 @@ export function backupBeforeDestructiveMigrations(db: Database.Database, options
 /**
  * Hands out one yes/no per destructive migration. A migration may run only if
  * nothing is pending for it or the safety copy was written and verified; after
- * a failed attempt both stay blocked until the next start retries.
+ * a failed attempt every such step stays blocked until the next start retries.
  */
 export function createBackupGate(db: Database.Database, options: MigrationOptions = {}) {
   let state: 'none' | 'ok' | 'failed' = 'none';

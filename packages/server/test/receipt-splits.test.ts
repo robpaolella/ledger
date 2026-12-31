@@ -1122,17 +1122,24 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
 
   describe('after older code unmatched without restoring', () => {
     const lines = [{ d: 'APPLES', amount: 8, category: GROCERIES }, { d: 'BREAD', amount: 12, category: GROCERIES }];
-    const earlier = [{ c: KIDS, a: 10, m: null }, { c: SUPPLIES, a: 12, m: null }];
-    const legsOf = (t: number) => db.prepare('SELECT category_id AS c, amount AS a, merchant_id AS m FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t);
+    // The household's own two-leg split, with a merchant and a note on each leg.
+    const earlier = () => {
+      db.prepare("INSERT OR IGNORE INTO merchants (name) VALUES ('Sam Club')").run();
+      const m = (db.prepare("SELECT id FROM merchants WHERE name = 'Sam Club'").get() as { id: number }).id;
+      return [{ c: KIDS, a: 10, m, n: 'school shoes' }, { c: SUPPLIES, a: 12, m: null, n: 'paper' }];
+    };
+    const legsOf = (t: number) => db.prepare('SELECT category_id AS c, amount AS a, merchant_id AS m, note AS n FROM transaction_splits WHERE transaction_id = ? ORDER BY id').all(t);
     const count = (table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
     // A person's own two-leg split, replaced by the receipt's, then what Unmatch did before splits existed: the link goes and the charge is left as it is.
     const rolledBack = (): { r: number; t: number } => {
       const r = receipt({ total: 22, tax: 2, lines });
       const t = charge(22);
-      saveSplits(t, [{ categoryId: KIDS, amount: 10 }, { categoryId: SUPPLIES, amount: 12 }], null);
+      saveSplits(t, [{ categoryId: KIDS, amount: 10, note: 'school shoes' }, { categoryId: SUPPLIES, amount: 12, note: 'paper' }], null);
+      earlier();
+      db.prepare("UPDATE transaction_splits SET merchant_id = (SELECT id FROM merchants WHERE name = 'Sam Club') WHERE transaction_id = ? AND category_id = ?").run(t, KIDS);
       match(r, t);
       applyReceiptSplit(db, r, { replace: true });
-      expect(legsOf(t)).not.toEqual(earlier);
+      expect(legsOf(t)).not.toEqual(earlier());
       db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
       return { r, t };
     };
@@ -1143,7 +1150,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       expect(db.prepare('SELECT receipt_id AS r, transaction_id AS t FROM receipt_split_unmatched').all()).toEqual([{ r, t }]);
       expect(() => db.prepare('DELETE FROM categories WHERE id = ?').run(KIDS)).toThrow(/FOREIGN KEY/);
       expect(recoverUnmatchedSplits(db)).toBe(1);
-      expect(legsOf(t)).toEqual(earlier);
+      expect(legsOf(t)).toEqual(earlier());
       expect(count('receipt_split_before')).toBe(0);
       expect(count('receipt_split_unmatched')).toBe(0);
       expect(recoverUnmatchedSplits(db)).toBe(0);
@@ -1154,7 +1161,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       const other = charge(22);
       match(r, other);
       recoverUnmatchedSplits(db);
-      expect(legsOf(t)).toEqual(earlier);
+      expect(legsOf(t)).toEqual(earlier());
       expect(legsOf(other)).toEqual([]);
     });
 
@@ -1168,7 +1175,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       expect(count('receipt_split_unmatched')).toBe(0);
     });
 
-    it('frees the saved rows only when the original charge or the receipt is deleted', () => {
+    it('frees the saved rows only when the original charge is deleted', () => {
       const a = rolledBack();
       db.prepare('DELETE FROM transactions WHERE id = ?').run(a.t);
       expect(count('receipt_split_before')).toBe(0);
@@ -1185,7 +1192,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       db.prepare('DELETE FROM transactions WHERE id = ?').run(other);
       expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE transaction_id = ?').get(t)).toEqual({ n: 2 });
       expect(recoverUnmatchedSplits(db)).toBe(1);
-      expect(legsOf(t)).toEqual(earlier);
+      expect(legsOf(t)).toEqual(earlier());
       const again = rolledBack();
       const second = charge(22, { category: GROCERIES });
       match(again.r, second);
@@ -1197,7 +1204,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
     it('does not apply the receipt to the original charge before the upgrade has given its earlier split back', () => {
       const { r, t } = rolledBack();
       match(r, t);
-      expect(applyReceiptSplit(db, r, { replace: true })).toEqual({ ok: false, reason: 'not_ready' });
+      expect(applyReceiptSplit(db, r, { replace: true })).toEqual({ ok: false, reason: 'recovery_pending' });
       expect(count('receipt_split_before')).toBe(2);
     });
 
@@ -1223,12 +1230,12 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       undoReceiptSplit(db, r, { decline: true });
       unmatchReceipt(db, r);
       match(other, t);
-      expect(applyReceiptSplit(db, other, { replace: true })).toEqual({ ok: false, reason: 'not_ready' });
+      expect(applyReceiptSplit(db, other, { replace: true })).toEqual({ ok: false, reason: 'recovery_pending' });
       expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE transaction_id = ?').get(t)).toEqual({ n: 2 });
       expect(count('receipt_split_unmatched')).toBe(1);
       unmatchReceipt(db, other);
       expect(recoverUnmatchedSplits(db)).toBe(1);
-      expect(legsOf(t)).toEqual(earlier);
+      expect(legsOf(t)).toEqual(earlier());
     });
 
     it('gives the charge its earlier split back after the receipt itself was deleted, and drops the rows of a receipt deleted in the ordinary way', () => {
@@ -1236,7 +1243,7 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       db.prepare('DELETE FROM receipts WHERE id = ?').run(r);
       expect(count('receipt_split_before')).toBe(2);
       expect(recoverUnmatchedSplits(db)).toBe(1);
-      expect(legsOf(t)).toEqual(earlier);
+      expect(legsOf(t)).toEqual(earlier());
       expect(count('receipt_split_before')).toBe(0);
       const r2 = receipt({ total: 22, tax: 2, lines });
       const t2 = charge(22, { category: KIDS });
@@ -1248,27 +1255,8 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       expect(count('receipt_split_unmatched')).toBe(0);
     });
 
-    it('ties rows saved before they knew their charge to the charge an older Unmatch left, not to the one matched since, and leaves rows nothing identifies', () => {
-      const { r, t } = rolledBack();
-      match(r, charge(22));
-      db.prepare('UPDATE receipt_split_before SET transaction_id = NULL').run();
-      migrateReceiptSplits(db);
-      expect(db.prepare('SELECT DISTINCT transaction_id AS t FROM receipt_split_before').all()).toEqual([{ t }]);
-      expect(recoverUnmatchedSplits(db)).toBe(1);
-      expect(legsOf(t)).toEqual(earlier);
-
-      const again = rolledBack();
-      const second = charge(22);
-      db.prepare("INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, '{}')").run(again.r, second);
-      db.prepare('UPDATE receipt_split_before SET transaction_id = NULL').run();
-      migrateReceiptSplits(db);
-      expect(recoverUnmatchedSplits(db)).toBe(0);
-      expect(count('receipt_split_before')).toBe(2);
-      expect(legsOf(again.t)).not.toEqual(earlier);
-    });
-
-    it('rebuilds tables an earlier build made with the receipt cascading, keeping their rows and charges', () => {
-      const { r, t } = rolledBack();
+    // The layout a development build left: rows tied to the receipt only, the receipt cascading, one pending row per receipt and charge.
+    const legacyShape = (): void => {
       db.exec(`
         DROP TRIGGER receipt_split_unmatched_keep; DROP TRIGGER receipt_split_before_receipt_deleted;
         ALTER TABLE receipt_split_unmatched RENAME TO unmatched_now; ALTER TABLE receipt_split_before RENAME TO before_now;
@@ -1280,23 +1268,73 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
         INSERT INTO receipt_split_unmatched SELECT receipt_id, transaction_id, split_json FROM unmatched_now;
         DROP TABLE before_now; DROP TABLE unmatched_now;
       `);
+    };
+    const unowned = () => count('receipt_split_before WHERE transaction_id IS NULL');
+
+    it('ties legacy rows, once, to the charge an older Unmatch left rather than the one matched since, and keeps them across the upgrade and a second boot', () => {
+      const { r, t } = rolledBack();
+      match(r, charge(22));
+      legacyShape();
       migrateReceiptSplits(db);
       migrateReceiptSplits(db);
       expect(db.prepare('SELECT receipt_id AS r, transaction_id AS t FROM receipt_split_unmatched').all()).toEqual([{ r, t }]);
       expect(db.prepare('SELECT DISTINCT transaction_id AS t FROM receipt_split_before').all()).toEqual([{ t }]);
-      db.prepare('DELETE FROM receipts WHERE id = ?').run(r);
       expect(recoverUnmatchedSplits(db)).toBe(1);
-      expect(legsOf(t)).toEqual(earlier);
+      expect(legsOf(t)).toEqual(earlier());
+    });
+
+    it('keeps legacy rows nothing identifies through recovery, a later match and split on another charge, a second boot, and deleting the receipt', async () => {
+      const { r, t } = rolledBack();
+      const second = charge(22);
+      db.prepare("INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, '{}')").run(r, second);
+      legacyShape();
+      migrateReceiptSplits(db);
+      expect(unowned()).toBe(2);
+      expect(recoverUnmatchedSplits(db)).toBe(0);
+      const later = charge(22, { category: GROCERIES });
+      match(r, later);
+      applyReceiptSplit(db, r, { replace: true });
+      migrateReceiptSplits(db);
+      expect(unowned()).toBe(2);
+      unmatchReceipt(db, r);
+      expect(unowned()).toBe(2);
+      db.prepare('DELETE FROM receipts WHERE id = ?').run(r);
+      expect(unowned()).toBe(2);
+      expect(recoverUnmatchedSplits(db)).toBe(0);
+      expect(legsOf(t)).not.toEqual(earlier());
+      expect(count('receipt_split_unmatched')).toBe(2);
+    });
+
+    it('keeps both pending records when two receipts left one charge pending, through the table rebuild', () => {
+      const { r, t } = rolledBack();
+      const r2 = receipt({ total: 22, tax: 2, lines });
+      db.prepare("INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, '{}')").run(r2, t);
+      legacyShape();
+      migrateReceiptSplits(db);
+      expect(db.prepare('SELECT receipt_id AS r FROM receipt_split_unmatched ORDER BY receipt_id').all()).toEqual([{ r }, { r: r2 }]);
+      expect(recoverUnmatchedSplits(db)).toBe(2);
+      expect(legsOf(t)).toEqual(earlier());
+      expect(count('receipt_split_unmatched')).toBe(0);
+    });
+
+    it('tells the person why the charge cannot be split yet, and writes nothing, while the earlier split waits to be given back', () => {
+      const { r, t } = rolledBack();
+      match(r, t);
+      expect(splitStatus(db, r)).toMatchObject({ state: 'recovering', preview: null, pickItems: [] });
+      expect(applyReceiptSplit(db, r)).toEqual({ ok: false, reason: 'recovery_pending' });
+      expect(count('receipt_split_unmatched')).toBe(1);
     });
 
     it('writes nothing for an Unmatch that put the charge back itself', () => {
       const r = receipt({ total: 22, tax: 2, lines });
       const t = charge(22);
-      saveSplits(t, [{ categoryId: KIDS, amount: 10 }, { categoryId: SUPPLIES, amount: 12 }], null);
+      saveSplits(t, [{ categoryId: KIDS, amount: 10, note: 'school shoes' }, { categoryId: SUPPLIES, amount: 12, note: 'paper' }], null);
+      earlier();
+      db.prepare("UPDATE transaction_splits SET merchant_id = (SELECT id FROM merchants WHERE name = 'Sam Club') WHERE transaction_id = ? AND category_id = ?").run(t, KIDS);
       match(r, t);
       applyReceiptSplit(db, r, { replace: true });
       unmatchReceipt(db, r);
-      expect(legsOf(t)).toEqual(earlier);
+      expect(legsOf(t)).toEqual(earlier());
       expect(count('receipt_split_unmatched')).toBe(0);
       expect(count('receipt_split_before')).toBe(0);
     });
