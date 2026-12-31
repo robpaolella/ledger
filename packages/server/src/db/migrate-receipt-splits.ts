@@ -2,7 +2,8 @@ import Database from 'better-sqlite3';
 
 /**
  * Migration: splitting a matched charge by its receipt's items. It adds five columns to receipt_matches,
- * one to receipt_items, three tables, three indexes and two triggers, and rewrites no existing row, so it
+ * one to receipt_split_before, one to receipt_items, three tables, four indexes and one trigger, and rewrites no existing row
+ * (a snapshot row a development build saved is only tied to its charge), so it
  * is safe on a fresh database, on a v1.0.2 upgrade and on one the earlier receipt migrations already
  * ran on, and a second boot is a no-op.
  *
@@ -21,9 +22,10 @@ import Database from 'better-sqlite3';
  *  - receipt_split_before: the category (one 'category' row) or split legs (one 'leg' row each) the
  *    charge had before the receipt replaced them, which Undo split and Unmatch put back. They are real
  *    rows, not JSON, so deleting a category or merchant they name is refused or repointed
- *    like any other reference instead of leaving a snapshot that can no longer be restored; they go
- *    with the receipt, with the charge when it is deleted, and when Unmatch or a hand edit ends the
- *    receipt's claim on it.
+ *    like any other reference instead of leaving a snapshot that can no longer be restored; each is
+ *    tied to the charge it was taken from (transaction_id), so a receipt matched to another charge never
+ *    touches it, and it goes with that charge or the receipt, and when Unmatch or a hand edit ends the
+ *    receipt's claim on that charge.
  *
  * Rolling back to code from before this migration: that code's Unmatch deletes the match without
  * restoring the charge, so a delete of a match that still holds a receipt-made split copies what it
@@ -32,7 +34,10 @@ import Database from 'better-sqlite3';
  * stands (a 500 that changes nothing). On the next boot after the upgrade, recoverUnmatchedSplits
  * (services/receiptSplit.ts) gives the charge what Unmatch would have: the earlier category or
  * split returns if the charge still reads as the receipt wrote it, a charge a person edited is left
- * alone, and the saved rows go. Deleting the charge or the receipt drops them with it.
+ * alone, and the saved rows go; a Review item stays as it is, since older code never recorded who took it over.
+ * The step first takes the verified safety copy the other row-deleting migrations take, and if that
+ * fails it changes nothing (a charge with saved rows waiting is not split again by a receipt until
+ * the next start). Deleting the charge or the receipt drops the rows with it.
  */
 function addColumn(sqlite: Database.Database, table: string, column: string, definition: string): void {
   const have = (sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
@@ -58,6 +63,7 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
     CREATE TABLE IF NOT EXISTS receipt_split_before (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       receipt_id INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
+      transaction_id INTEGER REFERENCES transactions(id) ON DELETE CASCADE,
       kind TEXT NOT NULL CHECK (kind IN ('category', 'leg')),
       category_id INTEGER NOT NULL REFERENCES categories(id),
       merchant_id INTEGER REFERENCES merchants(id),
@@ -79,11 +85,15 @@ export function migrateReceiptSplits(sqlite: Database.Database): void {
     BEGIN
       INSERT OR REPLACE INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (OLD.receipt_id, OLD.transaction_id, OLD.split_json);
     END;
-    CREATE TRIGGER IF NOT EXISTS receipt_split_before_charge_deleted BEFORE DELETE ON transactions
-    BEGIN
-      DELETE FROM receipt_split_before WHERE receipt_id IN (
-        SELECT receipt_id FROM receipt_matches WHERE transaction_id = OLD.id
-        UNION SELECT receipt_id FROM receipt_split_unmatched WHERE transaction_id = OLD.id);
-    END;
+    DROP TRIGGER IF EXISTS receipt_split_before_charge_deleted;
+  `);
+  // A database a development build already migrated has snapshot rows without their charge: tie them to the one they were taken from.
+  addColumn(sqlite, 'receipt_split_before', 'transaction_id', 'INTEGER REFERENCES transactions(id) ON DELETE CASCADE');
+  sqlite.exec(`
+    UPDATE receipt_split_before SET transaction_id = COALESCE(
+      (SELECT transaction_id FROM receipt_matches m WHERE m.receipt_id = receipt_split_before.receipt_id),
+      (SELECT transaction_id FROM receipt_split_unmatched u WHERE u.receipt_id = receipt_split_before.receipt_id LIMIT 1))
+    WHERE transaction_id IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_receipt_split_before_txn ON receipt_split_before(transaction_id);
   `);
 }

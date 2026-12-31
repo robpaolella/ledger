@@ -46,7 +46,7 @@ import { migrateDailySync } from './migrate-daily-sync.js';
 import { migrateNotificationPrefs } from './migrate-notification-prefs.js';
 import { migrateUncategorizedReviews } from './migrate-uncategorized-reviews.js';
 import {
-  createBackupGate, savingsRetirePending, transferDedupePending, type MigrationOptions,
+  createBackupGate, savingsRetirePending, transferDedupePending, unmatchedSplitsPending, type MigrationOptions,
 } from './backup-before-destructive.js';
 
 import { migrateContributions } from './migrate-contributions.js';
@@ -99,7 +99,7 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   migrateReceipts(sqlite);              // receipts + files/fields/items/links + hand-added card numbers (additive)
   migrateReceiptMatching(sqlite);       // learned card numbers (receipt_card_evidence), brand/wallet, undone pairs; after receipts
   migrateReceiptSplits(sqlite);         // item memory + what a receipt split made; after receipt matching
-  recoverUnmatchedSplits(sqlite);       // gives back what an older Unmatch left on a charge, once, before anything can match again
+  if (backup.allows(unmatchedSplitsPending(sqlite))) recoverUnmatchedSplits(sqlite); // after a verified copy: gives back what an older Unmatch left on a charge, once, before anything can match again
   migrateContributions(sqlite);         // contribution_setups (+ accounts): tracked Transfers categories; before the category folds below
 
   // Backfill/refresh transfer links on boot: cheap (bucketed by amount) and

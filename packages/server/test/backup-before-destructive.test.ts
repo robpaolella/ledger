@@ -168,6 +168,30 @@ describe('backup before the row-deleting startup migrations', () => {
     } finally { db.close(); }
   });
 
+  it('takes the copy before giving a charge back its earlier split after an older Unmatch, and keeps the saved rows when it cannot', () => {
+    const { db, dir } = pendingDb([]);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const cat = (db.prepare('SELECT id FROM categories ORDER BY id LIMIT 1').get() as { id: number }).id;
+      const account = (db.prepare('SELECT id FROM accounts ORDER BY id LIMIT 1').get() as { id: number }).id;
+      const t = Number(db.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (?, '2026-12-19', 'TARGET', 22)").run(account).lastInsertRowid);
+      const r = Number(db.prepare("INSERT INTO receipts (state, read_status, store_name) VALUES ('open', 'read', 'Target')").run().lastInsertRowid);
+      db.prepare("INSERT INTO receipt_split_before (receipt_id, transaction_id, kind, category_id) VALUES (?, ?, 'category', ?)").run(r, t, cat);
+      db.prepare('INSERT INTO receipt_split_unmatched (receipt_id, transaction_id, split_json) VALUES (?, ?, ?)')
+        .run(r, t, JSON.stringify({ kind: 'category', amount: 999, before: { confidence: null, source: null }, flagged: false }));
+      const rows = () => count(db, 'SELECT 1 FROM receipt_split_unmatched UNION ALL SELECT 1 FROM receipt_split_before');
+
+      const blocked = path.join(dir, 'not-a-folder');
+      fs.writeFileSync(blocked, 'a file where the backup folder should be');
+      runMigrations(db, { backupDir: path.join(blocked, 'backups') });
+      expect(rows()).toBe(2);
+
+      runMigrations(db);
+      expect(backups(dir)).toHaveLength(1);
+      expect(rows()).toBe(0);
+    } finally { db.close(); }
+  });
+
   it('takes no backup when nothing is pending, on a first or later start', () => {
     const { db, dir } = pendingDb([]);
     try {

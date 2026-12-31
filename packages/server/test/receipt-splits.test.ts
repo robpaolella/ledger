@@ -1176,6 +1176,44 @@ describe('a person\'s edits end the receipt\'s ownership of what it wrote', () =
       db.prepare('DELETE FROM categories WHERE id = ?').run(KIDS);
     });
 
+    it('keeps the earlier split of the first charge when the receipt is matched to another charge there and that charge is deleted, leaving the first charge rows', () => {
+      const { r, t } = rolledBack();
+      const other = charge(22, { category: GROCERIES });
+      match(r, other);
+      applyReceiptSplit(db, r, { replace: true });
+      expect(count('receipt_split_before')).toBe(3);
+      db.prepare('DELETE FROM transactions WHERE id = ?').run(other);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE transaction_id = ?').get(t)).toEqual({ n: 2 });
+      expect(recoverUnmatchedSplits(db)).toBe(1);
+      expect(legsOf(t)).toEqual(earlier);
+      const again = rolledBack();
+      const second = charge(22, { category: GROCERIES });
+      match(again.r, second);
+      applyReceiptSplit(db, again.r, { replace: true });
+      db.prepare('DELETE FROM transactions WHERE id IN (SELECT ?)').run(second);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_split_before WHERE transaction_id = ?').get(again.t)).toEqual({ n: 2 });
+    });
+
+    it('does not apply the receipt to the original charge before the upgrade has given its earlier split back', () => {
+      const { r, t } = rolledBack();
+      match(r, t);
+      expect(applyReceiptSplit(db, r, { replace: true })).toEqual({ ok: false, reason: 'not_ready' });
+      expect(count('receipt_split_before')).toBe(2);
+    });
+
+    it('leaves the Review item as it is, since an assignment made by older code is not recorded anywhere', async () => {
+      const r = receipt({ total: 22, tax: 2, lines });
+      const t = charge(22, { category: KIDS, confidence: 0.95 });
+      match(r, t);
+      await autoSplitReceipt(db, r);
+      expect(reviewRow(t)).toMatchObject({ status: 'open', note: 'Split by receipt items' });
+      db.prepare('UPDATE transaction_reviews SET assignee_id = 1 WHERE transaction_id = ?').run(t);
+      db.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(r);
+      recoverUnmatchedSplits(db);
+      expect(txn(t).c).toBe(KIDS);
+      expect(reviewRow(t)).toMatchObject({ status: 'open', note: 'Split by receipt items' });
+    });
+
     it('writes nothing for an Unmatch that put the charge back itself', () => {
       const r = receipt({ total: 22, tax: 2, lines });
       const t = charge(22);

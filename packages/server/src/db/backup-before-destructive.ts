@@ -60,6 +60,11 @@ export function destructiveMigrationsMayRun(db: Database.Database): boolean {
   return leaf.n > 1 || (leaf.other ?? 0) > 0;
 }
 
+/** Exactly what recoverUnmatchedSplits acts on: a charge an older Unmatch left with its earlier split still saved. */
+export function unmatchedSplitsPending(db: Database.Database): boolean {
+  return hasTable(db, 'receipt_split_unmatched') && db.prepare('SELECT 1 FROM receipt_split_unmatched LIMIT 1').get() !== undefined;
+}
+
 const stamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
 
 function rowCounts(db: Database.Database): Record<string, number> {
