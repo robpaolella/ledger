@@ -845,20 +845,24 @@ export function parseReceiptText(text: string): ParsedReceipt {
     const end = Math.min(...[totalAt, paymentStart, tenderAt].filter((i) => i > subtotalAt), lines.length);
     const below = lines.slice(subtotalAt + 1, end).filter((_, k) => !classified.has(subtotalAt + 1 + k));
     const rows = parseItems(below, below.length, true).filter((i) => i.amount > 0);
-    let fees = rows.filter((i) => isFeeLine(i.description));
-    // The fees are kept only when they are what the bill still owes: total = subtotal + tax + tip + fees. A receipt that does not add up that way, or whose labels cannot be told from reductions,
-    // stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides; no charge amount is ever changed here.
-    const owed = out.total !== null && out.subtotal !== null ? cents(out.total - out.subtotal - (out.tax ?? 0)) : null;
+    // One rule for what the bill still owes below the subtotal (the balance): total - subtotal - tax, less the tip when the tip is inside the total. A tip printed after a TOTAL that leaves it out
+    // is believed only when every payment figure the receipt prints (the card charge, any GRAND TOTAL) equals the total plus the tip; a figure that disagrees, or none, leaves the tip inside the total.
+    // Exactly one reading is used, so a corroborated outside tip never also matches the inside reading.
     const tip = out.tip ?? 0;
-    // A tip inside the total leaves the fees at total - subtotal - tax - tip. A tip printed on its own after a TOTAL that leaves it out is believed only when the card charge or a GRAND TOTAL line is the total plus the tip.
-    const tipAfterTotal = tip > 0 && out.total !== null && (
-      (out.cardCharge !== null && Math.abs(out.cardCharge - cents(out.total + tip)) <= 0.02)
-      || lines.some((l) => /\bgrand\s+total\b/i.test(l) && moneyIn(l).some((m) => Math.abs(m - cents(out.total! + tip)) <= 0.02)));
-    const reconciles = (sum: number): boolean => owed !== null && [cents(owed - tip), ...(tip > 0 && !tipAfterTotal ? [] : [owed])].some((o) => Math.abs(sum - o) <= 0.02);
-    if (fees.length && !reconciles(cents(fees.reduce((acc, f) => acc + f.amount, 0)))) { fees = []; out.feesWithheld = true; }
-    // A row that names a fee but whose label is not one (DELIVERY FEE - DOORDASH) may be a real charge. Unless the totals show it is no charge, a person is told.
-    const named = rows.filter((i) => FEE_LINE_RE.test(i.description) && !isFeeLine(i.description));
-    if (named.length && (owed === null || reconciles(cents(named.reduce((acc, f) => acc + f.amount, 0))))) out.feesWithheld = true;
+    const paid = [...(out.cardCharge !== null ? [out.cardCharge] : []), ...lines.filter((l) => /\bgrand\s+total\b/i.test(l)).flatMap((l) => moneyIn(l))];
+    const tipOutside = tip > 0 && out.total !== null && paid.length > 0 && paid.every((m) => Math.abs(m - cents(out.total! + tip)) <= 0.02);
+    const balance = out.total !== null && out.subtotal !== null ? cents(out.total - out.subtotal - (out.tax ?? 0) - (tipOutside ? 0 : tip)) : null;
+    const total = (list: ParsedItem[]): number => cents(list.reduce((acc, f) => acc + f.amount, 0));
+    // The fees are kept only when they are exactly that balance. A receipt that does not add up that way stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides;
+    // no charge amount is ever changed here.
+    let fees = rows.filter((i) => isFeeLine(i.description));
+    if (fees.length && (balance === null || Math.abs(total(fees) - balance) > 0.02)) fees = [];
+    // Any row that names a fee and was not kept leaves the person told, unless the totals account for it: nothing is owed, or the balance is exactly the rows taken off.
+    const left = rows.filter((i) => FEE_LINE_RE.test(i.description) && !fees.includes(i));
+    if (left.length) {
+      const remaining = balance === null ? null : cents(balance - total(fees));
+      if (remaining === null || (Math.abs(remaining) > 0.02 && Math.abs(remaining + total(left)) > 0.02)) out.feesWithheld = true;
+    }
     out.items.push(...fees.map((i) => ({ ...i, afterSubtotal: true })));
   }
   return out;

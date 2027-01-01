@@ -459,6 +459,34 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(r.feesWithheld).toBe(true);
   });
 
+  // One evidence rule: the balance owed below the subtotal is total - subtotal - tax, less the tip unless every printed payment figure says the tip is on top of TOTAL.
+  // Rows are the reviewer's probe bills (subtotal 20 above each); a kept fee must equal the balance, and a fee-like row that is left out is flagged unless the totals account for it.
+  it.each([
+    ['ENVIRONMENTAL FEE CA 3, no tax, total 23', ['ENVIRONMENTAL FEE CA 3.00', 'TOTAL 23.00'], [], true],
+    ['DELIVERY FEE - DOORDASH 3, tax 2, no total', ['DELIVERY FEE - DOORDASH 3.00', 'TAX 2.00', 'CASH 30.00'], [], true],
+    ['DELIVERY FEE - DOORDASH 3, tax 2, total 25', ['DELIVERY FEE - DOORDASH 3.00', 'TAX 2.00', 'TOTAL 25.00'], [], true],
+    ['BAG FEE X2 0.20, total 20.20', ['BAG FEE X2 0.20', 'TOTAL 20.20'], [], true],
+    ['trailing fee 3 with a waiver 1 and an unexplained balance of 2', ['ENVIRONMENTAL FEE CA 3.00', 'SERVICE FEE WAIVER 1.00', 'TOTAL 22.00'], [], true],
+    ['ENVIRONMENTAL FEE CA 3, total 23.05', ['ENVIRONMENTAL FEE CA 3.00', 'TOTAL 23.05'], [], true],
+    ['SERVICE FEE 2 and ENVIRONMENTAL FEE CA 3, total 25', ['SERVICE FEE 2.00', 'ENVIRONMENTAL FEE CA 3.00', 'TOTAL 25.00'], [], true],
+    ['ENVIRONMENTAL FEE CA 3 with a tip of 2 inside total 25', ['ENVIRONMENTAL FEE CA 3.00', 'TIP 2.00', 'TOTAL 25.00'], [], true],
+    ['a waiver the total reflects, no tax', ['SERVICE FEE WAIVER 2.00', 'TOTAL 18.00'], [], false],
+    ['a waiver the total reflects, tax 2', ['SERVICE FEE WAIVER 2.00', 'TAX 2.00', 'TOTAL 22.00'], [], false],
+    ['SERVICE FEE 4, tax 2, tip 3 printed after TOTAL 26, card 29', ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'VISA ****4242 29.00'], ['SERVICE FEE'], false],
+    ['the same with a GRAND TOTAL 29 and card 29', ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 29.00', 'VISA ****4242 29.00'], ['SERVICE FEE'], false],
+    ['the same with a GRAND TOTAL 29 and cash', ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 29.00'], ['SERVICE FEE'], false],
+    ['the same with nothing to corroborate the tip', ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00'], [], true],
+    ['tip 3 inside TOTAL 29, card 29', ['SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 29.00', 'VISA ****4242 29.00'], ['SERVICE FEE'], false],
+    ['card 26 and GRAND TOTAL 29 disagree', ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 29.00', 'VISA ****4242 26.00'], [], true],
+    ['GRAND TOTAL 26 and card 29 disagree', ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 26.00', 'VISA ****4242 29.00'], [], true],
+    ['a corroborated outside tip excludes the inside reading: fee 1 on a balance of 4', ['SERVICE FEE 1.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'VISA ****4242 29.00'], [], true],
+    ['a discount row that the conflicting card and GRAND TOTAL would otherwise confirm', ['DISCOUNT ON SERVICE FEE 2.00', 'TAX 2.00', 'TIP 4.00', 'TOTAL 24.00', 'GRAND TOTAL 28.00', 'VISA ****4242 24.00'], [], false],
+  ])('one evidence rule: %s', (_name, rows, stored, flagged) => {
+    const r = parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', ...rows));
+    expect(r.items.filter((i) => i.afterSubtotal).map((i) => i.description)).toEqual(stored);
+    expect(r.feesWithheld).toBe(flagged);
+  });
+
   it('does not flag a named-fee row the printed totals show is no charge', () => {
     expect(parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE WAIVER 2.00', 'TAX 2.00', 'TOTAL 22.00')).feesWithheld).toBe(false);
   });
