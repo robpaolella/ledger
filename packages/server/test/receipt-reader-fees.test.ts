@@ -33,6 +33,7 @@ const tokens: Record<string, string> = {};
 type Reply = { status: number; content?: string };
 type Ask = { messages: { content: string; images?: string[] }[] };
 let replies: ((body: Ask) => Reply)[] = [];
+let sentPictures: string[] = [];
 const asked: Ask[] = [];
 
 interface Read {
@@ -90,6 +91,8 @@ function stored(id: number): Omit<Read, 'asked'> {
 async function readAs(seed: number, text: string | string[], modelReplies: typeof replies = []): Promise<Read> {
   const texts = Array.isArray(text) ? text : [text];
   const pictures = await Promise.all(texts.map(async (_, k) => ({ name: `fees${seed}-${k}.png`, data: await sharp(fixture('target-clean.png')).extend({ top: 40 + seed + 7 * k, background: '#ffffff' }).png().toBuffer() })));
+  // What the reader sends the model for each picture, so a reply can be keyed to a picture whatever order the reader asks in.
+  sentPictures = await Promise.all(pictures.map(async (p) => (await sharp(p.data).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer()).toString('base64')));
   const up = await upload(pictures, texts.length > 1 ? { combine: 'true' } : {});
   const id = up.data.receipts[0].id;
   await waitForReads();
@@ -572,5 +575,37 @@ describe('a fee is confirmed by the whole receipt, wherever its pictures split i
     const r = await readAs(3105, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00'), lines('SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')], [() => items(['SERVICE FEE', 4])]);
     expect(withPosition(r)).toEqual([[20, false], [4, true]]);
     expect(r.readError).toBeNull();
+  });
+});
+
+describe('a fee kept from one picture is paired with the model rereading that picture', () => {
+  const reread = (...rows: [string, number][]) => [() => items(...rows)];
+  // The model reads the rows on the first picture and nothing on the second, whichever it is asked first.
+  const secondPictureBlank = (...rows: [string, number][]) => {
+    const answer = (body: Ask) => (pictureOf(body) === sentPictures[0] ? items(...rows) : items());
+    return [answer, answer];
+  };
+
+  it('does not stand a reread fee in for an unread item when the fee and its total are on different pictures, like the one-picture bill', async () => {
+    const reply = () => reread(['MILK', 20], ['SERVICE FEE', 4]);
+    const splitReply = () => secondPictureBlank(['MILK', 20], ['SERVICE FEE', 4]);
+    const split = await readAs(3200, [lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00'), lines('TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00')], splitReply());
+    const whole = await readAs(3201, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'), reply());
+    expect(withPosition(whole)).toEqual([[20, false], [4, true]]);
+    expect(whole.readError).toMatch(/may be missing/);
+    expect(withPosition(split)).toEqual(withPosition(whole));
+    expect(split.readError).toMatch(/may be missing/);
+  });
+
+  it('keeps the item the model recovers beside a fee on a different picture than its total, like the one-picture bill', async () => {
+    const reply = () => reread(['MILK', 20], ['EGGS', 5], ['SERVICE FEE', 4]);
+    const splitReply = () => secondPictureBlank(['MILK', 20], ['EGGS', 5], ['SERVICE FEE', 4]);
+    const split = await readAs(3202, [lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 25.00', 'SERVICE FEE 4.00'), lines('TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00')], splitReply());
+    const whole = await readAs(3203, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 25.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00'), reply());
+    expect(amounts(whole).sort((a, b) => a - b)).toEqual([4, 5, 20]);
+    expect(whole.readError).toBeNull();
+    expect(amounts(split).sort((a, b) => a - b)).toEqual([4, 5, 20]);
+    expect(withPosition(split).filter(([, below]) => below)).toEqual([[4, true]]);
+    expect(split.readError).toBeNull();
   });
 });

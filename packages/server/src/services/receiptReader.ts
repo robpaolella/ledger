@@ -199,9 +199,24 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     }
     // Parsed in memory only: the raw text of a receipt is not kept.
     const parsed: ParsedReceipt = parseReceiptText(texts.join('\n'));
-    // The fees the whole receipt's figures confirm are added to the last picture read, where a model repeat of one is paired with it like any repeated line.
+    // A fee the whole receipt's figures confirm stays on the picture that printed it (repeated joining lines belong to the earlier picture), so a model reread of that picture pairs with it like any line
+    // instead of being added beside it. Each printed row is claimed once, so two equal fees land on two rows.
     const confirmedFees = parsed.items.filter((it) => it.afterSubtotal);
-    if (confirmedFees.length) ([...scans].reverse().find((scan) => scan.text) ?? scans[0]).items.push(...confirmedFees);
+    const claimed = new Set<string>();
+    for (const fee of confirmedFees) {
+      const words = lineKey(fee.description);
+      const amount = fee.amount.toFixed(2);
+      let owner = -1;
+      let row = '';
+      for (let i = 0; i < scans.length && owner < 0; i++) {
+        scans[i].text.split('\n').forEach((line, k) => {
+          if (owner < 0 && !claimed.has(`${i}:${k}`) && lineKey(line).includes(words) && line.includes(amount)) { owner = i; row = `${i}:${k}`; }
+        });
+      }
+      if (owner < 0) owner = Math.max(0, scans.map((scan) => scan.text).lastIndexOf(scans.map((scan) => scan.text).filter(Boolean).pop() ?? ''));
+      if (row) claimed.add(row);
+      scans[Math.max(owner, 0)].items.push(fee);
+    }
     const paidFigures = paymentFigures(texts.join('\n').split('\n'), parsed.cardCharge);
     // Fail closed: a card payment that shows any hint of another payment goes to Needs you, with its card amount kept as the suggestion.
     parsed.tender = failClosedTender(parsed.tender, texts.join('\n'));
