@@ -86,7 +86,7 @@ export default function TransactionReceipt({ transactionId, charge, canEdit }: {
             </div>
             <div className="flex flex-wrap gap-2 mt-3">
               <Button variant="outline" size="row" onClick={() => navigate(`/receipts/${linked.id}`)}>View picture</Button>
-              {canEdit && <ConfirmDeleteButton label="Unmatch" confirmLabel="Unmatch?" disabled={busy}
+              {canEdit && <ConfirmDeleteButton label="Unmatch" confirmLabel="Unmatch?" disabled={busy} className="md:h-[34px]! px-3.5! rounded-[9px]! text-label!"
                 onConfirm={() => act(() => apiFetch(`/receipts/${linked.id}/unmatch`, { method: 'POST' }), 'Receipt unmatched')} />}
             </div>
           </div>
