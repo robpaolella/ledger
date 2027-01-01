@@ -449,6 +449,16 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(r.readError).toMatch(/may be missing/);
   });
 
+  it.each([
+    ['a fee and a discount on it together', ['MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'SERVICE FEE DISCOUNT 2.00', 'TAX 2.00', 'TOTAL 24.00', 'VISA ****4242 24.00']],
+    ['a fee label with a trailing name', ['MILK 20.00', 'SUBTOTAL 20.00', 'DELIVERY FEE - DOORDASH 3.00', 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00']],
+    ['a fee label with a trailing region', ['MILK 20.00', 'SUBTOTAL 20.00', 'ENVIRONMENTAL FEE CA 3.00', 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00']],
+  ])('leaves out fees the receipt cannot confirm and flags them for review: %s', async (name, rows) => {
+    const r = await readAs(2800 + name.length, lines('FEE MART', ...rows));
+    expect(r.items.map((i) => i.amount)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
   it('reads the same bills through the reader without a missing-lines warning', async () => {
     const tax = await readAs(2100, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00'));
     expect(withPosition(tax)).toEqual([[20, false]]);
