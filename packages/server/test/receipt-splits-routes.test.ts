@@ -619,7 +619,7 @@ describe('a charge the receipt does not explain', () => {
     expect(legs(t)).toEqual([]);
     expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: earlier ? groceries : null });
   });
-  it('keeps the same 26.00 bill matched to a 26.00 charge in Matched, and splits it once the switch is on', async () => {
+  it('keeps the same 26.00 bill matched to a 26.00 charge that already has a household category in Matched and handled, with the switch off', async () => {
     sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
     const r = tipBill();
     const t = charge(26, groceries);
@@ -646,6 +646,18 @@ describe('a charge the receipt does not explain', () => {
     await call('editor', 'POST', `/api/receipts/${blank}/match`, { transactionId: t });
     expect(await inbox(blank)).toEqual({ list: ['matched', null], detail: ['matched', null] });
     expect(legs(t)).toEqual([]);
+  });
+  it('takes back a split made by hand when both paid amounts are cleared but the items stay, and lists the receipt under Needs you, with the switch off', async () => {
+    sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
+    const r = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }]);
+    const t = charge(22);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect((await call('editor', 'POST', `/api/receipts/${r}/split`, {})).status).toBe(200);
+    expect(legs(t)).toHaveLength(2);
+    expect((await call('editor', 'PATCH', `/api/receipts/${r}`, { total: null, cardCharge: null })).status).toBe(200);
+    await vi.waitFor(() => expect(legs(t)).toEqual([]));
+    expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: null });
+    expect(await inbox(r)).toEqual({ list: ['needs', 'split_differs'], detail: ['needs', 'split_differs'] });
   });
   it('lists a receipt whose tender is wrong under Needs you after its items are cleared, and not one that only lost its items', async () => {
     sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();

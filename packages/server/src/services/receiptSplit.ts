@@ -346,12 +346,10 @@ type Loaded = NonNullable<ReturnType<typeof load>>;
 const tenderSupported = (l: Loaded & { txn: TxnState }): boolean => l.txn.amount !== 0 && l.refund === l.txn.amount < 0 && chargeAgrees(l.receipt, Math.abs(l.txn.amount));
 
 /**
- * Whether the receipt accounts for its charge: the tender agrees (or the receipt states no amount) and, when lines were read, they add up to the bill (items, fees, tax and
+ * Whether the receipt accounts for its charge: the tender agrees and, when lines were read, they add up to the bill (items, fees, tax and
  * the tip paid). Categories and the write switch play no part, and a receipt with no items left is not held against the charge for that alone.
  */
 function chargeExplained(sqlite: Database.Database, l: Loaded & { txn: TxnState }): boolean {
-  // A receipt that states no amount has nothing to compare the charge with, so its absence is not a discrepancy.
-  if ((l.receipt.card_charge ?? l.receipt.total) === null) return true;
   if (!tenderSupported(l)) return false;
   const lines = readLines(sqlite, l.receipt, l.rows);
   if (!lines.items.length) return true;
@@ -415,7 +413,8 @@ export function splitHold(sqlite: Database.Database, receiptId: number): 'split_
   // A split taken back for an unsupported charge stays visible however the charge reads now (a person's own allocation may be back on it).
   if (l?.txn && l.match.split_unsupported === 1 && !chargeSupported(sqlite, l as Loaded & { txn: TxnState })) return 'split_differs';
   // Read from the receipt and charge alone, so no allocation already on the charge, missing items or the switch hides a discrepancy.
-  if (l?.txn && !chargeExplained(sqlite, l as Loaded & { txn: TxnState })) return 'split_differs';
+  // A receipt that states no amount has nothing to compare the charge with, so for the inbox its absence is no discrepancy; taking a split back still needs the strict check.
+  if (l?.txn && (l.receipt.card_charge ?? l.receipt.total) !== null && !chargeExplained(sqlite, l as Loaded & { txn: TxnState })) return 'split_differs';
   if (!splitAutoOn(sqlite)) return null;
   // The bill balances, yet the approved tax and coupon shares leave a part Ledger cannot write: a person decides.
   const { state } = splitStatus(sqlite, receiptId);
