@@ -116,8 +116,10 @@ describe('a person\'s pick', () => {
     const r = receipt({ total: 25.7, digits: '6650' });
     const picked = await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
     expect(picked.status).toBe(200);
+    // The pick attaches (approved manual attachment); the 1.30 no tip or tender line explains is shown under Needs you (LEDG-41 plan), so the stage is needs, not matched.
     expect(picked.body.data).toMatchObject({
-      stage: 'matched',
+      stage: 'needs',
+      reason: 'split_differs',
       match: { transactionId: t, matchedBy: 'manual', clues: { amount: 'differs', amountDifference: 1.3, card: 'new', dateDays: 1 }, card: { clue: 'new', accountName: "Jane's Visa", how: 'picked' } },
     });
     expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(409);
