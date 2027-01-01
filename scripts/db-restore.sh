@@ -16,8 +16,6 @@ if [ ! -f "$1" ]; then
   exit 1
 fi
 
-DB_PATH="./packages/server/data/ledger.db"
-
 echo "⚠️  This will replace the current database with: $1"
 read -p "Are you sure? (y/N): " confirm
 
@@ -26,14 +24,6 @@ if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
   exit 0
 fi
 
-# Safety: backup current before restoring
-if [ -f "$DB_PATH" ]; then
-  TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-  mkdir -p ./backups
-  cp "$DB_PATH" "./backups/ledger-pre-restore-$TIMESTAMP.db"
-  echo "✓ Current database backed up first"
-fi
-
-rm -f "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm"
-cp "$1" "$DB_PATH"
-echo "✓ Restored from $1"
+# The backup is checked, its pictures are copied, the current database is saved (with its recent
+# changes) and only then replaced. If the swap fails the old files are put back; if that cannot finish either, they stay beside the database with a marker that stops Ledger, and must be recovered as a matching set or from the saved pre-restore copy, never one file at a time.
+exec node scripts/live/backup-tools.mjs restore "$1"

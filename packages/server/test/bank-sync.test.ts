@@ -295,6 +295,40 @@ describe('last run as each person sees it', () => {
   });
 });
 
+describe('receipt matching when a bank save brings a charge', () => {
+  // Intent (captain's direction, require confirmation for every receipt): a bank save, a retry or the
+  // Import tab never links a waiting receipt, even with an old stored automatic-matching setting on;
+  // the charge only becomes a suggestion for a person to pick.
+  const waitingReceipt = () => {
+    db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('receipts.match_auto', '1')").run();
+    return Number(db.prepare(`
+    INSERT INTO receipts (state, read_status, store_name, purchase_date, total, tender) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1, 'card')
+  `).run().lastInsertRowid);
+  };
+  const payload = { transactions: [{ simplefinId: 'sf-hw-1', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] };
+
+  it('leaves the waiting receipt for a person when the charge is first saved, even with an old automatic-matching row on', async () => {
+    const receipt = waitingReceipt();
+    const { commitSync } = await import('../src/services/simplefinSync.js');
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect(commitSync(payload)).toMatchObject({ transactionsImported: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_card_evidence WHERE receipt_id = ?').get(receipt)).toEqual({ n: 0 });
+  });
+
+  it('commits the charge even when matching itself fails', async () => {
+    waitingReceipt();
+    const { commitSync } = await import('../src/services/simplefinSync.js');
+    db.exec('ALTER TABLE receipts RENAME TO receipts_away');
+    try {
+      expect(commitSync(payload)).toMatchObject({ transactionsImported: 1 });
+    } finally {
+      db.exec('ALTER TABLE receipts_away RENAME TO receipts');
+    }
+    expect(db.prepare("SELECT COUNT(*) AS n FROM transactions WHERE simplefin_transaction_id = 'sf-hw-1'").get()).toEqual({ n: 1 });
+  });
+});
+
 describe('API', () => {
   async function withServer(fn: (call: (user: string, method: string, url: string, body?: unknown) => Promise<{ status: number; text: string }>) => Promise<void>) {
     const { default: router } = await import('../src/routes/simplefin.js');
@@ -327,6 +361,19 @@ describe('API', () => {
         (10, 'simplefin.manage', 1), (10, 'import.bank_sync', 0), (11, 'simplefin.manage', 0), (11, 'import.bank_sync', 1),
         (12, 'simplefin.manage', 0), (12, 'import.bank_sync', 0);
     `);
+  });
+
+  it('leaves a waiting receipt for a person when the Import tab commits its charge', async () => {
+    db.prepare("INSERT OR REPLACE INTO app_config (key, value) VALUES ('receipts.match_auto', '1')").run();
+    const receipt = Number(db.prepare(`
+      INSERT INTO receipts (state, read_status, store_name, purchase_date, total, tender) VALUES ('open', 'read', 'Sample Hardware', '2026-03-10', 33.1, 'card')
+    `).run().lastInsertRowid);
+    await withServer(async (call) => {
+      const res = await call('syncer', 'POST', '/commit', { transactions: [{ simplefinId: 'sf-hw-2', accountId: 1, date: '2026-03-10', description: 'SAMPLE HARDWARE 0042', rawDescription: 'SAMPLE HARDWARE 0042', amount: 33.1 }] });
+      expect(res.status).toBe(200);
+    });
+    expect(receipt).toBeGreaterThan(0);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
   });
 
   it('lets Bank sync viewers read and connection managers write', async () => {

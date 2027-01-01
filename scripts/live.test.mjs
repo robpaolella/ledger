@@ -53,7 +53,7 @@ test('LAN output excludes virtual interfaces and preserves fallback', () => {
   assert.equal(lanUrls({ ...virtual, eth0: [address], lo: [{ ...address, internal: true }], wlan0: undefined }, 4321), 'http://192.168.1.5:4321');
 });
 
-test('live lifecycle uses only isolated synthetic data', { timeout: 300000 }, async t => {
+test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, async t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-live-test-'));
   const evidence = path.join(temp, 'evidence');
   fs.mkdirSync(evidence);
@@ -74,7 +74,7 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 300000 }, as
     good(run('git', ['-C', remote, 'update-ref', 'refs/heads/feature/platform-retheme', 'HEAD']));
     good(run('git', ['clone', '--shared', '--branch', 'feature/platform-retheme', remote, sandbox]));
     fs.copyFileSync(path.join(repo, 'scripts/live.sh'), script);
-    for (const name of ['main.mjs', 'network.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(sandbox, 'scripts/live', name));
+    for (const name of ['main.mjs', 'network.mjs', 'receipts.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(sandbox, 'scripts/live', name));
     const testIdentity = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
       GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
     good(run('git', ['-C', sandbox, 'add', 'scripts/live.sh', 'scripts/live']));
@@ -88,12 +88,31 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 300000 }, as
     fs.copyFileSync(path.join(fixture.scratch, '.jwt-secret'), path.join(source, '.jwt-secret'));
     fs.mkdirSync(path.join(source, 'uploads'));
     fs.writeFileSync(path.join(source, 'uploads/sample.txt'), 'synthetic upload');
+    // Receipt files are named by their fingerprint: <aa>/<sha256>.jpg plus a reduced copy.
+    fs.mkdirSync(path.join(source, 'receipts/ab'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'receipts/ab', `ab${'0'.repeat(62)}.jpg`), 'synthetic receipt picture');
+    fs.writeFileSync(path.join(source, 'receipts/ab', `ab${'0'.repeat(62)}.preview.jpg`), 'synthetic reduced copy');
+    // A deletion that stopped after setting its pictures aside, before its receipt row committed: the first copy keeps them under their own names.
+    fs.mkdirSync(path.join(source, 'receipts/cd'));
+    fs.writeFileSync(path.join(source, 'receipts/cd', `cd${'0'.repeat(62)}.jpg.4242.removing.partial`), 'synthetic set-aside original');
+    fs.writeFileSync(path.join(source, 'receipts/cd', `cd${'0'.repeat(62)}.preview.jpg.4242.removing.partial`), 'synthetic set-aside reduced copy');
+    // A deletion that did commit before Ledger stopped: its pictures are still set aside, but no receipt owns them.
+    fs.mkdirSync(path.join(source, 'receipts/ef'));
+    fs.writeFileSync(path.join(source, 'receipts/ef', `ef${'0'.repeat(62)}.jpg.4242.removing.partial`), 'synthetic committed-deletion original');
+    fs.writeFileSync(path.join(source, 'receipts/ef', `ef${'0'.repeat(62)}.preview.jpg.4242.removing.partial`), 'synthetic committed-deletion reduced copy');
     fs.writeFileSync(path.join(source, 'do-not-copy.txt'), 'unrelated source file');
     good(run(process.execPath, [helper, 'cleanup', evidence]));
     wal = new Database(path.join(source, 'ledger.db'));
     wal.pragma('journal_mode = WAL');
     wal.pragma('wal_autocheckpoint = 0');
     wal.exec('CREATE TABLE live_backup_test (value TEXT); INSERT INTO live_backup_test VALUES (\'WAL-only sample\')');
+    // Receipts that own the pictures above (ab: in place; cd: set aside by a deletion that never committed); none owns ef.
+    wal.exec(`CREATE TABLE IF NOT EXISTS receipt_files (id INTEGER PRIMARY KEY AUTOINCREMENT, receipt_id INTEGER NOT NULL, page INTEGER NOT NULL DEFAULT 0,
+      sha256 TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, bytes INTEGER NOT NULL, width INTEGER, height INTEGER,
+      has_preview INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
+    for (const [index, prefix] of ['ab', 'cd'].entries()) {
+      wal.prepare('INSERT INTO receipt_files (receipt_id, sha256, kind, bytes, has_preview) VALUES (?, ?, \'jpeg\', 10, 1)').run(index + 1, `${prefix}${'0'.repeat(62)}`);
+    }
     const before = hashes(source); // No source writes from here until checksums are checked.
     fs.mkdirSync(path.join(temp, 'logodev-token'));
     const token = 'synthetic-token-never-log-62';
@@ -147,11 +166,32 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 300000 }, as
       good(run('git', ['-C', checkout, 'checkout', '--detach', originalHead]));
       // Run the changed launcher from the target checkout, not the worker's folder.
       fs.copyFileSync(script, path.join(checkout, 'scripts/live.sh'));
-      for (const name of ['main.mjs', 'network.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(checkout, 'scripts/live', name));
+      for (const name of ['main.mjs', 'network.mjs', 'receipts.mjs']) fs.copyFileSync(path.join(repo, 'scripts/live', name), path.join(checkout, 'scripts/live', name));
     });
     await t.test('first copy, WAL-inclusive backup, health and LAN address', async () => {
+      // A source whose last restore did not finish may lack changes set aside with it: it is not copied.
+      // The rows exist only in the write-ahead log, which an unfinished restore set aside beside the main file.
+      const aside = path.join(source, 'ledger.db-wal.20260101-1.previous');
+      fs.renameSync(path.join(source, 'ledger.db-wal'), aside);
+      fs.writeFileSync(path.join(source, 'ledger.db.restore-lock'), '999999');
+      const refused = run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env });
+      fs.rmSync(path.join(source, 'ledger.db.restore-lock'));
+      fs.renameSync(aside, path.join(source, 'ledger.db-wal'));
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /did not finish/);
+      assert.equal(fs.existsSync(live), false);
+      assert.deepEqual(hashes(source), before);
       const output = good(run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env }));
       assert.match(output, /Pre-start backup saved/);
+      assert.match(output, /Receipt files backed up \(4 new\)/);
+      const picture = `ab${'0'.repeat(62)}.jpg`;
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
+      assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
+      assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture.replace('.jpg', '.preview.jpg')), 'utf8'), 'synthetic reduced copy');
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/cd', `cd${'0'.repeat(62)}.jpg`), 'utf8'), 'synthetic set-aside original');
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/cd', `cd${'0'.repeat(62)}.preview.jpg`), 'utf8'), 'synthetic set-aside reduced copy');
+      assert.equal(fs.existsSync(path.join(live, 'receipts/ef')), false, 'a committed deletion is not brought back');
+      assert.equal(fs.existsSync(path.join(temp, 'backups/receipts/ef')), false);
       const url = output.match(/http:\/\/[\w.]+:\d+/)[0];
       assert.equal(await healthStatus(`${url}/api/health`), 200);
       assert.deepEqual(hashes(source), before);
@@ -179,6 +219,123 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 300000 }, as
       try { assert.match(cli('start').stderr, /busy or unavailable/); }
       finally { await new Promise(resolve => busy.close(resolve)); }
       assert.equal(fs.readdirSync(path.join(temp, 'backups')).filter(n => n.endsWith('.db')).length, 1);
+    });
+    await t.test('a restart with a stopped deletion\'s original and preview still set aside backs them up and puts them back', async () => {
+      const picture = `ab${'0'.repeat(62)}`;
+      for (const name of ['jpg', 'preview.jpg']) {
+        fs.renameSync(path.join(live, 'receipts/ab', `${picture}.${name}`), path.join(live, 'receipts/ab', `${picture}.${name}.4242.removing.partial`));
+        fs.rmSync(path.join(temp, 'backups/receipts/ab', `${picture}.${name}`)); // the mirror holds only what the backup copies from the set-aside files
+      }
+      const output = good(cli('start'));
+      const url = output.match(/http:\/\/[\w.]+:\d+/)[0];
+      assert.equal(await healthStatus(`${url}/api/health`), 200);
+      assert.match(output, /Receipt files backed up \(2 new\)/);
+      assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', `${picture}.jpg`), 'utf8'), 'synthetic receipt picture');
+      assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', `${picture}.preview.jpg`), 'utf8'), 'synthetic reduced copy');
+      for (let i = 0; i < 100 && !fs.existsSync(path.join(live, 'receipts/ab', `${picture}.jpg`)); i++) await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', `${picture}.jpg`), 'utf8'), 'synthetic receipt picture');
+      assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', `${picture}.preview.jpg`), 'utf8'), 'synthetic reduced copy');
+      assert.match(good(cli('stop')), /Ledger stopped/);
+    });
+    await t.test('a database whose restore did not finish is not backed up at start, nor when a restore replaces it or runs during the backup', async () => {
+      // A matched pair: the main file lacks a row that only its write-ahead log holds.
+      const pair = path.join(temp, 'pair');
+      fs.mkdirSync(pair);
+      const origin = new Database(path.join(pair, 'ledger.db'));
+      origin.pragma('journal_mode = WAL');
+      origin.pragma('wal_autocheckpoint = 0');
+      origin.exec('CREATE TABLE pair_t (v TEXT)');
+      origin.pragma('wal_checkpoint(TRUNCATE)');
+      fs.copyFileSync(path.join(pair, 'ledger.db'), path.join(pair, 'main.bin'));
+      origin.prepare('INSERT INTO pair_t VALUES (?)').run('only in the log');
+      fs.copyFileSync(path.join(pair, 'ledger.db-wal'), path.join(pair, 'log.bin'));
+      origin.close();
+      const rows = folder => { const db = new Database(path.join(folder, 'ledger.db'), { readonly: true }); try { return db.prepare('SELECT v FROM pair_t').all().length; } finally { db.close(); } };
+      const together = path.join(temp, 'pair-together');
+      fs.mkdirSync(together);
+      fs.copyFileSync(path.join(pair, 'main.bin'), path.join(together, 'ledger.db'));
+      assert.equal(rows(together), 0, 'the main file alone lacks the row');
+      fs.copyFileSync(path.join(pair, 'log.bin'), path.join(together, 'ledger.db-wal'));
+      assert.equal(rows(together), 1, 'the log holds the row');
+
+      const marker = path.join(live, 'ledger.db.restore-lock');
+      const kept = path.join(live, 'ledger.db-wal.20260101-1.previous');
+      const main = path.join(live, 'ledger.db');
+      const originalMain = fs.readFileSync(main);
+      const originalSides = ['-wal', '-shm'].map(side => (fs.existsSync(`${main}${side}`) ? fs.readFileSync(`${main}${side}`) : null));
+      const count = () => fs.readdirSync(path.join(temp, 'backups')).filter(n => /^ledger-.*\.db$/.test(n)).length;
+      const bytes = file => fs.readFileSync(file).toString('hex');
+      const before = count();
+      const mirrored = path.join(temp, 'backups/receipts/ab', `ab${'0'.repeat(62)}.preview.jpg`);
+      try {
+        // Already marked when the backup starts.
+        fs.rmSync(mirrored);
+        for (const side of ['-wal', '-shm']) fs.rmSync(`${main}${side}`, { force: true }); // the saved sidecars come back at the end
+        fs.copyFileSync(path.join(pair, 'main.bin'), main);
+        fs.copyFileSync(path.join(pair, 'log.bin'), kept);
+        fs.writeFileSync(marker, '999999');
+        const sets = [main, kept, marker].map(bytes);
+        let result = cli('start');
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /did not finish/);
+        assert.equal(count(), before, 'no backup was published');
+        assert.equal(fs.existsSync(mirrored), false, 'no picture was copied before the refusal');
+        assert.deepEqual([main, kept, marker].map(bytes), sets, 'the recovery files keep their bytes');
+        fs.rmSync(marker); fs.rmSync(kept);
+        fs.writeFileSync(main, originalMain);
+
+        // The matched old pair is the live database; a restore replaces it while the backup reads it, and its cleanup is interrupted.
+        const oldLog = `${main}-wal`;
+        const launch = async (during) => {
+          const flag = path.join(temp, `launcher-pause-${Math.random().toString(36).slice(2)}`);
+          const child = spawn('bash', [script, 'start'], { env: { ...env, LEDGER_LIVE_TEST_PAUSE: flag }, stdio: ['ignore', 'pipe', 'pipe'] });
+          let errors = '';
+          child.stderr.on('data', c => { errors += c; });
+          const exited = new Promise(resolve => child.on('exit', resolve));
+          try {
+            for (let i = 0; i < 1500 && !fs.existsSync(flag); i++) await new Promise(resolve => setTimeout(resolve, 20));
+            assert.equal(fs.existsSync(flag), true, errors);
+            during();
+          } finally { fs.writeFileSync(`${flag}.go`, ''); }
+          return { code: await exited, errors };
+        };
+        fs.copyFileSync(path.join(pair, 'main.bin'), main);
+        fs.copyFileSync(path.join(pair, 'log.bin'), oldLog);
+        fs.rmSync(`${main}-shm`, { force: true });
+        let marked;
+        result = await launch(() => {
+          fs.renameSync(main, `${main}.20260101-1.previous`); // the old database set aside with its log
+          fs.renameSync(oldLog, kept);
+          assert.equal(bytes(kept), bytes(path.join(pair, 'log.bin')), 'the kept log is the old database\'s own');
+          fs.writeFileSync(main, originalMain); // the replacement, a different database
+          fs.rmSync(`${main}.20260101-1.previous`); // the interrupted cleanup removed the old main file first
+          fs.writeFileSync(marker, '999999');
+          marked = [main, kept, marker].map(bytes);
+        });
+        assert.equal(result.code, 1, result.errors);
+        assert.match(result.errors, /did not finish/);
+        assert.equal(count(), before, 'a restore that replaced the database during the backup stops its publication');
+        assert.equal(fs.readdirSync(path.join(temp, 'backups')).some(n => n.endsWith('.partial')), false);
+        assert.deepEqual([main, kept, marker].map(bytes), marked, 'the marker and recovery files are as the restore left them');
+        fs.rmSync(marker); fs.rmSync(kept);
+
+        // A restore that began and finished (marker gone) while the backup read the database is also seen: what was read may be half swapped.
+        fs.copyFileSync(path.join(pair, 'main.bin'), main);
+        fs.copyFileSync(path.join(pair, 'log.bin'), oldLog);
+        result = await launch(() => {
+          fs.writeFileSync(`${main}.restore-count`, '1');
+          fs.writeFileSync(marker, '999999');
+          fs.rmSync(marker);
+        });
+        assert.equal(result.code, 1, result.errors);
+        assert.match(result.errors, /ran while it was being read/);
+        assert.equal(count(), before, 'no backup is published after a restore ran during it');
+      } finally {
+        fs.rmSync(marker, { force: true }); fs.rmSync(kept, { force: true });
+        fs.rmSync(`${main}.restore-count`, { force: true });
+        ['-wal', '-shm'].forEach((side, i) => { if (originalSides[i]) fs.writeFileSync(`${main}${side}`, originalSides[i]); else fs.rmSync(`${main}${side}`, { force: true }); });
+        fs.writeFileSync(main, originalMain);
+      }
     });
     await t.test('unrelated PID is never signalled; failed backup starts nothing', () => {
       unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
