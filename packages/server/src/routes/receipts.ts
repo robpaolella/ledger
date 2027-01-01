@@ -69,6 +69,17 @@ const summary = (r: ReceiptRow) => ({
   updatedAt: r.updated_at,
 });
 
+interface ChargeInfo { description: string; date: string; amount: number; accountId: number; accountName: string; accountLastFour: string | null }
+
+/** The bank side of a link or suggestion, as a person reads it on a screen. */
+function chargeInfo(transactionId: number): ChargeInfo | null {
+  const t = sqlite.prepare(`
+    SELECT COALESCE(m.name, t.description) AS description, t.date, t.amount, t.account_id, a.name AS account_name, a.last_four
+    FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN merchants m ON m.id = t.merchant_id WHERE t.id = ?
+  `).get(transactionId) as { description: string; date: string; amount: number; account_id: number; account_name: string; last_four: string | null } | undefined;
+  return t ? { description: t.description, date: t.date, amount: t.amount, accountId: t.account_id, accountName: t.account_name, accountLastFour: t.last_four } : null;
+}
+
 function detail(id: number) {
   const r = sqlite.prepare('SELECT * FROM receipts WHERE id = ?').get(id) as ReceiptRow | undefined;
   if (!r) return null;
@@ -94,7 +105,7 @@ function detail(id: number) {
     ...stageOf(sqlite, id, { row: r }),
     possibleDuplicateOf: match ? null : possibleDuplicateOf(sqlite, id),
     match: match ? {
-      transactionId: match.transaction_id, matchedBy: match.matched_by, confidence: match.confidence, createdAt: match.created_at,
+      transactionId: match.transaction_id, transaction: chargeInfo(match.transaction_id), matchedBy: match.matched_by, confidence: match.confidence, createdAt: match.created_at,
       // An automatic match waits for "Looks right" or Undo whether or not it opened a Review item of its own.
       needsLook: match.matched_by === 'auto', reviewOpened: match.review_opened === 1,
       // What Undo will forget is read from the evidence that stands now, not from what attaching once said.
@@ -241,13 +252,14 @@ router.get('/', (req: Request, res: Response) => {
     SELECT r.*,
       (SELECT COUNT(*) FROM receipt_files f WHERE f.receipt_id = r.id) AS pages,
       (SELECT COUNT(*) FROM receipt_items i WHERE i.receipt_id = r.id) AS item_count,
-      (SELECT m.transaction_id FROM receipt_matches m WHERE m.receipt_id = r.id) AS transaction_id
+      (SELECT m.transaction_id FROM receipt_matches m WHERE m.receipt_id = r.id) AS transaction_id,
+      (SELECT f.id FROM receipt_files f WHERE f.receipt_id = r.id ORDER BY f.page, f.id LIMIT 1) AS first_file_id
     FROM receipts r ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
     ORDER BY r.created_at DESC, r.id DESC
-  `).all(...args) as (ReceiptRow & { pages: number; item_count: number; transaction_id: number | null })[];
+  `).all(...args) as (ReceiptRow & { pages: number; item_count: number; transaction_id: number | null; first_file_id: number | null })[];
   const wanted = typeof req.query.stage === 'string' ? req.query.stage : null;
   const ctx = matchContext(sqlite);
-  const data = rows.map((r) => ({ ...summary(r), pages: r.pages, itemCount: r.item_count, transactionId: r.transaction_id, ...stageOf(sqlite, r.id, { row: r, ctx }) }));
+  const data = rows.map((r) => ({ ...summary(r), pages: r.pages, itemCount: r.item_count, transactionId: r.transaction_id, firstFileId: r.first_file_id, ...stageOf(sqlite, r.id, { row: r, ctx }) }));
   res.json({ data: wanted ? data.filter((r) => r.stage === wanted) : data });
 });
 
@@ -458,7 +470,7 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
 router.get('/:id/candidates', (req: Request, res: Response) => {
   const id = parseId(req);
   if (!id || !sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(id)) return res.status(404).json({ error: 'Receipt not found' });
-  res.json({ data: suggestionsFor(sqlite, id) });
+  res.json({ data: suggestionsFor(sqlite, id).map((c) => ({ ...c, charge: chargeInfo(c.transactionId) })) });
 });
 
 // POST /api/receipts/:id/match { transactionId } — a person's pick; it may differ in amount, and the clues keep the difference

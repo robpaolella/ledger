@@ -110,6 +110,22 @@ describe('who may do what', () => {
   });
 });
 
+describe('what the Receipts screens show of the charge', () => {
+  // LEDG-47: the inbox and receipt page name each fitting charge and the linked one, and show a picture per row.
+  it('names the charge and its account on each candidate and on the linked match, and gives each listed receipt its first picture', async () => {
+    const t = charge(johnVisa, '2026-12-19', 25.7, 'POS 8841');
+    const r = receipt();
+    sqlite.prepare("INSERT INTO receipt_files (receipt_id, page, sha256, kind, bytes) VALUES (?, 1, ?, 'jpeg', 10), (?, 0, ?, 'jpeg', 10)").run(r, 'b'.repeat(64), r, 'a'.repeat(64));
+    const first = (sqlite.prepare('SELECT id FROM receipt_files WHERE receipt_id = ? AND page = 0').get(r) as { id: number }).id;
+    expect((await call('viewer', 'GET', `/api/receipts/${r}/candidates`)).body.data).toMatchObject([
+      { transactionId: t, charge: { description: 'POS 8841', date: '2026-12-19', amount: 25.7, accountName: "John's Visa", accountLastFour: '4416' } },
+    ]);
+    expect(((await call('viewer', 'GET', '/api/receipts')).body.data as { id: number; firstFileId: number }[]).find((x) => x.id === r)?.firstFileId).toBe(first);
+    const picked = await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect(picked.body.data).toMatchObject({ match: { transaction: { description: 'POS 8841', accountName: "John's Visa" } } });
+  });
+});
+
 describe('a person\'s pick', () => {
   it('attaches a charge whose amount differs, shows the clues and the card line, and then refuses a second link', async () => {
     const t = charge(janeVisa, '2026-12-19', 27.0, 'POS 8841');

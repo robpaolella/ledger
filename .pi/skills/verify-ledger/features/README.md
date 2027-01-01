@@ -21,3 +21,6 @@ and its preceding eight months. Use the launch month/year rather than source fix
 returns to its calling page. Inbox screens can mount `ReceiptCapture` directly and use
 `onSaved(receiptIds)` to refresh after a successful or partially successful upload.
 See [receipt capture](receipt-capture.md) for guided, native-picker and file-upload checks.
+
+**Receipts inbox and review**: see [receipts](receipts.md) for the inbox, receipt page,
+transaction Receipt section and Settings panel.

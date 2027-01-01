@@ -23,6 +23,8 @@ import BottomSheet from '../components/BottomSheet';
 import LoadError from '../components/LoadError';
 import PageHeader from '../components/PageHeader';
 import { ListRow, CategoryTag, GroupHeader } from '../components/ListRow';
+import TransactionReceipt, { ReceiptTag } from '../components/receipts/TransactionReceipt';
+import { useReceiptLinks } from '../hooks/useReceiptLinks';
 import SplitEditor from '../components/SplitEditor';
 import type { SplitRow } from '../components/SplitEditor';
 import FilterPopover from '../components/FilterPopover';
@@ -1472,6 +1474,7 @@ export default function TransactionsPage() {
     </div>
   );
 
+  const receiptLinks = useReceiptLinks();
   const canEdit = hasPermission('transactions.edit');
   // Rounded-square checkbox indicator (never a circle — circles read as radios).
   const formatDateHeader = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
@@ -1735,7 +1738,10 @@ export default function TransactionsPage() {
           )}
         </div>
         {/* amount */}
-        <Money amount={t.amount} transfer={isTransfer} className="w-[128px] shrink-0 text-right font-bold text-[15px]" />
+        <span className="w-[128px] shrink-0 flex items-center justify-end gap-2">
+          {receiptLinks.has(t.id) && <ReceiptTag />}
+          <Money amount={t.amount} transfer={isTransfer} className="text-right font-bold text-[15px]" />
+        </span>
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-content-3 shrink-0"><path d="m9 6 6 6-6 6"/></svg>
       </div>
     );
@@ -2063,6 +2069,7 @@ export default function TransactionsPage() {
                     title={label}
                     titleExtra={<>
                       {split && <span className="shrink-0 inline-flex items-center justify-center w-4 h-4 rounded-md" style={{ background: 'color-mix(in srgb, var(--primary) 14%, transparent)', color: 'var(--primary)' }} title="Part of a split transaction">{splitIcon(11)}</span>}
+                      {!split && receiptLinks.has(t.id) && <ReceiptTag />}
                       {t.needsReview && !split && (
                         <span role="img" aria-label="Needs review" title={NEEDS_REVIEW_HINT} className="shrink-0 inline-flex" style={{ color: 'var(--warning)' }}>
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" /></svg>
@@ -2482,6 +2489,8 @@ export default function TransactionsPage() {
                       onBlur={() => { if ((detail.note ?? '') !== detailNote) updateTxnField(detail, { note: detailNote }); }}
                       placeholder="Add notes to this transaction…"
                       className="w-full min-h-[76px] resize-y p-3 rounded-[11px] bg-surface-2 border border-line text-content text-sm outline-none mb-8" />
+
+                    <TransactionReceipt transactionId={detail.id} amount={detail.amount} canEdit={canEdit} />
 
                     {/* Review task */}
                     {canEdit && (
