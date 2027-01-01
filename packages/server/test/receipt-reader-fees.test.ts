@@ -351,7 +351,8 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
   });
 
   it('never stores a discount, credit or waived fee that names a fee as a positive charge', () => {
-    for (const row of ['SERVICE FEE DISCOUNT 2.00', 'FEE WAIVED 2.00', 'SERVICE FEE CREDIT 2.00', 'DELIVERY FEE COUPON 2.00', 'FEE SAVINGS 2.00', 'DELIVERY FEE 10% OFF 2.00', 'SERVICE FEE $1 OFF 2.00', 'SERVICE FEE TAKEN OFF 2.00', 'CREDIT CARD FEE CREDIT 2.00', 'CREDIT CARD FEE WAIVED 2.00']) {
+    const reductions = ['DISCOUNT', 'DISCOUNTED', 'WAIVED', 'WAIVER', 'FEE WAIVES', 'CREDIT', 'CREDITED', 'CREDITS', 'COUPON', 'SAVINGS', 'REFUND', 'REFUNDED', 'REFUNDS', 'REIMBURSED', 'REBATE', 'REVERSED', 'REVERSAL', 'VOIDED', 'CANCELED', 'CANCELLED', 'COMPED', 'FORGIVEN', 'ADJUSTMENT', 'DEDUCTED', 'NO CHARGE', 'FREE', '10% OFF', '$1 OFF', 'TAKEN OFF'];
+    for (const row of [...reductions.map((w) => `SERVICE FEE ${w} 2.00`), 'CREDIT CARD FEE CREDIT 2.00', 'CREDIT CARD FEE WAIVED 2.00', 'DROP OFF FEE REFUNDED 2.00', 'WAIVER OF DELIVERY FEE 2.00', 'REFUNDED CARD SURCHARGE 2.00']) {
       expect(read('MILK 20.00', 'SUBTOTAL 20.00', row, 'TAX 2.00', 'TOTAL 20.00')).toEqual({ subtotal: 20, tax: 2, total: 20, items: [['MILK', 20, false]] });
     }
     expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE DISCOUNT 2.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 4, true]]);
@@ -360,6 +361,12 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
   it('keeps fees whose names hold a reduction word: CREDIT CARD SURCHARGE, CREDIT CARD FEE, DROP OFF FEE', () => {
     for (const row of ['CREDIT CARD SURCHARGE', 'CREDIT CARD FEE', 'DROP OFF FEE', 'BAG FEE', 'SERVICE CHARGE']) {
       expect(read('MILK 20.00', 'SUBTOTAL 20.00', `${row} 3.00`, 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00')).toEqual({ subtotal: 20, tax: 2, total: 25, items: [['MILK', 20, false], [row, 3, true]] });
+    }
+  });
+
+  it('keeps fees whose names share a stem with a reduction word', () => {
+    for (const row of ['CANCELLATION FEE', 'REMOVAL FEE', 'RETURN FEE', 'RESTOCKING FEE', 'REFUNDABLE DEPOSIT FEE', 'COMPLIANCE FEE', 'LATE FEE', 'PROCESSING FEE', 'FREIGHT SURCHARGE', 'CREDIT CARD FEE', 'DROP OFF FEE', 'CARD PROCESSING FEE']) {
+      expect(read('MILK 20.00', 'SUBTOTAL 20.00', `${row} 3.00`, 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00').items).toEqual([['MILK', 20, false], [row, 3, true]]);
     }
   });
 
@@ -387,9 +394,18 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(later.readError).toBeNull();
   });
 
-  it('does not mark a model-read fee credit on a later picture as a fee', async () => {
-    const credit = await readAs(2400, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00')], [() => items(['SERVICE FEE CREDIT', 2])]);
-    expect(credit.items.map((i) => i.afterSubtotal)).not.toContain(true);
+  it.each([['SERVICE FEE WAIVER', 0], ['DELIVERY FEE REFUNDED', 1], ['SERVICE FEE CREDIT', 2], ['FEE WAIVED', 3]])('does not store a model-read %s on a later picture as a fee', async (row, k) => {
+    const picture = await readAs(2400 + k, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00')], [() => items([row, 2])]);
+    expect(picture.items.map((i) => i.afterSubtotal)).not.toContain(true);
+  });
+
+  it.each([['SERVICE FEE WAIVER', 0], ['DELIVERY FEE REFUNDED', 1]])('reads a bill with a %s row through the reader without inventing a charge, and still warns when the total is unexplained', async (row, k) => {
+    const bill = await readAs(2500 + k, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', `${row} 2.00`, 'TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00'));
+    expect(bill.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['MILK', 20, false]]);
+    expect(bill.readError).toBeNull();
+    const unexplained = await readAs(2600 + k, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', `${row} 2.00`, 'TAX 2.00', 'TOTAL 20.00', 'VISA ****4242 20.00'));
+    expect(unexplained.items.map((i) => i.amount)).toEqual([20]);
+    expect(unexplained.readError).toMatch(/may be missing/);
   });
 
   it('reads the same bills through the reader without a missing-lines warning', async () => {
