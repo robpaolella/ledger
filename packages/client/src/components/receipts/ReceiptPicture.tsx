@@ -54,7 +54,8 @@ export function ReceiptPicture({ receiptId, file, size = 'preview', alt, classNa
   if (pic.type === 'application/pdf') {
     return (
       <div className={`flex flex-col items-center justify-center gap-3 ${className}`}>
-        <FileKindTile kind="PDF" label={alt || undefined} className="h-14 w-10 rounded-sm" />
+        {/* On the receipt page the tile sits on a mat of its own colour, so only there it takes an outline. */}
+        <FileKindTile kind="PDF" label={alt || undefined} className={`h-14 w-10 rounded-sm ${downloadName ? 'border border-line-strong' : ''}`} />
         {downloadName && <Button variant="outline" size="row" onClick={() => saveFile(pic.url, downloadName)}>Download PDF</Button>}
       </div>
     );
