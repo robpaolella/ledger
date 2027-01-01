@@ -71,10 +71,14 @@ export type Parts = { categoryId: number; amount: number; items: SplitItem[] }[]
 
 /**
  * The split of one charge, in cents-exact dollars. `charge` is the positive amount paid (or refunded).
- * Returns null when the lines cannot account for it: the receipt's total must hold the items, fees,
- * discounts, tax and (when it says so) the tip, and the charge must be that total, plus a tip the
- * receipt has a line for, or a card payment for part of it. Only a part of the bill left for another
- * tender is shared like tax; an unexplained remainder is never a fee.
+ * Returns null when the lines cannot account for it. The bill is reconciled first, with or without a printed total: the
+ * items, fees, discounts and tax, plus the tip when the receipt says so, and an unexplained remainder is never a fee.
+ * The charge must then be the bill's card payment (the receipt's own card payment when it prints one, else the bill) to
+ * the cent, plus a tip added on top that the receipt has a line for.
+ * A card payment the receipt prints below the bill, even by one cent, is a part payment: the whole bill is allocated
+ * to categories first and the payment is spread over those totals in proportion. Without a printed card payment, a
+ * cent of difference is rounding and is shared like tax. An added tip is never part of the bill: it is shared over all
+ * items after the payment is spread.
  * Every shared amount goes out by category, so a cent of rounding lands on the largest category part.
  */
 export function computeParts(
@@ -87,23 +91,34 @@ export function computeParts(
   const itemsC = items.reduce((s, i) => s + cents(i.net), 0);
   let taxC = receipt.tax && receipt.tax > 0 ? cents(receipt.tax) : 0;
   const printedTipC = receipt.tip && receipt.tip > 0 ? cents(receipt.tip) : 0;
-  let tipC: number;
-  let partial = false;
+  const explicitPaidC = receipt.card_charge === null || receipt.card_charge === undefined ? null : cents(receipt.card_charge);
+  // The tip inside the bill, the tip the charge adds to it, and the card payment for part of the bill (null: the whole bill).
+  let billTipC = 0;
+  let addedTipC = 0;
+  let partialC: number | null = null;
   if (receipt.total === null) {
-    // Without a total there is no bill to reconcile. A card payment above what the lines explain has no explanation to share; one
-    // below it is the part of the bill paid by card, and the subtotal must then agree with the items.
-    tipC = printedTipC;
-    const restC = chargeC - itemsC - couponsC - taxC - tipC;
-    if (restC > 1) return null;
-    const subC = receipt.subtotal === null ? null : cents(receipt.subtotal);
-    if (restC < -1 && (subC === null || (Math.abs(subC - itemsC) > 1 && Math.abs(subC - itemsC - couponsC + lateFeesC) > 1))) return null;
+    // Without a total there is no bill to reconcile beyond the lines: items, fees, discounts, tax and the printed tip. A charge above
+    // them has no explanation to share; a card payment below them is the part of the bill paid by card, and the subtotal must then agree.
+    // A charge that adds the receipt's tip line to the card payment is that tip on top of the payment, not the printed tip inside the bill.
+    const paidC = explicitPaidC ?? chargeC;
+    const extraC = chargeC - paidC;
+    if (explicitPaidC !== null && extraC > 1 && receipt.tip !== null && (printedTipC === 0 || Math.abs(extraC - printedTipC) <= 1)) addedTipC = extraC;
+    else billTipC = printedTipC;
+    const billC = itemsC + couponsC + taxC + billTipC;
+    const billPaidC = chargeC - addedTipC;
+    if (billPaidC - billC > 1) return null;
+    if (explicitPaidC !== null ? paidC < billC : chargeC < billC - 1) {
+      const subC = receipt.subtotal === null ? null : cents(receipt.subtotal);
+      if (subC === null || (Math.abs(subC - itemsC) > 1 && Math.abs(subC - itemsC - couponsC + lateFeesC) > 1)) return null;
+      if (Math.abs(billPaidC - paidC) > 1) return null;
+      partialC = billPaidC;
+    }
   } else {
     // The bill first: the total holds the items, fees, discounts and tax, plus the tip when the receipt says so. Money
     // beyond that is unexplained (never a fee), unless the receipt prints no tax and the gap is that tax.
     const totalC = cents(receipt.total);
     const gapC = totalC - itemsC - couponsC - taxC;
-    let includedC = 0;
-    if (printedTipC > 0 && Math.abs(gapC - printedTipC) <= 1) includedC = printedTipC;
+    if (printedTipC > 0 && Math.abs(gapC - printedTipC) <= 1) billTipC = printedTipC;
     else if (Math.abs(gapC) > 1) {
       // An unprinted tax is inferred only with evidence the merchandise is all there: a printed subtotal that equals the items,
       // fees and discounts it counts (a fee printed below it is not counted), and no printed tip whose share of the gap is unknowable.
@@ -112,28 +127,21 @@ export function computeParts(
       if (receipt.tax !== null || gapC < 0 || !linesAgree || printedTipC > 0) return null;
       taxC += gapC;
     }
-    const paidC = receipt.card_charge === null || receipt.card_charge === undefined ? totalC : cents(receipt.card_charge);
-    if (paidC < totalC) {
-      partial = true;
-      // A card payment for part of the bill: the part is shared like the whole.
-      if (Math.abs(chargeC - paidC) > 1) return null;
-      tipC = includedC;
-    } else {
-      // The tip actually paid: the one inside the total, or what the charge adds to it.
-      const extraC = chargeC - totalC;
-      if (includedC > 0) {
-        if (Math.abs(extraC) > 1) return null;
-        tipC = includedC;
-      } else if (Math.abs(extraC) <= 1) tipC = 0;
-      else if (extraC > 0 && receipt.tip !== null && (printedTipC === 0 || Math.abs(extraC - printedTipC) <= 1)) tipC = extraC;
+    // A card payment below the total is a part payment, by any amount; the charge is that payment, plus a tip added on top.
+    const payC = explicitPaidC !== null && explicitPaidC < totalC ? explicitPaidC : totalC;
+    if (payC < totalC) partialC = payC;
+    const extraC = chargeC - payC;
+    if (billTipC > 0) {
+      if (Math.abs(extraC) > 1) return null;
+    } else if (Math.abs(extraC) > 1) {
+      if (extraC > 0 && receipt.tip !== null && (printedTipC === 0 || Math.abs(extraC - printedTipC) <= 1)) addedTipC = extraC;
       else return null;
     }
+    if (partialC !== null) partialC = chargeC - addedTipC;
   }
-  const restC = chargeC - itemsC - couponsC - taxC - tipC;
-  // A card payment for part of the bill, which the receipt states (its card payment is below the total, even by one cent), or one the
-  // lines show against a verified subtotal. Any other gap of a cent is rounding, and the pool below absorbs it. The whole bill is
-  // allocated first, then the payment is spread over those category totals, so the other tender is never charged to one category.
-  if (!partial && restC < -1) partial = true;
+  const tipC = billTipC + addedTipC;
+  // A rounding cent on a charge that is not a part payment joins the shared pool; a part payment is scaled as a whole below.
+  const restC = partialC === null ? chargeC - itemsC - couponsC - taxC - tipC : 0;
 
   const marked = items.some((i) => i.taxed === true);
   const sharers = mode === 'taxed' && marked ? items.filter((i) => i.taxed === true) : items;
@@ -145,8 +153,9 @@ export function computeParts(
     const shares = allocateAmounts(poolC / 100, cats.map((c) => base.get(c)! / 100));
     return new Map(cats.map((c, k) => [c, cents(shares[k])]));
   };
-  const shared = spread(taxC + couponsC + (partial ? 0 : restC), sharers);
-  const tipped = spread(tipC, items);
+  const shared = spread(taxC + couponsC + restC, sharers);
+  const billTipped = spread(billTipC, items);
+  const added = spread(addedTipC, items);
 
   const buckets = new Map<number, { amountC: number; items: SplitItem[] }>();
   for (const i of items) {
@@ -156,10 +165,10 @@ export function computeParts(
     buckets.set(i.categoryId, b);
   }
   const whole = [...buckets].map(([categoryId, b]) => ({
-    categoryId, amountC: b.amountC + (shared.get(categoryId) ?? 0) + (tipped.get(categoryId) ?? 0), items: b.items,
+    categoryId, amountC: b.amountC + (shared.get(categoryId) ?? 0) + (billTipped.get(categoryId) ?? 0), items: b.items,
   }));
-  const paid = partial ? allocateAmounts(chargeC / 100, whole.map((w) => w.amountC / 100)).map(cents) : whole.map((w) => w.amountC);
-  const parts = whole.map((w, k) => ({ categoryId: w.categoryId, amount: paid[k] / 100, items: w.items }));
+  const billShare = partialC === null ? whole.map((w) => w.amountC) : allocateAmounts(partialC / 100, whole.map((w) => w.amountC / 100)).map(cents);
+  const parts = whole.map((w, k) => ({ categoryId: w.categoryId, amount: (billShare[k] + (added.get(w.categoryId) ?? 0)) / 100, items: w.items }));
   // The pools are exact, so the parts always sum to the charge; refuse anything else.
   if (parts.some((p) => p.amount <= 0) || parts.reduce((s, p) => s + cents(p.amount), 0) !== chargeC) return null;
   return parts;

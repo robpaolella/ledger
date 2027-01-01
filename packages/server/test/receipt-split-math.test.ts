@@ -116,6 +116,48 @@ describe('partial card payment', () => {
   });
 });
 
+describe('tender-matrix: gap, total presence and tip form on one $22 bill', () => {
+  // Reviewer reproductions: no total with a $21.99 card payment, and a $12 card payment with a $4 printed tip added to the charge.
+  type Tender = { total: number | null; card: number | null; tip?: number | null; charge: number };
+  const lines: Line[] = [{ d: 'DEODORANT', amount: 5, taxed: true, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 15, taxed: false, category: GROCERIES }];
+  const split = (t: Tender): [number, number][] | null =>
+    splitOf(db, receipt(db, { total: t.total, subtotal: 20, tax: 2, tip: t.tip ?? null, cardCharge: t.card, lines }), t.charge);
+
+  it.each<[string, Tender, [number, number][] | null]>([
+    // printed total, by the size of the gap between the card payment and the bill
+    ['total, paid in full', { total: 22, card: 22, charge: 22 }, [[SUPPLIES, 7], [GROCERIES, 15]]],
+    ['total, card one cent short', { total: 22, card: 21.99, charge: 21.99 }, [[SUPPLIES, 7], [GROCERIES, 14.99]]],
+    ['total, card two cents short', { total: 22, card: 21.98, charge: 21.98 }, [[SUPPLIES, 6.99], [GROCERIES, 14.99]]],
+    ['total, card far short', { total: 22, card: 12, charge: 12 }, [[SUPPLIES, 3.82], [GROCERIES, 8.18]]],
+    ['total, no card printed, one cent short is rounding', { total: 22, card: null, charge: 21.99 }, [[SUPPLIES, 6.99], [GROCERIES, 15]]],
+    ['total, no card printed, two cents short', { total: 22, card: null, charge: 21.98 }, null],
+    ['total, card far short, charge not the card payment', { total: 22, card: 12, charge: 14 }, null],
+    ['total, card far short, charge the whole bill', { total: 22, card: 12, charge: 22 }, null],
+    // no printed total: the lines are the bill
+    ['no total, paid in full', { total: null, card: 22, charge: 22 }, [[SUPPLIES, 7], [GROCERIES, 15]]],
+    ['no total, card one cent short', { total: null, card: 21.99, charge: 21.99 }, [[SUPPLIES, 7], [GROCERIES, 14.99]]],
+    ['no total, card two cents short', { total: null, card: 21.98, charge: 21.98 }, [[SUPPLIES, 6.99], [GROCERIES, 14.99]]],
+    ['no total, card far short', { total: null, card: 12, charge: 12 }, [[SUPPLIES, 3.82], [GROCERIES, 8.18]]],
+    ['no total, no card printed, one cent short is rounding', { total: null, card: null, charge: 21.99 }, [[SUPPLIES, 6.99], [GROCERIES, 15]]],
+    ['no total, no card printed, two cents short', { total: null, card: null, charge: 21.98 }, [[SUPPLIES, 6.99], [GROCERIES, 14.99]]],
+    ['no total, charge above the lines', { total: null, card: 23, charge: 23 }, null],
+    ['no total, printed tip added to a part payment', { total: null, card: 12, tip: 4, charge: 16 }, [[SUPPLIES, 4.82], [GROCERIES, 11.18]]],
+    ['no total, tip added that differs from the printed tip', { total: null, card: 12, tip: 3, charge: 16 }, null],
+    ['no total, tip added with no tip line on the receipt', { total: null, card: 12, charge: 15 }, null],
+    // a tip added to the charge is shared over all items and never scaled with the card payment
+    ['total, printed tip added to a full payment', { total: 22, card: null, tip: 4, charge: 26 }, [[SUPPLIES, 8], [GROCERIES, 18]]],
+    ['total, printed tip added to a part payment', { total: 22, card: 12, tip: 4, charge: 16 }, [[SUPPLIES, 4.82], [GROCERIES, 11.18]]],
+    ['total, blank tip line added to a part payment', { total: 22, card: 12, tip: 0, charge: 15 }, [[SUPPLIES, 4.57], [GROCERIES, 10.43]]],
+    ['total, blank tip line added to a card payment one cent short', { total: 22, card: 21.99, tip: 0, charge: 24.99 }, [[SUPPLIES, 7.75], [GROCERIES, 17.24]]],
+    ['total, tip added that differs from the printed tip', { total: 22, card: 12, tip: 3, charge: 16 }, null],
+    ['total, tip added with no tip line on the receipt', { total: 22, card: 12, charge: 15 }, null],
+  ])('%s', (_name, t, expected) => {
+    const out = split(t);
+    expect(out).toEqual(expected);
+    if (out) expect(sum(out.map(([, a]) => a))).toBe(t.charge);
+  });
+});
+
 describe('discounts-and-fees', () => {
   it('keeps an item\'s own discount with that item and shares a whole-receipt coupon and a fee like tax', () => {
     // 10.00 supplies less its 2.00 discount; 10.00 groceries; a 3.00 whole-receipt coupon; tax 1.60; a 1.00 bag fee.
