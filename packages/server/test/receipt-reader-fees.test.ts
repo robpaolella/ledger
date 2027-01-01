@@ -711,7 +711,7 @@ describe('the four reader repros: a printed fee survives the model, picture orde
   });
 
   /** The model's reply for each picture, by the picture it is sent, whatever order the reader asks in. */
-  const keyed = (...perPicture: unknown[]) => perPicture.map(() => (body: Ask) => perPicture[sentPictures.indexOf(body.messages[1]?.images?.[0] ?? '')] ?? reply({ items: [] }));
+  const keyed = (...perPicture: Reply[]) => perPicture.map(() => (body: Ask) => perPicture[sentPictures.indexOf(body.messages[1]?.images?.[0] ?? '')] ?? reply({ items: [] }));
 
   it('keeps a model-recovered fee-named purchase above the subtotal on one picture when another picture prints a rejected fee of the same price', async () => {
     const r = await readAs(3600, [lines('FEE MART', 'MILK 20.00', 'BAG FEE', 'SUBTOTAL 24.00'), lines('DELIVERY FEE - DOORDASH 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')],
