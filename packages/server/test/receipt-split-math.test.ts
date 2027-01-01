@@ -94,6 +94,22 @@ describe('partial card payment', () => {
     expect(sum(out.map(([, a]) => a))).toBe(20);
   });
 
+  it('spreads a $21.99 card payment, one cent short of the bill, as 7.00 and 14.99', () => {
+    const out = splitOf(db, mixed(21.99), 21.99)!;
+    expect(out).toEqual([[SUPPLIES, 7], [GROCERIES, 14.99]]);
+    expect(sum(out.map(([, a]) => a))).toBe(21.99);
+  });
+
+  it('treats a one-cent shortfall with no card payment printed as rounding, shared like tax over the taxed item', () => {
+    const r = receipt(db, { total: 22, subtotal: 20, tax: 2, lines: [{ d: 'DEODORANT', amount: 5, taxed: true, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 15, taxed: false, category: GROCERIES }] });
+    expect(splitOf(db, r, 21.99)).toEqual([[SUPPLIES, 6.99], [GROCERIES, 15]]);
+  });
+
+  it('allocates the full $22 when the card payment equals the total, and refuses a charge two cents short of it', () => {
+    expect(splitOf(db, mixed(22), 22)).toEqual([[SUPPLIES, 7], [GROCERIES, 15]]);
+    expect(splitOf(db, mixed(22), 21.98)).toBeNull();
+  });
+
   it('still refuses a charge that is neither the card payment nor the total', () => {
     expect(splitOf(db, mixed(12), 14)).toBeNull();
     expect(splitOf(db, mixed(12), 22)).toBeNull();

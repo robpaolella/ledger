@@ -88,6 +88,7 @@ export function computeParts(
   let taxC = receipt.tax && receipt.tax > 0 ? cents(receipt.tax) : 0;
   const printedTipC = receipt.tip && receipt.tip > 0 ? cents(receipt.tip) : 0;
   let tipC: number;
+  let partial = false;
   if (receipt.total === null) {
     // Without a total there is no bill to reconcile. A card payment above what the lines explain has no explanation to share; one
     // below it is the part of the bill paid by card, and the subtotal must then agree with the items.
@@ -112,7 +113,8 @@ export function computeParts(
       taxC += gapC;
     }
     const paidC = receipt.card_charge === null || receipt.card_charge === undefined ? totalC : cents(receipt.card_charge);
-    if (paidC < totalC - 1) {
+    if (paidC < totalC) {
+      partial = true;
       // A card payment for part of the bill: the part is shared like the whole.
       if (Math.abs(chargeC - paidC) > 1) return null;
       tipC = includedC;
@@ -128,9 +130,10 @@ export function computeParts(
     }
   }
   const restC = chargeC - itemsC - couponsC - taxC - tipC;
-  // A charge below the bill is a card payment for part of it (the tender checks above refuse any other gap). The whole bill is
+  // A card payment for part of the bill, which the receipt states (its card payment is below the total, even by one cent), or one the
+  // lines show against a verified subtotal. Any other gap of a cent is rounding, and the pool below absorbs it. The whole bill is
   // allocated first, then the payment is spread over those category totals, so the other tender is never charged to one category.
-  const partial = restC < -1;
+  if (!partial && restC < -1) partial = true;
 
   const marked = items.some((i) => i.taxed === true);
   const sharers = mode === 'taxed' && marked ? items.filter((i) => i.taxed === true) : items;
