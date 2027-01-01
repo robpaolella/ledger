@@ -12,7 +12,9 @@ admin or a member with Edit transactions; a member without it sees no Receipts e
   receipts offer Type the details, Add another photo and Read again.
 - **Transactions**: a matched charge shows a receipt icon beside its amount, and its detail
   window has a Receipt section with View picture and Unmatch. An unmatched charge offers
-  open receipts with the same amount.
+  the open receipts whose own page lists it as a charge to pick (the same date window and
+  money-in or money-out rules; cash, other-tender and unreadable receipts are not offered),
+  and Add a receipt only to people who can edit.
 - **Settings > Receipts**: read-only reader status. There are no toggles.
 
 `node e2e/receipt-screens.cjs /absolute/verification-evidence /absolute/new-output` drives all

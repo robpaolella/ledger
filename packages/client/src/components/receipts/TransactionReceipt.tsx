@@ -39,17 +39,15 @@ export default function TransactionReceipt({ transactionId, amount, canEdit }: {
         return;
       }
       setLinked(null);
-      const open = (await apiFetch<{ data: ReceiptSummary[] }>('/receipts?state=open&matched=0')).data;
-      const cents = Math.round(Math.abs(amount) * 100);
-      setFits(open.filter((r) => r.readStatus !== 'queued' && r.readStatus !== 'reading' && (r.cardCharge ?? r.total) !== null
-        && Math.round(Math.abs((r.cardCharge ?? r.total)!) * 100) === cents));
+      setFits((await apiFetch<{ data: ReceiptSummary[] }>(`/receipts?state=open&matched=0&fits=${transactionId}`)).data);
     } catch { setLinked(null); }
-  }, [transactionId, amount]);
+  }, [transactionId]);
+  // The server decides what fits; amount is listed only so an edited charge asks again.
   useEffect(() => {
     load();
     window.addEventListener(RECEIPTS_CHANGED, load);
     return () => window.removeEventListener(RECEIPTS_CHANGED, load);
-  }, [load]);
+  }, [load, amount]);
 
   const act = async (fn: () => Promise<unknown>, done: string) => {
     setBusy(true);
@@ -111,7 +109,7 @@ export default function TransactionReceipt({ transactionId, amount, canEdit }: {
             {canEdit && <Button size="row" disabled={busy} onClick={() => act(() => apiFetch(`/receipts/${r.id}/match`, { method: 'POST', body: JSON.stringify({ transactionId }) }), 'Receipt attached')}>Attach</Button>}
           </div>
         )) : <p className="text-sm text-content-3 m-0">No receipt is attached to this charge.</p>}
-        <Link to="/receipts?addReceipt=1" className="text-[13px] font-semibold text-primary">Add a receipt</Link>
+        {canEdit && <Link to="/receipts?addReceipt=1" className="text-[13px] font-semibold text-primary">Add a receipt</Link>}
       </div>
     </div>
   );

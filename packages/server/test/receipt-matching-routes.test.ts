@@ -126,6 +126,24 @@ describe('what the Receipts screens show of the charge', () => {
   });
 });
 
+describe('what a transaction\'s Receipt section offers', () => {
+  // LEDG-104 review: the section recommends a receipt only when that receipt's own page lists the charge to pick,
+  // never on the amount alone.
+  it('offers a charge only the receipts whose page lists it: not for a same-size refund, not a cash receipt, not another week', async () => {
+    const purchase = charge(johnVisa, '2026-12-18', 25.7, 'SAMPLE TACOS 0042');
+    const refund = charge(johnVisa, '2026-12-18', -25.7, 'SAMPLE TACOS 0042');
+    const weekBefore = charge(johnVisa, '2026-12-10', 25.7, 'SAMPLE TACOS 0042');
+    const card = receipt();
+    const cash = receipt({ store: 'Corner Cafe' });
+    sqlite.prepare("UPDATE receipts SET tender = 'cash' WHERE id = ?").run(cash);
+    const offered = async (t: number) => ((await call('viewer', 'GET', `/api/receipts?state=open&matched=0&fits=${t}`)).body.data as { id: number }[]).map((r) => r.id);
+    expect(await offered(purchase)).toEqual([card]);
+    expect(await offered(refund)).toEqual([]);
+    expect(await offered(weekBefore)).toEqual([]);
+    expect((await call('viewer', 'GET', '/api/receipts?fits=abc')).status).toBe(400);
+  });
+});
+
 describe('a person\'s pick', () => {
   it('attaches a charge whose amount differs, shows the clues and the card line, and then refuses a second link', async () => {
     const t = charge(janeVisa, '2026-12-19', 27.0, 'POS 8841');

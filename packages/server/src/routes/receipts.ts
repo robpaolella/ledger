@@ -239,8 +239,10 @@ router.post('/', requirePermission('transactions.edit'), uploadGate, uploadFiles
   }
 });
 
-// GET /api/receipts?state=open|cash|aside&matched=0|1
+// GET /api/receipts?state=open|cash|aside&matched=0|1&fits=<transactionId>
 router.get('/', (req: Request, res: Response) => {
+  const fits = req.query.fits === undefined ? null : toId(req.query.fits);
+  if (req.query.fits !== undefined && fits === null) return res.status(400).json({ error: 'fits must be a transaction id' });
   const where: string[] = [];
   const args: unknown[] = [];
   if (typeof req.query.state === 'string' && ['open', 'cash', 'aside'].includes(req.query.state)) { where.push('r.state = ?'); args.push(req.query.state); }
@@ -258,7 +260,11 @@ router.get('/', (req: Request, res: Response) => {
   const wanted = typeof req.query.stage === 'string' ? req.query.stage : null;
   const ctx = matchContext(sqlite);
   const data = rows.map((r) => ({ ...summary(r), pages: r.pages, itemCount: r.item_count, transactionId: r.transaction_id, firstFileId: r.first_file_id, ...stageOf(sqlite, r.id, { row: r, ctx }) }));
-  res.json({ data: wanted ? data.filter((r) => r.stage === wanted) : data });
+  // A transaction's Receipt section offers exactly the receipts whose own page would list this charge to pick,
+  // so a refund, a cash receipt or another date is never recommended on amount alone.
+  const offers = (r: (typeof data)[number]): boolean => (r.reason === 'pick' || r.reason === 'possible_duplicate')
+    && suggestionsFor(sqlite, r.id).some((c) => c.transactionId === fits);
+  res.json({ data: data.filter((r) => (!wanted || r.stage === wanted) && (fits === null || offers(r))) });
 });
 
 // GET /api/receipts/reader — what the reader can do on this install
