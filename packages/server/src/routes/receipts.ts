@@ -15,6 +15,8 @@ import {
   MATCH_AUTO_KEY, attachReceipt, confirmReceiptMatch, linkedCardClue, matchContext, pendingLooks, possibleDuplicateOf,
   learnedNote, receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
 } from '../services/receiptMatch.js';
+import { SPLIT_AUTO_KEY, TAX_SHARE_KEY, applyReceiptSplit, autoSplitSoon, itemCategory, pickItemCategory, leavesChargeHeld, splitAutoOn, splitStatus, sweepReceiptSplits, taxShareMode, undoReceiptSplit } from '../services/receiptSplit.js';
+import { recordCategoryFeedback } from '../services/feedback.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
 
 /**
@@ -79,10 +81,10 @@ function detail(id: number) {
   }));
   const items = (sqlite.prepare('SELECT * FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(id) as {
     id: number; position: number; description: string; quantity: number | null; amount: number; taxed: number | null;
-    category_id: number | null; category_source: string | null; source: string;
+    category_id: number | null; category_source: string | null; source: string; after_subtotal: number;
   }[]).map((i) => ({
     id: i.id, position: i.position, description: i.description, quantity: i.quantity, amount: i.amount,
-    taxed: i.taxed === null ? null : i.taxed === 1, categoryId: i.category_id, categorySource: i.category_source, source: i.source,
+    taxed: i.taxed === null ? null : i.taxed === 1, categoryId: i.category_id, categorySource: i.category_source, source: i.source, afterSubtotal: i.after_subtotal === 1,
   }));
   const fields = Object.fromEntries((sqlite.prepare('SELECT name, source, confidence FROM receipt_fields WHERE receipt_id = ?').all(id) as
     { name: string; source: string; confidence: number | null }[]).map((f) => [f.name, { source: f.source, confidence: f.confidence }]));
@@ -92,6 +94,7 @@ function detail(id: number) {
   return {
     ...summary(r), files, items, fields,
     ...stageOf(sqlite, id, { row: r }),
+    split: match ? splitStatus(sqlite, id) : null,
     possibleDuplicateOf: match ? null : possibleDuplicateOf(sqlite, id),
     match: match ? {
       transactionId: match.transaction_id, matchedBy: match.matched_by, confidence: match.confidence, createdAt: match.created_at,
@@ -275,16 +278,25 @@ router.get('/looks', (_req: Request, res: Response) => {
 
 // GET /api/receipts/settings — Settings > Receipts (anyone signed in can read)
 router.get('/settings', (_req: Request, res: Response) => {
-  res.json({ data: { matchAuto: false } });
+  res.json({ data: settingsData() });
 });
 
-// PUT /api/receipts/settings { matchAuto } — receipts are attached by a person's pick only, so turning automatic matching on is refused
+const settingsData = () => ({ matchAuto: false, splitAuto: splitAutoOn(sqlite), taxShare: taxShareMode(sqlite) });
+
+// PUT /api/receipts/settings { matchAuto?, splitAuto?, taxShare? } — receipts are attached by a person's pick only, so turning automatic matching on is refused
 router.put('/settings', requirePermission('transactions.edit'), (req: Request, res: Response) => {
-  const { matchAuto } = (req.body ?? {}) as { matchAuto?: unknown };
-  if (typeof matchAuto !== 'boolean') return res.status(400).json({ error: 'matchAuto must be true or false' });
+  const { matchAuto, splitAuto, taxShare } = (req.body ?? {}) as { matchAuto?: unknown; splitAuto?: unknown; taxShare?: unknown };
+  if (matchAuto === undefined && splitAuto === undefined && taxShare === undefined) return res.status(400).json({ error: 'matchAuto must be true or false' });
+  if (matchAuto !== undefined && typeof matchAuto !== 'boolean') return res.status(400).json({ error: 'matchAuto must be true or false' });
+  if (splitAuto !== undefined && typeof splitAuto !== 'boolean') return res.status(400).json({ error: 'splitAuto must be true or false' });
+  if (taxShare !== undefined && taxShare !== 'taxed' && taxShare !== 'all') return res.status(400).json({ error: "taxShare must be 'taxed' or 'all'" });
   if (matchAuto) return res.status(409).json({ error: 'Receipts are attached when you pick the charge; automatic matching is not available.' });
-  setConfig(sqlite, MATCH_AUTO_KEY, '0');
-  res.json({ data: { matchAuto: false } });
+  if (matchAuto === false) setConfig(sqlite, MATCH_AUTO_KEY, '0');
+  if (taxShare !== undefined) setConfig(sqlite, TAX_SHARE_KEY, taxShare);
+  if (splitAuto !== undefined) setConfig(sqlite, SPLIT_AUTO_KEY, splitAuto ? '1' : '0');
+  // Turning the switch on (or changing how tax is shared) catches up the receipts already matched.
+  if (splitAuto === true || taxShare !== undefined) sweepReceiptSplits(sqlite);
+  res.json({ data: settingsData() });
 });
 
 /** Deleting a receipt, or one of its pictures: the uploader, or anyone who can delete transactions. No Edit permission is needed. */
@@ -423,6 +435,7 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
   if ('items' in body) {
     if (!Array.isArray(body.items) || body.items.length > 200) return res.status(400).json({ error: 'items must be a list of up to 200 lines' });
     items = [];
+    const placed: { claimed: number | null; id: unknown; stated: boolean | null }[] = [];
     for (const raw of body.items as Record<string, unknown>[]) {
       const amount = toFinite(raw?.amount);
       if (typeof raw?.description !== 'string' || !raw.description.trim() || amount === null || Math.abs(amount) > 1_000_000) {
@@ -434,11 +447,30 @@ router.patch('/:id', requirePermission('transactions.edit'), (req: Request, res:
       }
       const quantity = raw.quantity == null ? null : toFinite(raw.quantity);
       if (raw.taxed != null && typeof raw.taxed !== 'boolean') return res.status(400).json({ error: 'taxed must be true, false or empty' });
+      if (raw.afterSubtotal != null && typeof raw.afterSubtotal !== 'boolean') return res.status(400).json({ error: 'afterSubtotal must be true, false or empty' });
+      placed.push({ claimed: null, id: raw.id, stated: raw.afterSubtotal ?? null });
       items.push({
         description: raw.description.trim().slice(0, 200), quantity, amount: Math.round(amount * 100) / 100,
         taxed: (raw.taxed as boolean | null | undefined) ?? null, categoryId, categorySource: categoryId ? 'typed' : null,
       });
     }
+    // Where a fee was printed is not changed by editing it: a line that names its stored row (by id), or repeats a stored line's name and price, keeps that row's position
+    // unless the edit states one. Each stored row answers one line, so two equal fees keep one mark each.
+    const rows = (sqlite.prepare('SELECT id, description, amount, after_subtotal FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(id) as { id: number; description: string; amount: number; after_subtotal: number }[])
+      .map((r) => ({ id: r.id, key: `${r.description.trim().toLowerCase()}|${Math.round(r.amount * 100)}`, late: r.after_subtotal === 1, taken: false }));
+    const keyOf = (i: ItemInput): string => `${i.description.toLowerCase()}|${Math.round(i.amount * 100)}`;
+    const claim = (at: number, row: (typeof rows)[number]): void => { row.taken = true; placed[at].claimed = row.id; items![at].afterSubtotal = placed[at].stated ?? row.late; };
+    // A line naming a row that is no longer this receipt's (it was read again since) or naming one twice cannot say where its fee was printed: the edit is refused, nothing is saved.
+    const named = placed.map((p) => p.id).filter((v) => v !== undefined && v !== null);
+    if (named.some((v) => !rows.some((r) => r.id === v)) || new Set(named).size !== named.length) {
+      return res.status(409).json({ error: 'This receipt\'s lines changed since you opened it; reload and try again' });
+    }
+    items.forEach((_, at) => { const row = rows.find((r) => !r.taken && r.id === placed[at].id); if (row) claim(at, row); });
+    items.forEach((it, at) => {
+      if (placed[at].claimed !== null) return;
+      const row = rows.find((r) => !r.taken && r.key === keyOf(it));
+      if (row) claim(at, row); else items![at].afterSubtotal = placed[at].stated ?? false;
+    });
   }
 
   sqlite.transaction(() => {
@@ -472,6 +504,56 @@ router.post('/:id/match', requirePermission('transactions.edit'), (req: Request,
     if (done.reason === 'transaction_missing') return res.status(404).json({ error: 'Transaction not found' });
     return res.status(409).json({ error: done.reason === 'receipt_matched' ? 'This receipt is already matched; unmatch it first' : 'That transaction already has a receipt' });
   }
+  // The charge is split by the receipt's items in the background; the receipt shows its state when read again.
+  autoSplitSoon(sqlite, id);
+  res.json({ data: detail(id) });
+});
+
+// Response contract: when Ledger leaves a held charge as it is, the response carries `held: true` and a `notice`, which a screen should show in place of its ordinary success message.
+const HELD_UNDO_NOTICE = 'The receipt is still matched to this charge, but it no longer splits it. Ledger left the charge\'s category and split as they are, because it is still holding an earlier split saved for the charge. You can edit the charge yourself.';
+const HELD_UNMATCH_NOTICE = 'The receipt no longer claims this charge, but Ledger left its category and split as they are, because it is still holding an earlier split saved for the charge. You can edit the charge yourself.';
+
+// POST /api/receipts/:id/split { replace? } — split the matched charge by the receipt's items now, whatever the switch says; `replace` also replaces a category or split a person set ("Use the receipt's split instead")
+router.post('/:id/split', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+  const id = parseId(req);
+  if (!id || !sqlite.prepare('SELECT 1 FROM receipts WHERE id = ?').get(id)) return res.status(404).json({ error: 'Receipt not found' });
+  const replace = (req.body ?? {}).replace === true;
+  const done = applyReceiptSplit(sqlite, id, { replace });
+  if (!done.ok) {
+    if (done.reason === 'not_matched') return res.status(409).json({ error: 'Match this receipt to a charge first' });
+    if (done.reason === 'person_set') return res.status(409).json({ error: 'This charge already has a category or split you set; use the receipt\'s split instead to replace it' });
+    if (done.reason === 'recovery_pending') return res.status(409).json({ error: 'This charge is waiting for Ledger to put its earlier category or split back. Ledger tries that the next time it starts, after it has made a safety copy of your data, and leaves the charge as it is if it was edited since. Until then the receipt cannot split it; the charge keeps its current category or split.' });
+    if (done.reason === 'recovery_held') return res.status(409).json({ error: 'This charge still holds a category or split saved from before that Ledger cannot safely put back or replace, and starting again will not change that. The receipt cannot split it; you can still edit the charge yourself.' });
+    return res.status(409).json({ error: 'This receipt cannot be split yet: every item needs a category and the charge has to match the receipt' });
+  }
+  res.json({ data: detail(id) });
+});
+
+// DELETE /api/receipts/:id/split — Undo split: puts back what the charge had and stops it being split again by itself
+router.delete('/:id/split', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+  const id = parseId(req);
+  if (!id || !splitStatus(sqlite, id) || splitStatus(sqlite, id).state === 'not_matched') return res.status(404).json({ error: 'This receipt is not matched' });
+  const held = leavesChargeHeld(sqlite, id);
+  undoReceiptSplit(sqlite, id, { decline: true, userId: req.user!.userId });
+  res.json({ data: detail(id), ...(held ? { held: true, notice: HELD_UNDO_NOTICE } : {}) });
+});
+
+// PUT /api/receipts/:id/items/:itemId/category { categoryId } — a person's pick for one item; remembered for this store
+router.put('/:id/items/:itemId/category', requirePermission('transactions.edit'), (req: Request, res: Response) => {
+  const id = parseId(req);
+  const itemId = toId(req.params.itemId);
+  const categoryId = toId((req.body ?? {}).categoryId);
+  if (!id || !itemId) return res.status(404).json({ error: 'Item not found' });
+  if (!categoryId || !sqlite.prepare("SELECT 1 FROM categories WHERE id = ? AND type = 'expense'").get(categoryId)) return res.status(400).json({ error: 'Pick an expense category' });
+  const matched = sqlite.prepare('SELECT transaction_id FROM receipt_matches WHERE receipt_id = ?').get(id) as { transaction_id: number } | undefined;
+  const was = itemCategory(sqlite, id, itemId);
+  if (!pickItemCategory(sqlite, id, itemId, categoryId)) return res.status(404).json({ error: 'Item not found' });
+  // A change of mind about a category Ledger or the model chose is a correction the model learns from.
+  if (matched && was && was !== categoryId) {
+    const amount = (sqlite.prepare('SELECT amount FROM receipt_items WHERE id = ?').get(itemId) as { amount: number }).amount;
+    recordCategoryFeedback(sqlite, { txnId: matched.transaction_id, newCategoryId: categoryId, kind: 'split_leg', userId: req.user!.userId, amountOverride: amount });
+  }
+  autoSplitSoon(sqlite, id);
   res.json({ data: detail(id) });
 });
 
@@ -485,8 +567,9 @@ router.post('/:id/confirm', requirePermission('transactions.edit'), (req: Reques
 // POST /api/receipts/:id/unmatch — also Review's Undo and the first half of Change match
 router.post('/:id/unmatch', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   const id = parseId(req);
+  const held = !!id && leavesChargeHeld(sqlite, id);
   if (!id || !unmatchReceipt(sqlite, id, { userId: req.user!.userId })) return res.status(404).json({ error: 'This receipt is not matched' });
-  res.json({ data: detail(id) });
+  res.json({ data: detail(id), ...(held ? { held: true, notice: HELD_UNMATCH_NOTICE } : {}) });
 });
 
 // POST /api/receipts/:id/not-this-card { accountId | null } — the printed number is not that account's; keep the link

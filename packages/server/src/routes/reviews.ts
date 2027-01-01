@@ -186,6 +186,7 @@ router.post('/resolve', requirePermission('transactions.edit'), (req: Request, r
     sqlite.transaction(() => {
       for (const id of ready) {
         if (ids.length <= 20) recordConfirmation(id, req.user!.userId);
+        reviewTakenOver(sqlite, id);
         resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
       }
     })();

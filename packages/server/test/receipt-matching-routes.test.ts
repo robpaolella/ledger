@@ -97,7 +97,7 @@ describe('who may do what', () => {
     const r = receipt();
     expect((await call(null, 'GET', `/api/receipts/${r}/candidates`)).status).toBe(401);
     expect((await call('viewer', 'GET', `/api/receipts/${r}/candidates`)).body.data).toMatchObject([{ transactionId: t, card: 'new', store: false }]);
-    expect((await call('viewer', 'GET', '/api/receipts/settings')).body.data).toEqual({ matchAuto: false });
+    expect((await call('viewer', 'GET', '/api/receipts/settings')).body.data).toMatchObject({ matchAuto: false });
 
     for (const [method, url, body] of [
       ['POST', `/api/receipts/${r}/match`, { transactionId: t }], ['POST', `/api/receipts/${r}/confirm`, {}],
@@ -116,8 +116,10 @@ describe('a person\'s pick', () => {
     const r = receipt({ total: 25.7, digits: '6650' });
     const picked = await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
     expect(picked.status).toBe(200);
+    // The pick attaches (approved manual attachment); the 1.30 no tip or tender line explains is shown under Needs you (LEDG-41 plan), so the stage is needs, not matched.
     expect(picked.body.data).toMatchObject({
-      stage: 'matched',
+      stage: 'needs',
+      reason: 'split_differs',
       match: { transactionId: t, matchedBy: 'manual', clues: { amount: 'differs', amountDifference: 1.3, card: 'new', dateDays: 1 }, card: { clue: 'new', accountName: "Jane's Visa", how: 'picked' } },
     });
     expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(409);
@@ -184,13 +186,13 @@ describe('when a charge or a setting changes', () => {
     const { commitImport } = await import('../src/services/importCommit.js');
     const category = (sqlite.prepare('SELECT id FROM categories LIMIT 1').get() as { id: number }).id;
     const r = receipt({ digits: null });
-    expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: false })).body.data).toEqual({ matchAuto: false });
+    expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: false })).body.data).toMatchObject({ matchAuto: false });
     commitImport(sqlite, { accountId: johnVisa, transactions: [{ date: '2026-12-19', description: 'TST* SAMPLE TACOS', categoryId: category, amount: 25.7 }] });
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
     expect((await call('editor', 'GET', `/api/receipts/${r}/candidates`)).body.data).toHaveLength(1); // still offered to a person
 
     expect((await call('editor', 'PUT', '/api/receipts/settings', { matchAuto: true })).status).toBe(409);
-    expect((await call('viewer', 'GET', '/api/receipts/settings')).body.data).toEqual({ matchAuto: false });
+    expect((await call('viewer', 'GET', '/api/receipts/settings')).body.data).toMatchObject({ matchAuto: false });
     expect(sqlite.prepare('SELECT COUNT(*) AS n FROM receipt_matches').get()).toEqual({ n: 0 });
     const t = (sqlite.prepare('SELECT id FROM transactions ORDER BY id DESC LIMIT 1').get() as { id: number }).id;
     expect((await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t })).status).toBe(200);

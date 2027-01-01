@@ -70,6 +70,7 @@ export function migrateTransferCategoryDedupe(sqlite: Database.Database): void {
     ['category_rules', 'category_id'],
     ['category_feedback', 'prior_category_id'],
     ['category_feedback', 'corrected_category_id'],
+    ['receipt_split_before', 'category_id'],
     ['budget_recurring', 'category_id'],
     ['pay_cycles', 'category_id'],
     ['recurring_items', 'category_id'],

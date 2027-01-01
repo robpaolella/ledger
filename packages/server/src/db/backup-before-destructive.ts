@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { RECOVERABLE_UNMATCHED } from './migrate-receipt-splits.js';
 
 /**
- * A safety copy of the database, taken before the two startup migrations that
- * delete rows (migrateTransferCategoryDedupe, migrateSavingsRetire) run for the
- * first time on a database that still needs them.
+ * A safety copy of the database, taken before the startup steps that delete rows
+ * (migrateTransferCategoryDedupe, migrateSavingsRetire, and recoverUnmatchedSplits when
+ * an older Unmatch left a split to give back) run for the first time on a database that
+ * still needs them.
  *
  * The copy is made with VACUUM INTO, which reads through the open connection, so
  * writes still sitting in the `-wal` file are included. Copying `ledger.db`
@@ -60,6 +62,11 @@ export function destructiveMigrationsMayRun(db: Database.Database): boolean {
   return leaf.n > 1 || (leaf.other ?? 0) > 0;
 }
 
+/** Exactly what recoverUnmatchedSplits acts on: a charge an older Unmatch left with its earlier split still saved. */
+export function unmatchedSplitsPending(db: Database.Database): boolean {
+  return hasTable(db, 'receipt_split_unmatched') && db.prepare(`SELECT 1 FROM (${RECOVERABLE_UNMATCHED}) LIMIT 1`).get() !== undefined;
+}
+
 const stamp = (d: Date): string => d.toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
 
 function rowCounts(db: Database.Database): Record<string, number> {
@@ -108,7 +115,7 @@ export function backupBeforeDestructiveMigrations(db: Database.Database, options
 /**
  * Hands out one yes/no per destructive migration. A migration may run only if
  * nothing is pending for it or the safety copy was written and verified; after
- * a failed attempt both stay blocked until the next start retries.
+ * a failed attempt every such step stays blocked until the next start retries.
  */
 export function createBackupGate(db: Database.Database, options: MigrationOptions = {}) {
   let state: 'none' | 'ok' | 'failed' = 'none';

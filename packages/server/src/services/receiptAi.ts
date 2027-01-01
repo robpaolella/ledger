@@ -245,6 +245,7 @@ const CATEGORY_SCHEMA = {
 export async function categorizeItems(
   sqlite: Database.Database, cfg: VisionSettings, storeName: string | null,
   items: { key: number; description: string; amount: number }[],
+  examples: string[] = [],
 ): Promise<Map<number, number>> {
   const out = new Map<number, number>();
   if (!items.length) return out;
@@ -254,7 +255,7 @@ export async function categorizeItems(
   const content = await chat(
     cfg,
     'You categorize items bought at a store. Choose one category id per item from the list, or null when unsure. Answer only with JSON.',
-    `Store: ${storeName ?? 'unknown'}\nCategories:\n${cats.map((c) => `${c.id}: ${c.group_name} > ${c.sub_name}`).join('\n')}\n\nItems:\n${items.map((i) => `${i.key}: ${i.description} (${i.amount.toFixed(2)})`).join('\n')}`,
+    `Store: ${storeName ?? 'unknown'}\nCategories:\n${cats.map((c) => `${c.id}: ${c.group_name} > ${c.sub_name}`).join('\n')}\n${examples.length ? `\nThis household's past decisions (follow these patterns):\n${examples.join('\n')}\n` : ''}\nItems:\n${items.map((i) => `${i.key}: ${i.description} (${i.amount.toFixed(2)})`).join('\n')}`,
     CATEGORY_SCHEMA, undefined,
   );
   if (!content) return out;

@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { normalizeMerchantName } from './merchantNormalize.js';
 import { flagReview, defaultAssigneeForTxn, resolveReview } from './reviews.js';
+import { autoSplitSoon, splitHold, undoReceiptSplit } from './receiptSplit.js';
 import { aiDigitsOnly, cardClue, loadCardBook, recordEvidence, type CardBook, type CardClue, type EvidenceHow } from './receiptCards.js';
 
 /**
@@ -8,13 +9,14 @@ import { aiDigitsOnly, cardClue, loadCardBook, recordEvidence, type CardBook, ty
  *
  * A charge is a candidate when it is dated from one day before to five days after the receipt and
  * equals what the card paid to the cent (the card's tender line when several payments were used,
- * else the total). A receipt attaches by itself only when exactly one charge agrees on amount and
- * date plus the card (digits match) or the store, nothing contradicts it (only a conflicting card
- * does), no other charge is as good, and no other waiting receipt fits that charge as well. Never
- * on amount alone. Everything else is a suggestion for a person.
+ * else the total). Matching is manual first: Ledger ranks the candidates and suggests the likely
+ * charge, and a receipt attaches only when a person picks it. Automatic attachment is switched off.
  *
- * Matching writes a link and the card evidence only. It never changes a category or split, so
- * undoing a match here puts nothing back; the snapshot in before_json is for the splitting step.
+ * Matching writes a link and the card evidence only; it never changes a category or split. The
+ * splitting step (receiptSplit.ts) does, and it owns taking its own work back: Unmatch calls
+ * undoReceiptSplit, which restores what the charge had before from the receipt_split_before rows
+ * (written when the split replaced it) if the charge still reads as the receipt wrote it, and
+ * leaves a charge a person has edited alone. before_json, written at attach, is not read back.
  */
 
 export const MATCH_AUTO_KEY = 'receipts.match_auto';
@@ -308,6 +310,8 @@ export function unmatchReceipt(sqlite: Database.Database, receiptId: number, opt
     const m = sqlite.prepare('SELECT transaction_id FROM receipt_matches WHERE receipt_id = ?').get(receiptId) as { transaction_id: number } | undefined;
     if (!m) return false;
     closeReceiptReview(sqlite, receiptId, m.transaction_id, opts.userId ?? null);
+    // undoReceiptSplit tries to put the earlier state back and leaves the charge as it is when a person edited it, its rows no longer balance or read as the receipt wrote them, or an earlier split is held for it.
+    undoReceiptSplit(sqlite, receiptId, { userId: opts.userId ?? null });
     sqlite.prepare('DELETE FROM receipt_matches WHERE receipt_id = ?').run(receiptId);
     sqlite.prepare('INSERT OR IGNORE INTO receipt_match_rejections (receipt_id, transaction_id) VALUES (?, ?)').run(receiptId, m.transaction_id);
     sqlite.prepare('UPDATE receipts SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(receiptId);
@@ -441,8 +445,13 @@ function openedReview(sqlite: Database.Database, receiptId: number, txnId: numbe
   `).get(receiptId, txnId);
 }
 
+/** A person acting on the Review item ends the receipt's ownership of it, whether the match or the split opened it. */
 export function reviewTakenOver(sqlite: Database.Database, txnId: number): void {
-  sqlite.prepare('UPDATE receipt_matches SET review_opened = 0 WHERE transaction_id = ?').run(txnId);
+  sqlite.prepare(`
+    UPDATE receipt_matches SET review_opened = 0, review_owned = 0,
+      split_json = CASE WHEN split_json IS NULL THEN NULL ELSE json_set(split_json, '$.flagged', json('false')) END
+    WHERE transaction_id = ?
+  `).run(txnId);
 }
 
 function closeReceiptReview(sqlite: Database.Database, receiptId: number, txnId: number, userId: number | null): void {
@@ -485,6 +494,7 @@ export function pendingLooks(sqlite: Database.Database): {
 export function receiptChangedQuietly(sqlite: Database.Database, receiptId: number, opts: { typedEdit?: boolean } = {}): void {
   try {
     refreshEvidence(sqlite, receiptId, opts);
+    autoSplitSoon(sqlite, receiptId);
   } catch (err) {
     console.error(`[receipts] updating card evidence for receipt ${receiptId} failed:`, err instanceof Error ? err.message : err);
   }
@@ -493,7 +503,7 @@ export function receiptChangedQuietly(sqlite: Database.Database, receiptId: numb
 // ── Where a receipt stands ──────────────────────────────────────────────────────────────────────
 
 export type Stage = 'needs' | 'waiting' | 'matched' | 'aside';
-export type StageReason = 'reading' | 'unreadable' | 'pick' | 'paid_cash' | 'not_card' | 'split_tender' | 'possible_duplicate' | 'no_charge_yet' | 'waiting_for_bank' | null;
+export type StageReason = 'reading' | 'unreadable' | 'pick' | 'paid_cash' | 'not_card' | 'split_tender' | 'possible_duplicate' | 'no_charge_yet' | 'waiting_for_bank' | 'split_pick' | 'split_differs' | 'split_recovering' | null;
 
 /**
  * The inbox group a receipt belongs in and why, derived from the receipt and the charges now in
@@ -508,7 +518,11 @@ export function stageOf(
   const today = opts.today ?? localToday();
   const r = opts.row ? withoutAiDigits(sqlite, opts.row) : receiptRow(sqlite, receiptId);
   if (!r) return { stage: 'waiting', reason: null };
-  if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(receiptId)) return { stage: 'matched', reason: null };
+  if (sqlite.prepare('SELECT 1 FROM receipt_matches WHERE receipt_id = ?').get(receiptId)) {
+    // A matched receipt whose split waits on a person's pick, or whose charge is not what the receipt says, needs them.
+    const hold = splitHold(sqlite, receiptId);
+    return hold ? { stage: 'needs', reason: hold } : { stage: 'matched', reason: null };
+  }
   if (r.state !== 'open') return { stage: 'aside', reason: null };
   if (r.read_status === 'queued' || r.read_status === 'reading') return { stage: 'waiting', reason: 'reading' };
   // A tender the reader knows explains why a person must pick, with or without a total.

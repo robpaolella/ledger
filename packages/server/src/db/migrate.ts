@@ -46,15 +46,17 @@ import { migrateDailySync } from './migrate-daily-sync.js';
 import { migrateNotificationPrefs } from './migrate-notification-prefs.js';
 import { migrateUncategorizedReviews } from './migrate-uncategorized-reviews.js';
 import {
-  createBackupGate, savingsRetirePending, transferDedupePending, type MigrationOptions,
+  createBackupGate, savingsRetirePending, transferDedupePending, unmatchedSplitsPending, type MigrationOptions,
 } from './backup-before-destructive.js';
 
 import { migrateContributions } from './migrate-contributions.js';
 import { migrateReceipts } from './migrate-receipts.js';
+import { migrateReceiptSplits } from './migrate-receipt-splits.js';
+import { recoverUnmatchedSplits } from '../services/receiptSplit.js';
 import { migrateReceiptMatching } from './migrate-receipt-matching.js';
 
 export function runMigrations(sqlite: Database.Database, options: MigrationOptions = {}): void {
-  // The two row-deleting migrations below run only once a verified copy of the database exists.
+  // The row-deleting steps below (the two category migrations and the receipt split recovery) run only once a verified copy of the database exists.
   const backup = createBackupGate(sqlite, options);
   backup.early();
 
@@ -96,6 +98,8 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   migrateNotificationPrefs(sqlite);     // users.over_budget_alerts (per-person alert choice)
   migrateReceipts(sqlite);              // receipts + files/fields/items/links + hand-added card numbers (additive)
   migrateReceiptMatching(sqlite);       // learned card numbers (receipt_card_evidence), brand/wallet, undone pairs; after receipts
+  migrateReceiptSplits(sqlite);         // item memory + what a receipt split made; after receipt matching
+  if (backup.allows(unmatchedSplitsPending(sqlite))) recoverUnmatchedSplits(sqlite); // only after a verified copy: attempts to give back what an older Unmatch left on a charge (an edited charge is kept as it is) and consumes each eligible record, before anything can match again
   migrateContributions(sqlite);         // contribution_setups (+ accounts): tracked Transfers categories; before the category folds below
 
   // Backfill/refresh transfer links on boot: cheap (bucketed by amount) and

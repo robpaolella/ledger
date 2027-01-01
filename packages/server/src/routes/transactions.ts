@@ -9,8 +9,9 @@ import { findOrCreateMerchant } from '../db/merchants.js';
 import { resolveReview, openReviewAssignees, syncReviewNotification, ensureUncategorizedReviews } from '../services/reviews.js';
 import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
-import { chargeAccountChanged } from '../services/receiptMatch.js';
-import { validateSplits, saveSplits, resolveLegMerchantId } from '../services/splits.js';
+import { learnFromCorrection, receiptEdited } from '../services/receiptSplit.js';
+import { chargeAccountChanged, reviewTakenOver } from '../services/receiptMatch.js';
+import { validateSplits, saveSplits, resolveLegMerchantId, type SplitInput } from '../services/splits.js';
 import { isValidYmd, likeEscape, clampInt } from '../utils/validate.js';
 
 const router = Router();
@@ -632,6 +633,9 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
             recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: s.categoryId, kind: 'split_leg', userId: req.user!.userId, amountOverride: s.amount });
           }
         }
+        // The items a receipt wrote into a part a person re-categorized are remembered for that store.
+        const liveLegs = new Map(sqlite.prepare('SELECT id, category_id FROM transaction_splits WHERE transaction_id = ?').all(id).map((l) => [(l as { id: number }).id, (l as { category_id: number }).category_id]));
+        learnFromCorrection(sqlite, id, (splits as SplitInput[]).filter((s) => s.id && liveLegs.has(s.id)).map((s) => ({ splitId: s.id!, categoryId: s.categoryId, was: liveLegs.get(s.id!)! })));
         db.update(transactions)
           .set({
             account_id: accountId ?? existing[0].account_id,
@@ -648,6 +652,8 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           .where(eq(transactions.id, id))
           .run();
         saveSplits(id, splits, merchantId);
+        receiptEdited(sqlite, id);
+        reviewTakenOver(sqlite, id);
         resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
       })();
     } else if (categoryId) {
@@ -657,6 +663,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
       sqlite.transaction(() => {
         if (catChanged) {
           recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: categoryId, kind: 'correction', userId: req.user!.userId });
+          learnFromCorrection(sqlite, id, [{ splitId: null, categoryId, was: existing[0].category_id }]);
         }
         // Switching to single category (or staying single) — clear any existing splits
         db.delete(transactionSplits).where(eq(transactionSplits.transaction_id, id)).run();
@@ -673,7 +680,11 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
           })
           .where(eq(transactions.id, id))
           .run();
-        if (catChanged) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+        receiptEdited(sqlite, id);
+        if (catChanged) {
+          reviewTakenOver(sqlite, id);
+          resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+        }
       })();
     } else {
       // No category or splits change — just update other fields
@@ -689,6 +700,7 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
         })
         .where(eq(transactions.id, id))
         .run();
+      receiptEdited(sqlite, id);
     }
 
     if (accountId !== undefined && accountId !== existing[0].account_id) chargeAccountChanged(sqlite, id);
@@ -742,10 +754,15 @@ router.patch('/:txnId/splits/:splitId', requirePermission('transactions.edit'), 
         if (legRow.category_id !== set.category_id) {
           recordCategoryFeedback(sqlite, { txnId, newCategoryId: set.category_id, kind: 'correction', userId: req.user!.userId, amountOverride: legRow.amount });
         }
+        learnFromCorrection(sqlite, txnId, [{ splitId, categoryId: set.category_id, was: legRow.category_id }]);
       }
       db.update(transactionSplits).set(set).where(eq(transactionSplits.id, splitId)).run();
+      receiptEdited(sqlite, txnId);
       // Confirming a leg's category is a user action → resolve any open review (atomically).
-      if (set.category_id !== undefined) resolveReview(sqlite, { txnId, resolvedBy: req.user!.userId });
+      if (set.category_id !== undefined) {
+        reviewTakenOver(sqlite, txnId);
+        resolveReview(sqlite, { txnId, resolvedBy: req.user!.userId });
+      }
     })();
     if (set.category_id !== undefined) checkBudgetExceededForMonths(sqlite, [parent[0].date.slice(0, 7)]);
     res.json({ data: { id: splitId } });
@@ -905,6 +922,7 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
         if (updates.categoryId) {
           for (const id of ids) {
             recordCategoryFeedback(sqlite, { txnId: id, newCategoryId: updates.categoryId, kind: 'correction', userId: req.user!.userId });
+            learnFromCorrection(sqlite, id, [{ splitId: null, categoryId: updates.categoryId, was: (sqlite.prepare('SELECT category_id FROM transactions WHERE id = ?').get(id) as { category_id: number | null } | undefined)?.category_id ?? null }]);
           }
         }
         // If changing category, clear any existing splits on these transactions
@@ -918,9 +936,13 @@ router.post('/bulk-update', requirePermission('transactions.bulk_edit'), (req: R
           .where(inArray(transactions.id, ids))
           .run();
         affected = result.changes;
+        if (updates.categoryId) for (const id of ids) receiptEdited(sqlite, id);
         // A bulk category assignment resolves each row's open review (atomically).
         if (updates.categoryId) {
-          for (const id of ids) resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+          for (const id of ids) {
+            reviewTakenOver(sqlite, id);
+            resolveReview(sqlite, { txnId: id, resolvedBy: req.user!.userId });
+          }
         }
       })();
     }

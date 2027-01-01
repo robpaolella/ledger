@@ -13,9 +13,11 @@ import Database from 'better-sqlite3';
  *  - account_card_numbers: extra last-four numbers added to an account by hand (Apple Pay,
  *    replacement or a partner's card). Receipt matching treats them as trusted but writes none;
  *    what a match teaches goes in receipt_card_evidence, which Undo can take back.
- *  - receipt_matches: the link to a transaction plus `before_json`, the transaction's
- *    category and splits before the match, so an unmatch can put them back. Deleting the
- *    transaction deletes only this row, which returns the receipt to the inbox.
+ *  - receipt_matches: the link to a transaction plus `before_json`, the transaction's category
+ *    and splits when the match was made. Matching changes neither, so nothing restores from it;
+ *    what a receipt's split replaced is kept in receipt_split_before (migrate-receipt-splits.ts),
+ *    and that is what Undo split and Unmatch put back. Deleting the transaction deletes only
+ *    this row, which returns the receipt to the inbox.
  */
 export function migrateReceipts(sqlite: Database.Database): void {
   sqlite.exec(`

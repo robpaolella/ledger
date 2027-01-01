@@ -44,6 +44,7 @@ export function migrateSavingsRetire(sqlite: Database.Database): void {
     ['category_rules', 'category_id'],
     ['category_feedback', 'prior_category_id'],
     ['category_feedback', 'corrected_category_id'],
+    ['receipt_split_before', 'category_id'],
   ];
   // Budget-shaped rows: a transfer category can hold none of these.
   const drop: [string, string][] = [

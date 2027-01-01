@@ -261,6 +261,21 @@ router.delete('/:id', requirePermission('categories.delete'), (req: Request, res
     ['recurring items', 'SELECT COUNT(*) AS n FROM recurring_items WHERE category_id = ?'],
     ['category rules', 'SELECT COUNT(*) AS n FROM category_rules WHERE category_id = ?'],
   ];
+  const saved = (held: boolean): number => {
+    try {
+      return (sqlite.prepare(`SELECT COUNT(*) AS n FROM receipt_split_before WHERE category_id = ? AND ${held ? '' : 'NOT '}(transaction_id IS NULL OR transaction_id IN (SELECT transaction_id FROM receipt_split_unmatched))`).get(id) as { n: number }).n;
+    } catch { return 0; }
+  };
+  const heldRows = saved(true);
+  const undoRows = saved(false);
+  if (undoRows > 0) {
+    res.status(400).json({ error: `Cannot delete this category: ${undoRows} earlier categor${undoRows === 1 ? 'y' : 'ies'} Ledger saved for a receipt's split still use it. Ledger keeps them so Undo split can put them back, and an Undo that restores them leaves them in use.` });
+    return;
+  }
+  if (heldRows > 0) {
+    res.status(400).json({ error: `Cannot delete this category: Ledger is keeping ${heldRows} saved earlier categor${heldRows === 1 ? 'y' : 'ies'} that it may still need to put an earlier split back, or cannot yet match to a charge, so the category stays in use.` });
+    return;
+  }
   for (const [what, q] of blockers) {
     let n: number;
     try { n = (sqlite.prepare(q).get(id) as { n: number }).n; } catch { n = 0; }
