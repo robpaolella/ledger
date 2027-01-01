@@ -575,7 +575,8 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
 /** A fee line: a whole-receipt charge that belongs to no item, whether printed in the item list or below the subtotal. */
 export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
 
-function parseItems(lines: string[], stopAt: number): ParsedItem[] {
+/** feeRows: a row that is a fee by its label is an item even when it opens with a tender word ("CARD PROCESSING FEE"); a payment row has no fee label, so it stays out. */
+function parseItems(lines: string[], stopAt: number, feeRows = false): ParsedItem[] {
   const items: ParsedItem[] = [];
   for (const line of lines.slice(0, stopAt)) {
     const qty = line.match(QTY_RE);
@@ -595,7 +596,7 @@ function parseItems(lines: string[], stopAt: number): ParsedItem[] {
     if (mark && !TAXED_MARKS.has(mark) && !UNTAXED_MARKS.has(mark)) continue; // not a tax mark: probably not an item line
     description = description.replace(/^\d{6,}\s+/, '').trim(); // leading product code
     // A tax-marked row is a purchase even when it is named CARD, the one tender word a product can share.
-    if (!/[A-Za-z]{2}/.test(description) || (NON_ITEM_RE.test(description) && !(mark && /^card\b/i.test(description) && !FEE_ROW_RE.test(description) && !/\b(?:payment|processing)\b/i.test(description)))) continue;
+    if (!/[A-Za-z]{2}/.test(description) || (NON_ITEM_RE.test(description) && !(feeRows && isFeeRow(line)) && !(mark && /^card\b/i.test(description) && !FEE_ROW_RE.test(description) && !/\b(?:payment|processing)\b/i.test(description)))) continue;
     const amount = toNumber(m[2]);
     if (!Number.isFinite(amount)) continue;
     items.push({
@@ -628,6 +629,8 @@ export function parseReceiptText(text: string): ParsedReceipt {
   let subtotalAt = -1;
   let totalAt = -1;
   const taxLines: { line: string; amount: number }[] = [];
+  // Rows already read as subtotal, tip, tax or total: the fee scan below never reads them again ("SERVICE FEE TAX 2.00" is tax).
+  const classified = new Set<number>();
   for (const [i, line] of lines.entries()) {
     const clean = withoutTrailingFee(line);
     const amounts = moneyIn(clean);
@@ -636,12 +639,16 @@ export function parseReceiptText(text: string): ParsedReceipt {
     if (!amounts.length) continue;
     const last = amounts[amounts.length - 1];
     if (SUBTOTAL_RE.test(clean)) {
+      classified.add(i);
       if (out.subtotal === null) { out.subtotal = last; subtotalAt = i; }
     } else if (TIP_LABEL_RE.test(clean) && out.tip === null) {
+      classified.add(i);
       out.tip = last;
     } else if (/\btax\b/i.test(clean) && !/taxable|exempt|before\s+tax/i.test(clean)) {
+      classified.add(i);
       taxLines.push({ line, amount: last });
     } else if (TOTAL_RE.test(clean) && !NOT_TOTAL_RE.test(clean) && !isFeeRow(clean) && totalAt < 0) {
+      classified.add(i);
       out.total = last; totalAt = i;
     }
   }
@@ -816,9 +823,11 @@ export function parseReceiptText(text: string): ParsedReceipt {
   }
   // A fee printed between the subtotal and the total is part of the bill but outside the item section; it is kept as a line so the split
   // can share it like tax (a fee above the subtotal is already an item line).
+  // The rows run to the total or the tender below the subtotal; a total printed above the subtotal bounds nothing here.
   if (subtotalAt >= 0) {
-    const end = Math.min(totalAt >= 0 ? totalAt : lines.length, paymentStart >= 0 ? paymentStart : lines.length);
-    out.items.push(...parseItems(lines.slice(subtotalAt + 1, end), end).filter((i) => i.amount > 0 && FEE_LINE_RE.test(i.description)).map((i) => ({ ...i, afterSubtotal: true })));
+    const end = Math.min(...[totalAt, paymentStart].filter((i) => i > subtotalAt), lines.length);
+    const below = lines.slice(subtotalAt + 1, end).filter((_, k) => !classified.has(subtotalAt + 1 + k));
+    out.items.push(...parseItems(below, below.length, true).filter((i) => i.amount > 0 && FEE_LINE_RE.test(i.description)).map((i) => ({ ...i, afterSubtotal: true })));
   }
   return out;
 }

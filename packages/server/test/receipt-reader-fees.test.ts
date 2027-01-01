@@ -9,6 +9,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseReceiptText } from '../src/services/receiptParser.js';
 
 // Intent (recut of the receipt reader fixes): a fee printed below the receipt's subtotal is a line of the bill
 // that the subtotal does not include; pictures of one long receipt repeat their joining lines, which count
@@ -323,5 +324,41 @@ describe('pictures of one long receipt that repeat their joining lines', () => {
     expect(pictures[0]).not.toBe(pictures[1]);
     expect(named(short)).toEqual([['MILK', 5], ['BREAD', 3], ['PAPER TOWELS', 12]]);
     expect(short.readError).toBeNull();
+  });
+});
+
+// Independent review of the fee rows below the subtotal: each input below was stored wrongly before the parser fix.
+describe('fee rows below the subtotal, read from the receipt text', () => {
+  const read = (...rows: string[]) => {
+    const r = parseReceiptText(lines(...rows));
+    return { subtotal: r.subtotal, tax: r.tax, total: r.total, items: r.items.map((i) => [i.description, i.amount, i.afterSubtotal ?? false]) };
+  };
+
+  it('never stores a tax row that mentions a fee as a second, fee line', () => {
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE TAX 2.00', 'TOTAL 22.00')).toEqual({ subtotal: 20, tax: 2, total: 22, items: [['MILK', 20, false]] });
+  });
+
+  it('keeps a CARD PROCESSING FEE below the subtotal, and still keeps card payment rows out', () => {
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'CARD PROCESSING FEE 4.00', 'TAX 2.00', 'TOTAL 26.00')).toEqual({ subtotal: 20, tax: 2, total: 26, items: [['MILK', 20, false], ['CARD PROCESSING FEE', 4, true]] });
+    for (const payment of ['CARD PAYMENT 26.00', 'CARD 26.00', 'PAYMENT 26.00', 'VISA ****4242 26.00']) {
+      expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'TAX 2.00', 'TOTAL 26.00', payment).items).toEqual([['MILK', 20, false]]);
+      expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', payment, 'TOTAL 26.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 4, true]]);
+    }
+  });
+
+  it('keeps a fee below a subtotal that is printed after the total, and stops at the tender', () => {
+    expect(read('MILK 20.00', 'TOTAL 26.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'VISA ****4242 26.00')).toEqual({ subtotal: 20, tax: 2, total: 26, items: [['MILK', 20, false], ['SERVICE FEE', 4, true]] });
+  });
+
+  it('reads the same bills through the reader without a missing-lines warning', async () => {
+    const tax = await readAs(2100, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00'));
+    expect(withPosition(tax)).toEqual([[20, false]]);
+    expect(tax.readError).toBeNull();
+    const card = await readAs(2101, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'CARD PROCESSING FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'));
+    expect(withPosition(card)).toEqual([[20, false], [4, true]]);
+    expect(card.readError).toBeNull();
+    const early = await readAs(2102, lines('FEE MART', 'MILK 20.00', 'TOTAL 26.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'VISA ****4242 26.00'));
+    expect(withPosition(early)).toEqual([[20, false], [4, true]]);
+    expect(early.readError).toBeNull();
   });
 });
