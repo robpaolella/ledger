@@ -4,7 +4,7 @@
  */
 
 export type ReceiptPicture =
-  | { ok: true; url: string }
+  | { ok: true; url: string; type: string }
   | { ok: false; missing: boolean };
 
 /** Load one picture. `missing` is true when the server answered "Picture missing" (file gone after a restore). */
@@ -16,7 +16,8 @@ export async function fetchReceiptPicture(
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!res.ok) return { ok: false, missing: res.status === 404 };
-  return { ok: true, url: URL.createObjectURL(await res.blob()) };
+  const blob = await res.blob();
+  return { ok: true, url: URL.createObjectURL(blob), type: blob.type };
 }
 
 /** Release an object URL made by fetchReceiptPicture once its picture is off screen. */

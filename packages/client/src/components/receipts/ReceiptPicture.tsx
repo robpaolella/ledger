@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
+import { buttonClasses } from '../buttonClasses';
+import { FileKindTile } from './FileThumbnail';
 import { fetchReceiptPicture, releaseReceiptPicture, type ReceiptPicture as Loaded } from '../../lib/receiptPicture';
 import type { ReceiptFile } from '../../lib/receipts';
 
 /** One receipt picture. Pictures need the sign-in token, so the bytes are fetched and shown from an object URL. */
-export function ReceiptPicture({ receiptId, file, size = 'preview', alt, className = '' }: {
-  receiptId: number; file: Pick<ReceiptFile, 'id' | 'missing'> | null; size?: 'preview' | 'original'; alt: string; className?: string;
+export function ReceiptPicture({ receiptId, file, size = 'preview', alt, className = '', offerOpen = false }: {
+  receiptId: number; file: Pick<ReceiptFile, 'id' | 'missing'> | null; size?: 'preview' | 'original'; alt: string; className?: string; offerOpen?: boolean;
 }) {
   const [pic, setPic] = useState<Loaded | null>(null);
   const fileId = file?.id ?? null;
@@ -30,6 +32,18 @@ export function ReceiptPicture({ receiptId, file, size = 'preview', alt, classNa
     );
   }
   if (!pic) return <div className={`animate-pulse bg-surface-2 ${className}`} role="img" aria-label={`${alt} (loading)`} />;
+  // A PDF has no preview picture, so the server sends the PDF itself; an <img> would draw it broken.
+  if (!pic.type.startsWith('image/')) {
+    const kind = pic.type === 'application/pdf' ? 'PDF' : 'File';
+    return (
+      <div className={`flex flex-col items-center justify-center gap-3 ${className}`}>
+        <FileKindTile kind={kind} label={alt || undefined} className="h-14 w-10 rounded-sm" />
+        {offerOpen && (
+          <a href={pic.url} target="_blank" rel="noopener" className={buttonClasses({ variant: 'outline', size: 'row' })}>Open {kind}</a>
+        )}
+      </div>
+    );
+  }
   return <img src={pic.url} alt={alt} className={`object-contain ${className}`} />;
 }
 
@@ -40,7 +54,7 @@ export default function ReceiptViewer({ receiptId, files, title }: { receiptId: 
   return (
     <div>
       <div className="rounded-[18px] bg-surface-2 border border-line flex items-center justify-center p-4 min-h-[260px] max-h-[520px] overflow-hidden">
-        <ReceiptPicture receiptId={receiptId} file={current} alt={`${title}, page ${page + 1} of ${files.length}`} className="max-h-[480px] w-full rounded-[6px]" />
+        <ReceiptPicture receiptId={receiptId} file={current} alt={`${title}, page ${page + 1} of ${files.length}`} className="max-h-[480px] w-full rounded-[6px]" offerOpen />
       </div>
       {files.length > 1 && (
         <div className="flex gap-2 mt-3 flex-wrap" role="group" aria-label="Pages">
