@@ -425,6 +425,30 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(unexplained.readError).toMatch(/may be missing/);
   });
 
+  it('stores no fee when no total is printed or derivable, and says so', () => {
+    for (const row of ['SERVICE FEE 4.00', 'DISCOUNT ON SERVICE FEE 2.00', 'FREE DELIVERY FEE 2.00']) {
+      const r = parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', row, 'TAX 2.00'));
+      expect(r.items.map((i) => i.description)).toEqual(['MILK']);
+      expect(r.feesWithheld).toBe(true);
+    }
+    expect(parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'CASH 30.00', 'CHANGE 4.00')).feesWithheld).toBe(true);
+  });
+
+  it('accepts a fee whether the tip is inside the total or printed on its own after a total without it', () => {
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 29.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 4, true]]);
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 4, true]]);
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 27.00').items).toEqual([['MILK', 20, false]]);
+  });
+
+  it.each([
+    ['no tax line', ['MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'DISCOUNT ON SERVICE FEE 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00']],
+    ['no total line', ['MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00']],
+  ])('warns instead of dropping a withheld fee silently: %s', async (name, rows) => {
+    const r = await readAs(2700 + rows.length, lines('FEE MART', ...rows));
+    expect(r.items.map((i) => i.amount)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
   it('reads the same bills through the reader without a missing-lines warning', async () => {
     const tax = await readAs(2100, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00'));
     expect(withPosition(tax)).toEqual([[20, false]]);

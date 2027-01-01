@@ -311,6 +311,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       else if (addsUp(base) === false) itemsNote = 'Some item lines may be missing: they do not add up to the receipt subtotal.';
       else if (known('total') !== null && base.length) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     }
+    // Fees the totals could not support were left out above; with nothing else said, the receipt still tells a person the lines may be incomplete.
+    if (parsed.feesWithheld && !itemsNote && !items.some((it) => it.afterSubtotal)) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     // The model never fills the card's amount or digits for a payment the built-in rules found ambiguous or not a bank card.
     if (parsed.tender === 'split' || parsed.tender === 'other' || parsed.tender === 'cash') { delete aiFields.cardCharge; delete aiFields.cardLastFour; }
     if (Object.keys(aiFields).length || items.some((it) => modelMade.has(it))) readBy = 'ollama';

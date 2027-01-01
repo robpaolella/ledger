@@ -38,6 +38,8 @@ export interface ParsedReceipt {
   /** How the receipt was paid, null when the payment is unreadable. */
   tender: Tender | null;
   isRefund: boolean;
+  /** Fee-looking rows printed below the subtotal were left out because the receipt's own totals do not support them; a person should look. */
+  feesWithheld: boolean;
   items: ParsedItem[];
   /** 0..1 per field name, for the fields that were found. */
   confidence: Record<string, number>;
@@ -627,7 +629,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const confidence: Record<string, number> = {};
   const out: ParsedReceipt = {
     storeName: null, purchaseDate: null, total: null, subtotal: null, tax: null, tip: null,
-    cardCharge: null, cardLastFour: null, cardBrand: null, wallet: null, tender: null, isRefund: false, items: [], confidence,
+    cardCharge: null, cardLastFour: null, cardBrand: null, wallet: null, tender: null, isRefund: false, feesWithheld: false, items: [], confidence,
   };
 
   out.storeName = findStore(lines);
@@ -845,9 +847,12 @@ export function parseReceiptText(text: string): ParsedReceipt {
     let fees = parseItems(below, below.length, true).filter((i) => i.amount > 0 && isFeeLine(i.description));
     // The fees are kept only when they are what the bill still owes: total = subtotal + tax + tip + fees. A receipt that does not add up that way, or whose labels cannot be told from reductions,
     // stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides; no charge amount is ever changed here.
-    if (fees.length && out.total !== null && out.subtotal !== null) {
-      const owed = cents(out.total - out.subtotal - (out.tax ?? 0) - (out.tip ?? 0));
-      if (Math.abs(cents(fees.reduce((sum, f) => sum + f.amount, 0)) - owed) > 0.02) fees = [];
+    if (fees.length) {
+      // Without a printed total nothing supports a charge. A tip is either inside the total or printed on its own (a slip's TOTAL before the tip), so either reading may reconcile.
+      const sum = cents(fees.reduce((acc, f) => acc + f.amount, 0));
+      const owed = out.total !== null && out.subtotal !== null ? cents(out.total - out.subtotal - (out.tax ?? 0)) : null;
+      const supported = owed !== null && [owed, cents(owed - (out.tip ?? 0))].some((o) => Math.abs(sum - o) <= 0.02);
+      if (!supported) { fees = []; out.feesWithheld = true; }
     }
     out.items.push(...fees.map((i) => ({ ...i, afterSubtotal: true })));
   }
