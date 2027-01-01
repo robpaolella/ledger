@@ -592,9 +592,14 @@ export const paymentFigures = (lines: string[], cardCharge: number | null): numb
 export const feeBalance = (f: { total: number | null; subtotal: number | null; tax: number | null; tip: number | null; paid: number[] }): number | null => {
   if (f.total === null || f.subtotal === null) return null;
   const tip = f.tip ?? 0;
-  const tipOutside = tip > 0 && f.paid.length > 0 && f.paid.every((m) => Math.abs(m - cents(f.total! + tip)) <= 0.02);
+  const withTip = (m: number): boolean => Math.abs(m - cents(f.total! + tip)) <= 0.02;
+  // Payment figures that disagree about whether the tip is in the total settle nothing, so no fee is confirmed against either reading.
+  if (tip > 0 && f.paid.some(withTip) && !f.paid.every(withTip)) return null;
+  const tipOutside = tip > 0 && f.paid.length > 0 && f.paid.every(withTip);
   return cents(f.total - f.subtotal - (f.tax ?? 0) - (tipOutside ? 0 : tip));
 };
+/** The item a single printed row reads as (as it would below a subtotal), or null; lets a caller find which picture printed a fee the whole receipt confirmed. */
+export const feeRowOf = (line: string): ParsedItem | null => parseItems([withoutBalanceNote(line.replace(/\s+/g, ' ').trim())], 1, true).filter((i) => i.amount > 0)[0] ?? null;
 const REDUCTION_HEADS = new Set(['DISCOUNT', 'DISCOUNTS', 'CREDIT', 'CREDITS', 'WAIVER', 'REFUND', 'REBATE', 'COUPON', 'PROMO', 'PROMOTION', 'ADJUSTMENT', 'REDUCTION', 'COMP', 'ALLOWANCE', 'REVERSAL']);
 const REDUCTION_LINKS = new Set(['ON', 'OF', 'FOR', 'TO']);
 export const isFeeLine = (description: string): boolean => {

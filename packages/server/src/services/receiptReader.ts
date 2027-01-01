@@ -7,7 +7,7 @@ import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
 import { failClosedTender } from './receiptPaymentGuard.js';
-import { feeBalance, isFeeLine, parseReceiptText, paymentFigures, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
+import { FEE_LINE_RE, feeBalance, feeRowOf, isFeeLine, parseReceiptText, paymentFigures, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
 
@@ -191,7 +191,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         texts.push(scan.text);
         // The subtotal splits the whole receipt, not one picture: a fee-labelled line on a later picture than the subtotal's is printed below it. Whether such a fee is on the bill is judged once for the whole receipt
         // (below), never by one picture's own figures: its total may be on another picture.
-        scan.items = page.items.filter((it) => !it.afterSubtotal && !(subtotalPage !== null && it.amount > 0 && isFeeLine(it.description)));
+        scan.items = page.items.filter((it) => !it.afterSubtotal && !(subtotalPage !== null && it.amount > 0 && FEE_LINE_RE.test(it.description)));
         if (page.subtotal !== null && subtotalPage === null) subtotalPage = scans.length - 1;
       } catch (err) {
         console.error(`Receipt ${receiptId} page ${f.page}: reading failed:`, err instanceof Error ? err.message : err);
@@ -202,20 +202,21 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // A fee the whole receipt's figures confirm stays on the picture that printed it (repeated joining lines belong to the earlier picture), so a model reread of that picture pairs with it like any line
     // instead of being added beside it. Each printed row is claimed once, so two equal fees land on two rows.
     const confirmedFees = parsed.items.filter((it) => it.afterSubtotal);
+    // The owner is the first printed row below the subtotal that reads as exactly that fee; a row that merely contains its words or amount (a $14.00 line for a $4.00 fee) is never it.
     const claimed = new Set<string>();
+    const lastPrinted = scans.reduce((last, scan, i) => (scan.text ? i : last), 0);
     for (const fee of confirmedFees) {
-      const words = lineKey(fee.description);
-      const amount = fee.amount.toFixed(2);
       let owner = -1;
-      let row = '';
+      let below = false;
       for (let i = 0; i < scans.length && owner < 0; i++) {
         scans[i].text.split('\n').forEach((line, k) => {
-          if (owner < 0 && !claimed.has(`${i}:${k}`) && lineKey(line).includes(words) && line.includes(amount)) { owner = i; row = `${i}:${k}`; }
+          if (/\bsub\s*-?\s*total\b/i.test(line)) { below = true; return; }
+          if (owner >= 0 || !below || claimed.has(`${i}:${k}`)) return;
+          const row = feeRowOf(line);
+          if (row && row.description === fee.description && Math.abs(row.amount - fee.amount) < 0.005) { owner = i; claimed.add(`${i}:${k}`); }
         });
       }
-      if (owner < 0) owner = Math.max(0, scans.map((scan) => scan.text).lastIndexOf(scans.map((scan) => scan.text).filter(Boolean).pop() ?? ''));
-      if (row) claimed.add(row);
-      scans[Math.max(owner, 0)].items.push(fee);
+      scans[owner >= 0 ? owner : lastPrinted].items.push(fee);
     }
     const paidFigures = paymentFigures(texts.join('\n').split('\n'), parsed.cardCharge);
     // Fail closed: a card payment that shows any hint of another payment goes to Needs you, with its card amount kept as the suggestion.
@@ -228,6 +229,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // built-in reader or a person already filled in is never replaced.
     const aiFields: FieldValues = {};
     const aiPages = new Map<number, ParsedItem[]>();
+    let modelFeesLeftOut = false;
     const typedItems = hasTypedItems(sqlite, receiptId);
     const started = Date.now();
     const askModel = async (index: number): Promise<boolean> => {
@@ -238,9 +240,15 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       for (const name of FIELD_NAMES) {
         if (parsed[name] === null && aiFields[name] === undefined && ai[name] !== undefined && ai[name] !== null) aiFields[name] = ai[name];
       }
-      const recovered = withoutOverlap(ai.items ?? [], scans[index].overlap);
+      let recovered = withoutOverlap(ai.items ?? [], scans[index].overlap);
       // Only a picture after the one holding the subtotal is known to print below it; one that may hold the subtotal itself is left unmarked.
-      if (recovered.length) aiPages.set(index, subtotalPage !== null && index > subtotalPage ? markLateFees(recovered) : recovered);
+      // A fee-named row there that is not a recognised fee (a reduction, a name after the fee) gets the whole-receipt parser's answer: left out, and the receipt says lines may be missing.
+      if (subtotalPage !== null && index > subtotalPage) {
+        const unrecognised = recovered.filter((it) => it.amount > 0 && FEE_LINE_RE.test(it.description) && !isFeeLine(it.description));
+        if (unrecognised.length) { recovered = recovered.filter((it) => !unrecognised.includes(it)); modelFeesLeftOut = true; }
+        recovered = markLateFees(recovered);
+      }
+      if (recovered.length) aiPages.set(index, recovered);
       return true;
     };
     const known = (name: 'total' | 'subtotal' | 'tax' | 'tip'): number | null => (parsed[name] ?? (aiFields[name] as number | undefined) ?? null);
@@ -309,11 +317,18 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // Lines a picture repeats from the one before are the receipt's once. A subtotal or item count that fits the repeated lines too does not show they were bought twice (an unread item fits as well),
     // so they are not restored on that evidence: the model may read them again below, and a receipt still short stays with a person.
     // A fee below the subtotal stays only if the whole receipt's figures (the model's included) say exactly that much is owed there; otherwise every such line is left out and the receipt says its lines may be missing.
+    // Fees the receipt's own text confirmed are kept; a fee only the model read is added only if it makes up exactly what the confirmed ones leave of the balance, so a model repeat or misread never erases them.
     const confirmFees = (list: ParsedItem[]): { items: ParsedItem[]; dropped: boolean } => {
       const fees = list.filter((it) => it.afterSubtotal);
       if (!fees.length) return { items: list, dropped: false };
+      const sum = (of: ParsedItem[]): number => of.reduce((acc, it) => acc + it.amount, 0);
       const balance = feeBalance({ total: known('total'), subtotal: known('subtotal'), tax: known('tax'), tip: known('tip'), paid: paidFigures });
-      if (balance !== null && Math.abs(fees.reduce((acc, it) => acc + it.amount, 0) - balance) <= 0.02) return { items: list, dropped: false };
+      const fromText = fees.filter((it) => !modelMade.has(it));
+      const fromModel = fees.filter((it) => modelMade.has(it));
+      const textFits = balance !== null && Math.abs(sum(fromText) - balance) <= 0.02;
+      const modelFits = balance !== null && Math.abs(sum(fees) - balance) <= 0.02;
+      if (modelFits || (textFits && !fromModel.length)) return { items: list, dropped: false };
+      if (textFits) return { items: list.filter((it) => !fromModel.includes(it)), dropped: true };
       return { items: list.filter((it) => !it.afterSubtotal), dropped: true };
     };
     const baseConfirmed = confirmFees(baseOf((scan) => scan.items));
@@ -343,7 +358,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       else if (known('total') !== null && base.length) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     }
     // Fees the totals could not support were left out above; with nothing else said, the receipt still tells a person the lines may be incomplete.
-    if ((parsed.feesWithheld || droppedFees) && !itemsNote && !items.some((it) => it.afterSubtotal)) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
+    if ((parsed.feesWithheld || droppedFees || modelFeesLeftOut) && !itemsNote && !items.some((it) => it.afterSubtotal)) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     // The model never fills the card's amount or digits for a payment the built-in rules found ambiguous or not a bank card.
     if (parsed.tender === 'split' || parsed.tender === 'other' || parsed.tender === 'cash') { delete aiFields.cardCharge; delete aiFields.cardLastFour; }
     if (Object.keys(aiFields).length || items.some((it) => modelMade.has(it))) readBy = 'ollama';

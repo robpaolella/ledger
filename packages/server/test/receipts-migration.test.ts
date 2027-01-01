@@ -145,9 +145,12 @@ describe('receipt tables', { timeout: 60_000 }, () => {
       db.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, before_json) VALUES (?, ?, '{}')").run(receipt, txn);
 
       migrateReceiptAfterSubtotal(db);
+      expect(db.prepare('SELECT after_subtotal FROM receipt_items WHERE receipt_id = ?').all(receipt)).toEqual([{ after_subtotal: 0 }]);
+      // A fee stored below the subtotal after the first boot must survive the next one.
+      db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, taxed, after_subtotal) VALUES (?, 1, 'CARD PROCESSING FEE', 2, NULL, 1)").run(receipt);
       migrateReceiptAfterSubtotal(db);
-      expect(db.prepare('SELECT description, amount, taxed, after_subtotal FROM receipt_items WHERE receipt_id = ?').all(receipt))
-        .toEqual([{ description: 'SERVICE FEE', amount: 4, taxed: null, after_subtotal: 0 }]);
+      expect(db.prepare('SELECT description, amount, taxed, after_subtotal FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(receipt))
+        .toEqual([{ description: 'SERVICE FEE', amount: 4, taxed: null, after_subtotal: 0 }, { description: 'CARD PROCESSING FEE', amount: 2, taxed: null, after_subtotal: 1 }]);
       expect(db.prepare('SELECT transaction_id FROM receipt_matches WHERE receipt_id = ?').get(receipt)).toEqual({ transaction_id: txn });
       expect(db.prepare('SELECT amount, description FROM transactions WHERE id = ?').get(txn)).toEqual({ amount: 25.7, description: 'TARGET' });
       expect(db.pragma('foreign_key_check')).toEqual([]);

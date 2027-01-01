@@ -483,7 +483,8 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     ['card 26 and GRAND TOTAL 29 disagree', ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 29.00', 'VISA ****4242 26.00'], [], true],
     ['GRAND TOTAL 26 and card 29 disagree', ['SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 26.00', 'VISA ****4242 29.00'], [], true],
     ['a corroborated outside tip excludes the inside reading: fee 1 on a balance of 4', ['SERVICE FEE 1.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'VISA ****4242 29.00'], [], true],
-    ['a discount row that the conflicting card and GRAND TOTAL would otherwise confirm', ['DISCOUNT ON SERVICE FEE 2.00', 'TAX 2.00', 'TIP 4.00', 'TOTAL 24.00', 'GRAND TOTAL 28.00', 'VISA ****4242 24.00'], [], false],
+    ['a discount row is not stored and is flagged when the card and GRAND TOTAL disagree, as no balance is settled', ['DISCOUNT ON SERVICE FEE 2.00', 'TAX 2.00', 'TIP 4.00', 'TOTAL 24.00', 'GRAND TOTAL 28.00', 'VISA ****4242 24.00'], [], true],
+    ['no inside-tip fee is confirmed when card 26 and GRAND TOTAL 29 disagree: a $1 fee on subtotal 20, tax 2, tip 3', ['SERVICE FEE 1.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 29.00', 'VISA ****4242 26.00'], [], true],
   ])('one evidence rule: %s', (_name, rows, stored, flagged) => {
     const r = parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', ...rows));
     expect(r.items.filter((i) => i.afterSubtotal).map((i) => i.description)).toEqual(stored);
@@ -607,5 +608,55 @@ describe('a fee kept from one picture is paired with the model rereading that pi
     expect(amounts(split).sort((a, b) => a - b)).toEqual([4, 5, 20]);
     expect(withPosition(split).filter(([, below]) => below)).toEqual([[4, true]]);
     expect(split.readError).toBeNull();
+  });
+});
+
+describe('a model reread never erases a fee the receipt text confirmed, and never saves a fee the receipt text rejected', () => {
+  /** The model's rows for each picture, by the picture it is sent, whatever order the reader asks in. */
+  const byPicture = (...perPicture: [string, number][][]) => {
+    const answer = (body: Ask) => items(...(perPicture[sentPictures.indexOf(body.messages[1]?.images?.[0] ?? '')] ?? []));
+    return perPicture.map(() => answer);
+  };
+  const F7B = [lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 25.00', 'SERVICE FEE 4.00'), lines('TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00')];
+  const control = (seed: number) => readAs(seed, lines(...F7B, ''), [() => items(['MILK', 20], ['EGGS', 5], ['SERVICE FEE', 4])]);
+  const settled = (r: Read) => [named(r).map(([d, a]) => `${d} ${a}`), r.items.map((i) => i.afterSubtotal), r.readError];
+
+  it('keeps the confirmed fee and the recovered item when the model also lists the fee on the totals picture', async () => {
+    const one = await control(3400);
+    const split = await readAs(3401, F7B, byPicture([['MILK', 20], ['EGGS', 5], ['SERVICE FEE', 4]], [['SERVICE FEE', 4]]));
+    expect(amounts(one).sort((a, b) => a - b)).toEqual([4, 5, 20]);
+    expect(one.readError).toBeNull();
+    expect(settled(split)).toEqual(settled(one));
+  });
+
+  it('keeps them when the fee is on the lines the next picture repeats and the model reads it on both pictures', async () => {
+    const one = await control(3406);
+    const split = await readAs(3402, [F7B[0], lines('SUBTOTAL 25.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00')], byPicture([['MILK', 20], ['EGGS', 5], ['SERVICE FEE', 4]], [['SERVICE FEE', 4]]));
+    expect(settled(split)).toEqual(settled(one));
+  });
+
+  it('keeps the confirmed fee when the model misreads a totals picture as a fee, like the one-picture bill', { timeout: 30000 }, async () => {
+    const whole = await readAs(3403, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'));
+    const split = await readAs(3404, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00'), lines('TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')], byPicture([['MILK', 20], ['SERVICE FEE', 4]], [['SERVICE FEE', 4]]));
+    expect(withPosition(whole)).toEqual([[20, false], [4, true]]);
+    expect(settled(split)).toEqual(settled(whole));
+  });
+
+  it('places a fee on the picture whose row reads as it, not on an earlier row that only shares its words and digits', async () => {
+    const r = await readAs(3405, [lines('FEE MART', 'SERVICE FEE PLATTER 14.00', 'EGGS', 'SUBTOTAL 19.00'), lines('SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00')],
+      byPicture([['SERVICE FEE PLATTER', 14], ['EGGS', 5]], []));
+    expect(named(r)).toEqual([['SERVICE FEE PLATTER', 14], ['EGGS', 5], ['SERVICE FEE', 4]]);
+    expect(r.items.map((i) => i.afterSubtotal)).toEqual([false, false, true]);
+    expect(r.readError).toBeNull();
+  });
+
+  it.each(['DELIVERY FEE - DOORDASH 4.00', 'ENVIRONMENTAL FEE CA 4.00'])('saves no later-picture %s as an item, from the receipt text or from the model, and says lines may be missing', async (row) => {
+    const pictures = [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines(row, 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')];
+    const text = await readAs(3410 + row.length, pictures);
+    expect(amounts(text)).toEqual([20]);
+    expect(text.readError).toMatch(/may be missing/);
+    const model = await readAs(3430 + row.length, [pictures[0], lines('TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')], byPicture([], [[row.replace(/ 4\.00$/, ''), 4]]));
+    expect(amounts(model)).toEqual([20]);
+    expect(model.readError).toMatch(/may be missing/);
   });
 });
