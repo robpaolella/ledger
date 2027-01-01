@@ -1,5 +1,4 @@
 import type Database from 'better-sqlite3';
-import { allocateAmounts } from './amazonItems.js';
 import { remembered } from './receiptItemMemory.js';
 
 /**
@@ -38,6 +37,22 @@ export interface SplitItem {
 export interface Lines { items: SplitItem[]; couponsC: number; /** The part of couponsC that is fees printed below the subtotal, which the subtotal does not count. */ lateFeesC: number }
 
 const cents = (n: number): number => Math.round(n * 100);
+
+/**
+ * Shares `poolC` cents in proportion to `weightsC`, in whole-cent integer arithmetic: each share rounds half up, and the cents
+ * that leaves over or short go to the largest weight, the lowest key on a tie. Floats are avoided because an exact half cent
+ * (for example 3 cents over two equal weights) can land just under .5 and round down. Receipt-local on purpose: the shared
+ * Amazon allocator rounds through floats and is left as it is.
+ */
+export function allocateCents(poolC: number, weightsC: number[], keys: number[]): number[] {
+  const sumW = weightsC.reduce((a, b) => a + b, 0);
+  if (sumW <= 0) return weightsC.map(() => 0);
+  const out = weightsC.map((w) => Math.floor((2 * poolC * w + sumW) / (2 * sumW)));
+  let big = 0;
+  for (let k = 1; k < weightsC.length; k++) if (weightsC[k] > weightsC[big] || (weightsC[k] === weightsC[big] && keys[k] < keys[big])) big = k;
+  out[big] += poolC - out.reduce((a, b) => a + b, 0);
+  return out;
+}
 
 /**
  * Lines to items: a discount line goes with the item above it; a whole-receipt coupon, or a discount
@@ -155,8 +170,8 @@ export function computeParts(
     for (const i of over) base.set(i.categoryId, (base.get(i.categoryId) ?? 0) + cents(i.net));
     // In category order, so the cent a pool leaves goes to the same category whichever way the lines are listed.
     const cats = [...base.keys()].sort((a, b) => a - b);
-    const shares = allocateAmounts(poolC / 100, cats.map((c) => base.get(c)! / 100));
-    return new Map(cats.map((c, k) => [c, cents(shares[k])]));
+    const shares = allocateCents(poolC, cats.map((c) => base.get(c)!), cats);
+    return new Map(cats.map((c, k) => [c, shares[k]]));
   };
   const shared = spread(taxC + couponsC + restC, sharers);
   const billTipped = spread(billTipC, items);
@@ -172,7 +187,7 @@ export function computeParts(
   const whole = [...buckets].map(([categoryId, b]) => ({
     categoryId, amountC: b.amountC + (shared.get(categoryId) ?? 0) + (billTipped.get(categoryId) ?? 0), items: b.items,
   }));
-  const billShare = partialC === null ? whole.map((w) => w.amountC) : allocateAmounts(partialC / 100, whole.map((w) => w.amountC / 100)).map(cents);
+  const billShare = partialC === null ? whole.map((w) => w.amountC) : allocateCents(partialC, whole.map((w) => w.amountC), whole.map((w) => w.categoryId));
   const parts = whole.map((w, k) => ({ categoryId: w.categoryId, amount: (billShare[k] + (added.get(w.categoryId) ?? 0)) / 100, items: w.items }));
   // The pools are exact, so the parts always sum to the charge; refuse anything else.
   if (parts.some((p) => p.amount <= 0) || parts.reduce((s, p) => s + cents(p.amount), 0) !== chargeC) return null;

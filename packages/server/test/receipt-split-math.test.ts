@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
-import { computeParts, chargeAgrees, readLines, type ItemRow, type ReceiptFacts, type SplitItem } from '../src/services/receiptSplitMath.js';
+import { allocateCents, computeParts, chargeAgrees, readLines, type ItemRow, type ReceiptFacts, type SplitItem } from '../src/services/receiptSplitMath.js';
 import { itemKey, rememberItem, remembered, storeKey } from '../src/services/receiptItemMemory.js';
 import { GROCERIES, KIDS, SUPPLIES, fixture, receipt, splitOf, sum, type Line } from './helpers/receiptSplitFixture.js';
 
@@ -215,10 +215,48 @@ describe('one-cent tips with no card payment printed', () => {
     expect(splitOf(db, r, 22.01)).toEqual([[SUPPLIES, 7.01], [GROCERIES, 15]]);
   });
 
-  it('takes a one-cent excess as a tip when a card payment is printed, or a written tip says so, and two cents with a blank line (shared over all items: 0.5 and 1.5 round to one cent each)', () => {
+  it('takes a one-cent excess as a tip when a card payment is printed, or a written tip says so, and two cents with a blank line as a tip shared over all items', () => {
     expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0, cardCharge: 22, lines }), 22.01)).toEqual([[SUPPLIES, 7], [GROCERIES, 15.01]]);
     expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0.01, lines }), 22.01)).toEqual([[SUPPLIES, 7], [GROCERIES, 15.01]]);
     expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0, lines }), 22.02)).toEqual([[SUPPLIES, 7.01], [GROCERIES, 15.01]]);
+  });
+});
+
+describe('exact half cents: receipt-local integer allocation, half up, leftover to the largest category then the lowest id', () => {
+  // A reference that divides with remainders instead of scaling a float: q = floor(pool*w/sum), and the share rounds up when
+  // twice the remainder reaches the sum.
+  const reference = (pool: number, w: number[], keys: number[]): number[] => {
+    const sum = w.reduce((a, b) => a + b, 0);
+    const out = w.map((x) => { const q = Math.floor((pool * x) / sum); return 2 * (pool * x - q * sum) >= sum ? q + 1 : q; });
+    const order = w.map((x, k) => k).sort((a, b) => w[b] - w[a] || keys[a] - keys[b]);
+    out[order[0]] += pool - out.reduce((a, b) => a + b, 0);
+    return out;
+  };
+
+  it('agrees with the remainder reference for every pool of 0 to 300 cents over mixed and equal weights', () => {
+    for (const w of [[1500, 1500], [700, 1500], [500, 1500], [1850, 1850], [1550, 310], [1000, 1000, 1000], [333, 333, 334]]) {
+      const keys = w.map((x, k) => k + 1);
+      for (let pool = 0; pool <= 300; pool++) expect(allocateCents(pool, w, keys)).toEqual(reference(pool, w, keys));
+    }
+  });
+
+  it('rounds the exact half cent up and puts the cent it overshoots on the lowest id of two equal categories: 3 cents over $15 and $15', () => {
+    expect(allocateCents(3, [1500, 1500], [1, 2])).toEqual([1, 2]);
+    expect(allocateCents(3, [1500, 1500], [2, 1])).toEqual([2, 1]);
+  });
+
+  const two: Line[] = [{ d: 'A', amount: 15, taxed: true, category: SUPPLIES }, { d: 'B', amount: 15, taxed: true, category: GROCERIES }];
+
+  it('splits a 3 cent tax over two equal taxed categories as 1 and 2 cents, not 2 and 1 (the reproduced float case)', () => {
+    expect(splitOf(db, receipt(db, { total: 30.03, subtotal: 30, tax: 0.03, lines: two }), 30.03)).toEqual([[SUPPLIES, 15.01], [GROCERIES, 15.02]]);
+  });
+
+  it('splits a 3 cent added tip over two equal categories the same way', () => {
+    expect(splitOf(db, receipt(db, { total: 30, subtotal: 30, tax: 0, tip: 0, cardCharge: 30, lines: two }), 30.03)).toEqual([[SUPPLIES, 15.01], [GROCERIES, 15.02]]);
+  });
+
+  it('splits a $20.01 part payment of a $30 bill over two equal categories as 10.00 and 10.01', () => {
+    expect(splitOf(db, receipt(db, { total: 30, subtotal: 30, tax: 0, cardCharge: 20.01, lines: two }), 20.01)).toEqual([[SUPPLIES, 10], [GROCERIES, 10.01]]);
   });
 });
 
