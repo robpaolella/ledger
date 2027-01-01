@@ -53,6 +53,9 @@ import { migrateContributions } from './migrate-contributions.js';
 import { reconcileRefundLinks } from '../services/refundPairing.js';
 import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { migrateRefundLinks } from './migrate-refund-links.js';
+import { migrateReceipts } from './migrate-receipts.js';
+import { migrateReceiptMatching } from './migrate-receipt-matching.js';
+import { migrateReceiptItemMemory } from './migrate-receipt-item-memory.js';
 
 export function runMigrations(sqlite: Database.Database, options: MigrationOptions = {}): void {
   // The two row-deleting migrations below run only once a verified copy of the database exists.
@@ -96,6 +99,9 @@ export function runMigrations(sqlite: Database.Database, options: MigrationOptio
   migrateDailySync(sqlite);             // simplefin_connections.sync_* (per-connection sync state)
   migrateNotificationPrefs(sqlite);     // users.over_budget_alerts (per-person alert choice)
   migrateRefundLinks(sqlite);           // refund_links — which purchase a credit refunds (add-only)
+  migrateReceipts(sqlite);              // receipts + files/fields/items/links + hand-added card numbers (additive)
+  migrateReceiptMatching(sqlite);       // learned card numbers (receipt_card_evidence), brand/wallet, undone pairs; after receipts
+  migrateReceiptItemMemory(sqlite);     // receipt_item_memory: the category given to an item at a store; nothing reads it yet
   migrateContributions(sqlite);         // contribution_setups (+ accounts): tracked Transfers categories; before the category folds below
 
   // Backfill/refresh transfer links on boot: cheap (bucketed by amount) and

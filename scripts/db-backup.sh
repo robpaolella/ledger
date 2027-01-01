@@ -1,16 +1,14 @@
 #!/bin/bash
-# Backup the current database
+# Backup the current database and receipt pictures
 set -e
 
-DB_PATH="./packages/server/data/ledger.db"
-BACKUP_DIR="./backups"
-TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-
-if [ ! -f "$DB_PATH" ]; then
-  echo "✗ No database found at $DB_PATH"
+if [ ! -f "./packages/server/data/ledger.db" ]; then
+  echo "✗ No database found at ./packages/server/data/ledger.db"
   exit 1
 fi
 
-mkdir -p "$BACKUP_DIR"
-cp "$DB_PATH" "$BACKUP_DIR/ledger-$TIMESTAMP.db"
-echo "✓ Backed up to $BACKUP_DIR/ledger-$TIMESTAMP.db"
+# The database is saved with its recent changes (SQLite's backup API), the pictures it refers to are
+# copied (once before the snapshot, so a picture deleted meanwhile is still kept, and once after, for new
+# ones), and the backup appears only when every one of them is in the copy. Anything but plain receipt
+# files stops the backup.
+exec node scripts/live/backup-tools.mjs backup

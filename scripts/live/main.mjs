@@ -6,6 +6,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { lanUrls } from './network.mjs';
+import { assertRestoreFinished, copyReceiptFiles, copySetAside, missingPictures, mirrorReceiptFiles, pictureShortfall, referencedPictures, restoreGeneration } from './receipts.mjs';
 
 process.umask(0o077);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -81,12 +82,25 @@ function initialize() {
   const original = path.resolve(source);
   assertPlain(original, true);
   assertPlain(path.join(original, 'ledger.db'));
+  try { assertRestoreFinished(path.join(original, 'ledger.db')); } catch (error) { fail(error.message); }
   assertPlain(path.join(original, '.jwt-secret'));
   assertPlain(path.join(original, 'uploads'), true);
   const staging = fs.mkdtempSync(`${dir}.initializing-`);
   try {
     for (const name of ['ledger.db', 'ledger.db-wal', 'ledger.db-shm', '.jwt-secret', 'uploads']) {
       if (fs.existsSync(path.join(original, name))) copyPrivate(path.join(original, name), path.join(staging, name));
+    }
+    if (fs.existsSync(path.join(original, 'receipts'))) {
+      // A picture set aside by a deletion that stopped before it committed comes along under its own name
+      // only while the copied database still has its receipt: a committed deletion is not brought back, and a
+      // copy that dropped a still-owned picture would lose the only bytes.
+      const Database = createRequire(path.join(checkout, 'packages/server/package.json'))('better-sqlite3');
+      const db = new Database(path.join(staging, 'ledger.db'), { readonly: true, fileMustExist: true });
+      try {
+        copyReceiptFiles(path.join(original, 'receipts'), path.join(staging, 'receipts'));
+        copySetAside(path.join(original, 'receipts'), path.join(staging, 'receipts'), referencedPictures(db));
+      } catch (error) { fail(error.message); }
+      finally { db.close(); }
     }
     fs.renameSync(staging, dir);
   } finally { fs.rmSync(staging, { recursive: true, force: true }); }
@@ -121,18 +135,50 @@ function prepareBuild() {
     execFileSync('npm', args, { cwd: checkout, env: { PATH: process.env.PATH, HOME: os.homedir() }, stdio: 'inherit' });
   }
 }
+// Receipt files are named by their content and never change, so the backup is a mirror that only
+// adds what is missing; a receipt the person later deletes stays in the backup.
+function mirrorReceipts(only, seen) {
+  const from = path.join(dir, 'receipts');
+  if (!fs.existsSync(from)) return 0;
+  try { return mirrorReceiptFiles(from, path.join(backups, 'receipts'), only, seen); }
+  catch (error) { fail(error.message); }
+}
 async function backup() {
   assertPlain(database);
+  const generation = restoreGeneration(database);
+  try { assertRestoreFinished(database); } catch (error) { fail(error.message); }
   fs.mkdirSync(backups, { recursive: true, mode: 0o700 });
   assertPlain(backups, true);
   const target = path.join(backups, `ledger-${new Date().toISOString().replaceAll(':', '-')}-${process.pid}.db`);
   const Database = createRequire(path.join(checkout, 'packages/server/package.json'))('better-sqlite3');
   const db = new Database(database, { readonly: true, fileMustExist: true });
-  try { await db.backup(`${target}.partial`); fs.renameSync(`${target}.partial`, target); }
-  finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
+  // Pictures once before the snapshot (one deleted meanwhile is still kept) and once after (new ones).
+  // Only pictures a receipt refers to are copied. A picture the snapshot refers to that this backup
+  // could not copy and that was not already missing was removed while it ran: no backup is saved then.
+  const seen = new Set();
+  const missing = new Set(missingPictures(db, path.join(dir, 'receipts')));
+  let receipts = mirrorReceipts(new Set(referencedPictures(db)), seen);
+  try {
+    await db.backup(`${target}.partial`);
+    if (process.env.LEDGER_LIVE_TEST_PAUSE) { // tests only: wait here, with the snapshot taken, until `<file>.go` exists
+      fs.writeFileSync(process.env.LEDGER_LIVE_TEST_PAUSE, 'snapshotted');
+      while (!fs.existsSync(`${process.env.LEDGER_LIVE_TEST_PAUSE}.go`)) await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    // The snapshot only appears, and older ones are only dropped, once the pictures are safe too.
+    const copied = new Database(`${target}.partial`, { readonly: true });
+    try {
+      receipts += mirrorReceipts(new Set([...referencedPictures(copied), ...referencedPictures(db)]), seen);
+      const { incomplete, absent } = pictureShortfall(copied, path.join(dir, 'receipts'), path.join(backups, 'receipts'), { missing, seen });
+      if (incomplete.length) fail(`The receipt pictures were not fully backed up (${incomplete.length} missing); no backup was saved.`);
+      if (absent.length) console.log(`Note: ${absent.length} receipt picture file(s) were already missing, so they are not in this backup.`);
+    } finally { copied.close(); }
+    try { assertRestoreFinished(database, generation); } catch (error) { fail(error.message); } // a restore that began during the backup, even one finished since
+    fs.renameSync(`${target}.partial`, target);
+  } finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
   const files = fs.readdirSync(backups).filter(name => /^ledger-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-\d+\.db$/.test(name)).sort().reverse();
   for (const name of files.slice(30)) fs.unlinkSync(path.join(backups, name));
   console.log('Pre-start backup saved (newest 30 retained).');
+  if (receipts) console.log(`Receipt files backed up (${receipts} new).`);
   return target;
 }
 async function stop(state) {
@@ -163,6 +209,7 @@ async function start(state, prepared = false) {
   }
   assertPlain(path.join(dir, '.jwt-secret'));
   assertPlain(path.join(dir, 'uploads'), true);
+  if (fs.existsSync(path.join(dir, 'receipts'))) assertPlain(path.join(dir, 'receipts'), true);
   const tokenPath = path.join(path.dirname(dir), 'logodev-token/token.txt');
   const token = fs.existsSync(tokenPath) ? fs.readFileSync(tokenPath, 'utf8').trim() : '';
   const logPath = path.join(dir, 'server.log');

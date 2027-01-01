@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { sqlite } from '../db/index.js';
 import { requirePermission } from '../middleware/permissions.js';
+import { reviewTakenOver } from '../services/receiptMatch.js';
 import { flagReview, resolveReview, assignReview, setReviewNote, reopenReview, isUncategorized, isUncategorizedSql } from '../services/reviews.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
 import { POSSIBLE_REFUND_REASON, answered as answeredRefund, refundQuestionInvalid } from '../services/refundPairing.js';
@@ -121,13 +122,16 @@ router.get('/', (req: Request, res: Response) => {
   }
 });
 
-// GET /api/reviews/count → { open, assignedToMe, unassigned }
+// GET /api/reviews/count → { open, assignedToMe, unassigned, receiptLooks }
+// `receiptLooks` is separate from the three Review-item counts: it counts automatic receipt matches awaiting Looks right or Undo,
+// each of which may or may not have a Review item of its own.
 router.get('/count', (req: Request, res: Response) => {
   try {
     const open = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open'").get() as { n: number }).n;
     const assignedToMe = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open' AND assignee_id = ?").get(req.user!.userId) as { n: number }).n;
     const unassigned = (sqlite.prepare("SELECT COUNT(*) AS n FROM transaction_reviews WHERE status='open' AND assignee_id IS NULL").get() as { n: number }).n;
-    res.json({ data: { open, assignedToMe, unassigned } });
+    const receiptLooks = (sqlite.prepare("SELECT COUNT(*) AS n FROM receipt_matches WHERE matched_by = 'auto'").get() as { n: number }).n;
+    res.json({ data: { open, assignedToMe, unassigned, receiptLooks } });
   } catch (err) {
     console.error('GET /reviews/count error:', err);
     res.status(500).json({ error: 'Failed to count reviews' });
@@ -166,6 +170,7 @@ router.post('/flag', requirePermission('transactions.edit'), (req: Request, res:
     if (!txn) return res.status(404).json({ error: 'Transaction not found' });
     if (assigneeId != null && !sqlite.prepare('SELECT 1 FROM users WHERE id = ? AND is_active = 1').get(assigneeId)) return res.status(400).json({ error: 'assigneeId is not an active user' });
     sqlite.transaction(() => {
+      reviewTakenOver(sqlite, transactionId);
       // A user-created review with no explicit assignee goes to the creator.
       flagReview(sqlite, { txnId: transactionId, reason: 'manual', flaggedBy: req.user!.userId, assigneeId: assigneeId ?? req.user!.userId, note: note ?? null });
     })();
@@ -222,6 +227,7 @@ router.patch('/:transactionId', requirePermission('transactions.edit'), (req: Re
     if (status === 'resolved' && isUncategorized(sqlite, txnId)) return res.status(400).json({ error: NEEDS_CATEGORY_ONE });
 
     sqlite.transaction(() => {
+      reviewTakenOver(sqlite, txnId);
       if (status === 'resolved' && existing.status === 'open') recordConfirmation(txnId, req.user!.userId);
       if (status === 'resolved') resolveReview(sqlite, { txnId, resolvedBy: req.user!.userId });
       else if (status === 'open') reopenReview(sqlite, txnId);
