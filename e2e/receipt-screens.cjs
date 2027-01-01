@@ -169,7 +169,8 @@ async function main() {
 
     // ── Settings
     await page.goto(`${url}/settings?panel=receipts`);
-    await page.getByText('Built-in reader').waitFor();
+    // Exact: the Local AI model row also names the built-in reader.
+    await page.getByText('Built-in reader', { exact: true }).waitFor();
     await sizes(() => shot('settings-receipts'));
 
     // ── The limited member can edit transactions, so the entry is there
