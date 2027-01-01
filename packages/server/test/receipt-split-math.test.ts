@@ -191,7 +191,7 @@ describe('added-tip oracle: cents-level check of the split, with and without a t
     expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, cardCharge: 22, lines }), 20)).toBeNull();
   });
 
-  it('refuses an added cent when the receipt has no tip line, and a written tip that is not the excess', () => {
+  it('refuses a 5 cent excess when the receipt has no tip line, and a 50 cent excess over a written 1 cent tip', () => {
     expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: null, cardCharge: 12, lines }), 12.05)).toBeNull();
     expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0.01, cardCharge: 12, lines }), 12.5)).toBeNull();
   });
@@ -223,21 +223,49 @@ describe('one-cent tips with no card payment printed', () => {
 });
 
 describe('exact half cents: receipt-local integer allocation, half up, leftover to the largest category then the lowest id', () => {
-  // A reference that divides with remainders instead of scaling a float: q = floor(pool*w/sum), and the share rounds up when
-  // twice the remainder reaches the sum.
-  const reference = (pool: number, w: number[], keys: number[]): number[] => {
+  // References that divide with remainders instead of scaling a float: q = floor(pool*w/sum), and a share rounds up when twice the
+  // remainder reaches the sum. `halfUp` is the approved rule (leftover to the largest weight, the lowest key on a tie);
+  // `valid` says whether it left every share nonnegative and within a cent of its exact proportion.
+  const halfUp = (pool: number, w: number[], keys: number[]): number[] => {
     const sum = w.reduce((a, b) => a + b, 0);
     const out = w.map((x) => { const q = Math.floor((pool * x) / sum); return 2 * (pool * x - q * sum) >= sum ? q + 1 : q; });
     const order = w.map((x, k) => k).sort((a, b) => w[b] - w[a] || keys[a] - keys[b]);
     out[order[0]] += pool - out.reduce((a, b) => a + b, 0);
     return out;
   };
+  const valid = (pool: number, w: number[], out: number[]): boolean => {
+    const sum = w.reduce((a, b) => a + b, 0);
+    return out.every((o, k) => (pool < 0 || o >= 0) && Math.abs(o * sum - pool * w[k]) < sum);
+  };
+  const weightSets = [[1500, 1500], [700, 1500], [500, 1500], [1850, 1850], [105, 165], [1550, 310], [1000, 1000, 1000], [333, 333, 334], [500, 500, 500, 500], [5, 5, 240], [105, 165, 5], [105, 165, 10, 10, 10]];
 
-  it('agrees with the remainder reference for every pool of 0 to 300 cents over mixed and equal weights', () => {
-    for (const w of [[1500, 1500], [700, 1500], [500, 1500], [1850, 1850], [1550, 310], [1000, 1000, 1000], [333, 333, 334]]) {
+  it('keeps the approved half-up, leftover-to-largest result for every pool of 0 to 300 cents wherever that result is valid', () => {
+    let kept = 0;
+    for (const w of weightSets) {
       const keys = w.map((x, k) => k + 1);
-      for (let pool = 0; pool <= 300; pool++) expect(allocateCents(pool, w, keys)).toEqual(reference(pool, w, keys));
+      for (let pool = 0; pool <= 300; pool++) {
+        const out = allocateCents(pool, w, keys);
+        const approved = halfUp(pool, w, keys);
+        if (valid(pool, w, approved)) { expect(out).toEqual(approved); kept++; }
+      }
     }
+    expect(kept).toBeGreaterThan(3000);
+  });
+
+  it('always sums to the pool and stays nonnegative and within a cent of the exact proportion, including where the approved result is not', () => {
+    for (const w of weightSets) {
+      const keys = w.map((x, k) => k + 1);
+      for (let pool = -3; pool <= 300; pool++) {
+        const out = allocateCents(pool, w, keys);
+        expect(out.reduce((a, b) => a + b, 0)).toBe(pool);
+        expect(valid(pool, w, out)).toBe(true);
+      }
+    }
+  });
+
+  it('spreads 2 cents over four equal categories as 1, 1, 0, 0, not -1, 1, 1, 1, and 25 cents over 5, 5 and 240 as 1, 0, 24', () => {
+    expect(allocateCents(2, [500, 500, 500, 500], [1, 2, 3, 4])).toEqual([1, 1, 0, 0]);
+    expect(allocateCents(25, [5, 5, 240], [1, 2, 3])).toEqual([1, 0, 24]);
   });
 
   it('rounds the exact half cent up and puts the cent it overshoots on the lowest id of two equal categories: 3 cents over $15 and $15', () => {
@@ -253,6 +281,26 @@ describe('exact half cents: receipt-local integer allocation, half up, leftover 
 
   it('splits a 3 cent added tip over two equal categories the same way', () => {
     expect(splitOf(db, receipt(db, { total: 30, subtotal: 30, tax: 0, tip: 0, cardCharge: 30, lines: two }), 30.03)).toEqual([[SUPPLIES, 15.01], [GROCERIES, 15.02]]);
+  });
+
+  it('splits the reproduced $1.05 and $1.65 taxed items with 9 cents of tax, total $2.79, as 1.09 and 1.70 with or without a card payment', () => {
+    const items: Line[] = [{ d: 'A', amount: 1.05, taxed: true, category: SUPPLIES }, { d: 'B', amount: 1.65, taxed: true, category: GROCERIES }];
+    for (const card of [null, 2.79]) for (const total of [2.79, null]) {
+      expect(splitOf(db, receipt(db, { total, subtotal: 2.7, tax: 0.09, cardCharge: card, lines: items }), 2.79)).toEqual([[SUPPLIES, 1.09], [GROCERIES, 1.7]]);
+    }
+  });
+
+  it('splits 2 cents of tax over four $0.05 taxed categories as 0.06, 0.06, 0.05, 0.05, not 0.04, 0.06, 0.06, 0.06', () => {
+    const four = [1, 2, 3, 4].map((n): SplitItem & { categoryId: number } => ({ rowId: n, description: `ITEM ${n}`, quantity: 1, net: 0.05, taxed: true, categoryId: n, categorySource: 'typed' }));
+    const out = computeParts(0.22, { items: four, couponsC: 0, lateFeesC: 0 }, { total: 0.22, subtotal: 0.2, tax: 0.02, tip: null }, 'taxed')!;
+    expect(out.map((p) => p.amount)).toEqual([0.06, 0.06, 0.05, 0.05]);
+    expect(sum(out.map((p) => p.amount))).toBe(0.22);
+  });
+
+  it('splits 25 cents of tax over $0.05, $0.05 and $2.40 taxed categories as 0.06, 0.05 and 2.64, keeping each part within a cent of its proportion', () => {
+    const three = [0.05, 0.05, 2.4].map((net, k): SplitItem & { categoryId: number } => ({ rowId: k, description: `ITEM ${k}`, quantity: 1, net, taxed: true, categoryId: k + 1, categorySource: 'typed' }));
+    const out = computeParts(2.75, { items: three, couponsC: 0, lateFeesC: 0 }, { total: 2.75, subtotal: 2.5, tax: 0.25, tip: null }, 'taxed')!;
+    expect(out.map((p) => p.amount)).toEqual([0.06, 0.05, 2.64]);
   });
 
   it('splits a $20.01 part payment of a $30 bill over two equal categories as 10.00 and 10.01', () => {

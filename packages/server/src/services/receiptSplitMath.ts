@@ -43,15 +43,27 @@ const cents = (n: number): number => Math.round(n * 100);
  * that leaves over or short go to the largest weight, the lowest key on a tie. Floats are avoided because an exact half cent
  * (for example 3 cents over two equal weights) can land just under .5 and round down. Receipt-local on purpose: the shared
  * Amazon allocator rounds through floats and is left as it is.
+ * When many shares sit on a half cent, that residual can push the largest share a cent or more away from its exact proportion, even below zero
+ * (2 cents over four equal weights, or 25 cents over 5, 5 and 240). Only then the shares are redone by largest remainder:
+ * each rounds down and the cents left go one apiece to the biggest remainders, the larger weight and then the lowest key on a tie.
  */
 export function allocateCents(poolC: number, weightsC: number[], keys: number[]): number[] {
   const sumW = weightsC.reduce((a, b) => a + b, 0);
   if (sumW <= 0) return weightsC.map(() => 0);
   const out = weightsC.map((w) => Math.floor((2 * poolC * w + sumW) / (2 * sumW)));
-  let big = 0;
-  for (let k = 1; k < weightsC.length; k++) if (weightsC[k] > weightsC[big] || (weightsC[k] === weightsC[big] && keys[k] < keys[big])) big = k;
-  out[big] += poolC - out.reduce((a, b) => a + b, 0);
-  return out;
+  const order = weightsC.map((_, k) => k).sort((a, b) => weightsC[b] - weightsC[a] || keys[a] - keys[b]);
+  const big = order[0];
+  const left = poolC - out.reduce((a, b) => a + b, 0);
+  const bigC = out[big] + left;
+  if (Math.abs(bigC * sumW - poolC * weightsC[big]) < sumW) {
+    out[big] = bigC;
+    return out;
+  }
+  const floors = weightsC.map((w) => Math.floor((poolC * w) / sumW));
+  const remainder = weightsC.map((w, k) => poolC * w - floors[k] * sumW);
+  const next = order.slice().sort((a, b) => remainder[b] - remainder[a]);
+  for (let n = poolC - floors.reduce((a, b) => a + b, 0), k = 0; n > 0; n--, k++) floors[next[k]] += 1;
+  return floors;
 }
 
 /**
