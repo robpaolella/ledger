@@ -14,9 +14,10 @@ function stub(response: Response) {
 }
 
 describe('fetchReceiptPicture', () => {
-  it('asks the signed-in picture route with the bearer token and returns a viewable URL', async () => {
+  // The type lets the screen draw a PDF, which has no preview picture, as a PDF tile instead of a broken image.
+  it('asks the signed-in picture route with the bearer token and returns a viewable URL and its type', async () => {
     const fetchMock = stub(new Response(new Blob(['x'], { type: 'image/jpeg' }), { status: 200 }));
-    expect(await fetchReceiptPicture(12, 34)).toEqual({ ok: true, url: 'blob:picture-1' });
+    expect(await fetchReceiptPicture(12, 34)).toEqual({ ok: true, url: 'blob:picture-1', type: 'image/jpeg' });
     expect(fetchMock).toHaveBeenCalledWith('/api/receipts/12/files/34?size=preview', { headers: { Authorization: 'Bearer abc.def' } });
   });
 
@@ -32,7 +33,7 @@ describe('fetchReceiptPicture', () => {
 
   it('releases the object URL it made', () => {
     stub(new Response('x'));
-    releaseReceiptPicture({ ok: true, url: 'blob:picture-1' });
+    releaseReceiptPicture({ ok: true, url: 'blob:picture-1', type: 'image/jpeg' });
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:picture-1');
   });
 });
