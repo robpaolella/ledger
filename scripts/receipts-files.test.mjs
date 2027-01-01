@@ -88,6 +88,9 @@ test('backup captures rows still in the WAL, then restore brings database and pi
   assert.equal(restored.status, 0, restored.stderr + restored.stdout);
   assert.match(restored.stdout, /Database restored/);
   assert.match(restored.stdout, /Receipt files restored .*\(1 new\)/);
+  // Read before anything opens the restored database: the staged copy was opened read-only, which leaves a log and an index beside it.
+  assert.deepEqual(fs.readdirSync(data).sort(), ['ledger.db', 'ledger.db.owner-lock', 'ledger.db.restore-count', 'receipts'],
+    'the restore leaves only the database, its pictures and the shared lock and restore count in the data folder');
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['one', 'two']);
   assert.equal(fs.readFileSync(path.join(data, 'receipts', 'dd', `${hash('d')}.jpg`), 'utf8'), 'picture');
   const saved = fs.readdirSync(path.join(dir, 'backups')).find(n => n.startsWith('ledger-pre-restore-'));

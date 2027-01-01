@@ -334,7 +334,8 @@ async function restore(file) {
     }
     if (held.placeholder && !published) for (const side of ['', '-journal']) fs.rmSync(`${database}${side}`, { force: true });
     for (const to of previous) fs.rmSync(to, { force: true });
-    fs.rmSync(staged, { force: true });
+    // Reading the staged copy read-only leaves an empty log and an index beside it; every page is in the copy itself.
+    for (const side of ['', '-wal', '-shm', '-journal']) fs.rmSync(`${staged}${side}`, { force: true });
     // The marker stays while a swap is unresolved, and an earlier restore's marker stays until a swap has completed here.
     release(unresolved || (existed && !published));
   }
