@@ -60,7 +60,7 @@ export default function TransactionReceipt({ transactionId, charge, canEdit }: {
 
   const act = async (fn: () => Promise<unknown>, done: string) => {
     setBusy(true);
-    try { await fn(); notifyReceiptsChanged(); addToast(done); await load(); }
+    try { await fn(); notifyReceiptsChanged(); addToast(done); }
     catch (e) { addToast(e instanceof ApiError ? e.message : 'That did not work. Try again.', 'error'); }
     finally { setBusy(false); }
   };

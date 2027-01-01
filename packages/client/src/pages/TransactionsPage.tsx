@@ -2524,7 +2524,9 @@ export default function TransactionsPage() {
                       placeholder="Add notes to this transaction…"
                       className="w-full min-h-[76px] resize-y p-3 rounded-[11px] bg-surface-2 border border-line text-content text-sm outline-none mb-8" />
 
-                    <TransactionReceipt transactionId={detail.id} canEdit={canEdit}
+                    {/* One Receipt section per transaction: opening the paired purchase or refund starts a fresh one,
+                        so the previous charge's receipt and its Unmatch never show while the new one loads. */}
+                    <TransactionReceipt key={detail.id} transactionId={detail.id} canEdit={canEdit}
                       charge={[detail.date, detail.amount, detail.account.id, detail.description, detail.merchant?.name ?? ''].join('|')} />
 
                     {/* Review task */}
