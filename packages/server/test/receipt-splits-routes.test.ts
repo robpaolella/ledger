@@ -596,15 +596,21 @@ describe('a charge the receipt does not explain', () => {
     expect(legs(t)).toEqual([]);
     expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: earlier ? groceries : null });
   });
-  // A 26.00 bill holding a 3.00 tip does not explain a 29.00 charge: the tender reads as bill plus tip, but the lines cannot count the tip twice.
+  // The balanced bill of receipt-splits.test.ts: 5.00 + 15.00 + a 1.00 fee = 21.00, 2.00 tax, and a 26.00 total that already holds the 3.00 tip.
+  const tipBill = () => {
+    const r = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }, { d: 'SERVICE FEE', amount: 1 }]);
+    sqlite.prepare('UPDATE receipts SET subtotal = 21, total = 26, tip = 3, card_charge = 26 WHERE id = ?').run(r);
+    return r;
+  };
   it.each([
     ['switch off, nothing on the charge', '0', null],
     ['switch off, a person\'s category on the charge', '0', 'category'],
     ['switch on, a person\'s category on the charge', '1', 'category'],
-  ])('lists a receipt whose tender reads as bill plus tip but whose lines cannot account for the charge under Needs you with %s, and writes nothing', async (_name, auto, earlier) => {
+  ])('lists a 26.00 bill holding its 3.00 tip matched to a 29.00 charge under Needs you with %s, and writes nothing', async (_name, auto, earlier) => {
     sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(auto);
-    const r = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }]);
-    sqlite.prepare('UPDATE receipts SET subtotal = 20, total = 26, tip = 3, card_charge = 26 WHERE id = ?').run(r);
+    const r = tipBill();
+    expect(sqlite.prepare("SELECT subtotal, total, tip, card_charge AS card FROM receipts WHERE id = ?").get(r)).toEqual({ subtotal: 21, total: 26, tip: 3, card: 26 });
+    expect(sqlite.prepare("SELECT amount FROM receipt_items WHERE receipt_id = ? AND description = 'SERVICE FEE'").get(r)).toEqual({ amount: 1 });
     const t = charge(29, earlier ? groceries : null);
     await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -612,6 +618,34 @@ describe('a charge the receipt does not explain', () => {
     expect((await call('editor', 'POST', `/api/receipts/${r}/split`, { replace: true })).status).toBe(409);
     expect(legs(t)).toEqual([]);
     expect(sqlite.prepare('SELECT category_id AS c FROM transactions WHERE id = ?').get(t)).toEqual({ c: earlier ? groceries : null });
+  });
+  it('keeps the same 26.00 bill matched to a 26.00 charge in Matched, and splits it once the switch is on', async () => {
+    sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
+    const r = tipBill();
+    const t = charge(26, groceries);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    expect(await inbox(r)).toEqual({ list: ['matched', null], detail: ['matched', null] });
+    expect((await call('editor', 'GET', `/api/receipts/${r}`)).body.data.split.state).toBe('handled');
+  });
+  // The bill balances (tender agrees, items plus tax equal the charge) but taxed-only sharing of the tax and coupon gives the 5.00 item a negative part.
+  it('keeps a balanced bill whose approved tax and coupon shares leave a negative part under Needs you with the switch on, writing nothing', async () => {
+    sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', '1') ON CONFLICT(key) DO UPDATE SET value = '1'").run();
+    const r = receipt([{ d: 'DEODORANT', amount: 5, category: supplies }, { d: 'GROCERIES BAG', amount: 15, category: groceries }, { d: 'ORDER COUPON', amount: -6 }]);
+    sqlite.prepare('UPDATE receipts SET subtotal = 14, total = 14.5, tax = 0.5, card_charge = 14.5 WHERE id = ?').run(r);
+    sqlite.prepare("UPDATE receipt_items SET taxed = CASE description WHEN 'DEODORANT' THEN 1 WHEN 'GROCERIES BAG' THEN 0 ELSE NULL END WHERE receipt_id = ?").run(r);
+    const t = charge(14.5);
+    await call('editor', 'POST', `/api/receipts/${r}/match`, { transactionId: t });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await call('editor', 'GET', `/api/receipts/${r}`)).body.data.split.state).toBe('unreconciled');
+    expect(await inbox(r)).toEqual({ list: ['needs', 'split_differs'], detail: ['needs', 'split_differs'] });
+    expect(legs(t)).toEqual([]);
+  });
+  it('keeps a receipt that states no amount and has no items in Matched when a person attaches it', async () => {
+    const blank = Number(sqlite.prepare("INSERT INTO receipts (state, read_status, store_name, purchase_date, tender) VALUES ('open', 'read', 'Sample Mart', '2026-12-18', 'card')").run().lastInsertRowid);
+    const t = charge(22);
+    await call('editor', 'POST', `/api/receipts/${blank}/match`, { transactionId: t });
+    expect(await inbox(blank)).toEqual({ list: ['matched', null], detail: ['matched', null] });
+    expect(legs(t)).toEqual([]);
   });
   it('lists a receipt whose tender is wrong under Needs you after its items are cleared, and not one that only lost its items', async () => {
     sqlite.prepare("INSERT INTO app_config (key, value) VALUES ('receipts.split_auto', '0') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
