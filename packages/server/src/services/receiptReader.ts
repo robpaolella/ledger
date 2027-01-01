@@ -7,7 +7,7 @@ import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
 import { failClosedTender } from './receiptPaymentGuard.js';
-import { parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
+import { FEE_LINE_RE, parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
 
@@ -105,6 +105,41 @@ export interface ReaderDeps {
 
 const FIELD_NAMES = ['storeName', 'purchaseDate', 'total', 'subtotal', 'tax', 'tip', 'cardCharge', 'cardLastFour'] as const;
 
+const lineKey = (line: string): string => line.trim().replace(/\s+/g, ' ').toLowerCase();
+/** How many lines at the start of a page repeat the end of the page before it (a long receipt's overlap is two lines; at least one line of the page is always new). */
+function overlapLength(previous: string[], page: string[]): number {
+  for (let n = Math.min(6, previous.length, page.length - 1); n >= 2; n--) {
+    if (previous.slice(-n).every((line, k) => lineKey(line) === lineKey(page[k]))) return n;
+  }
+  return 0;
+}
+/** A fee on a picture after the subtotal's is printed below the subtotal. */
+const markLateFees = (items: ParsedItem[]): ParsedItem[] => items.map((it) => (it.amount > 0 && FEE_LINE_RE.test(it.description) ? { ...it, afterSubtotal: true } : it));
+/** The model reads a page whole, including the lines the page before already showed, and may reword them (MILK as WHOLE MILK). Same-name, same-price lines are paired one to one first, so reply order
+ * never decides which of two same-priced items is the repeat. A repeated line left over takes a reworded line at its price that shares a word naming the item (a word every fee shares does not name it,
+ * so a different fee stays); when several could be it, all of them are left out, so the receipt falls short for a person to settle rather than saving a repeat as a purchase. */
+function withoutOverlap(items: ParsedItem[], repeated: ParsedItem[]): ParsedItem[] {
+  const words = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const GENERIC = new Set(['fee', 'charge', 'tax', 'tip', 'total', 'subtotal', 'deposit']);
+  const atPrice = (a: ParsedItem, b: ParsedItem): boolean => Math.abs(a.amount - b.amount) <= 0.005;
+  const sameName = (a: string, b: string): boolean => words(a).join(' ') === words(b).join(' ');
+  const sharesName = (a: string, b: string): boolean => {
+    const named = new Set(words(a).filter((w) => w.length >= 3 && !GENERIC.has(w)));
+    return words(b).some((w) => named.has(w));
+  };
+  const rest = [...items];
+  const unpaired: ParsedItem[] = [];
+  for (const line of repeated) {
+    const at = rest.findIndex((it) => atPrice(it, line) && sameName(it.description, line.description));
+    if (at >= 0) rest.splice(at, 1); else unpaired.push(line);
+  }
+  for (const line of unpaired) {
+    const likely = rest.filter((it) => atPrice(it, line) && sharesName(it.description, line.description));
+    for (const it of likely) rest.splice(rest.indexOf(it), 1);
+  }
+  return rest;
+}
+
 /** Read one receipt now; never throws (a failure is recorded on the receipt). */
 export async function readReceipt(sqlite: Database.Database, receiptId: number, deps: ReaderDeps = {}): Promise<void> {
   const set = (status: string, error: string | null = null, reader: string | null = null) =>
@@ -122,14 +157,17 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
 
     // Pictures are read from disk again when the model needs them, so a long receipt never holds all its pages in memory.
     const texts: string[] = [];
-    const scans: { file: string; text: string; items: ParsedItem[]; image: boolean }[] = [];
+    const scans: { file: string; text: string; items: ParsedItem[]; image: boolean; overlap: ParsedItem[]; repeated: number }[] = [];
     let source: FieldSource = 'builtin';
+    // The first picture that printed the subtotal, and the last lines of the page before, for the overlap a long receipt's pictures repeat.
+    let subtotalPage: number | null = null;
+    let previousLines: string[] = [];
     for (const f of files) {
       const file = openReceiptFile(f.sha256, f.kind, 'original', false);
       if (!file) continue;
       const bytes = fs.readFileSync(file);
       // A page that fails to read still goes to the model, which may read it.
-      const scan = { file, text: '', items: [] as ParsedItem[], image: f.kind !== 'pdf' };
+      const scan = { file, text: '', items: [] as ParsedItem[], image: f.kind !== 'pdf', overlap: [] as ParsedItem[], repeated: 0 };
       scans.push(scan);
       try {
         if (f.kind === 'pdf') {
@@ -138,8 +176,22 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         } else {
           scan.text = await withinPageTimeout((job) => ocr(bytes, job), ms);
         }
+        // A long receipt is photographed in overlapping parts that repeat their joining lines: those lines are the receipt's once.
+        const lines = scan.text.split('\n').filter((l) => l.trim());
+        const repeated = overlapLength(previousLines, lines);
+        previousLines = lines;
+        // The picture is parsed whole and only the repeated lines' items are dropped: a repeated TOTAL or card line still marks where the items end, so a card slip below it never reads as items.
+        let page = parseReceiptText(scan.text);
+        if (repeated) {
+          scan.repeated = repeated;
+          scan.overlap = parseReceiptText(lines.slice(0, repeated).join('\n')).items;
+          scan.text = lines.slice(repeated).join('\n');
+          page = { ...page, items: page.items.slice(scan.overlap.length) };
+        }
         texts.push(scan.text);
-        scan.items = parseReceiptText(scan.text).items;
+        // The subtotal splits the whole receipt, not one picture: a fee on a later picture than the subtotal is printed below it.
+        scan.items = subtotalPage !== null ? markLateFees(page.items) : page.items;
+        if (page.subtotal !== null && subtotalPage === null) subtotalPage = scans.length - 1;
       } catch (err) {
         console.error(`Receipt ${receiptId} page ${f.page}: reading failed:`, err instanceof Error ? err.message : err);
       }
@@ -166,13 +218,16 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       for (const name of FIELD_NAMES) {
         if (parsed[name] === null && aiFields[name] === undefined && ai[name] !== undefined && ai[name] !== null) aiFields[name] = ai[name];
       }
-      if (ai.items?.length) aiPages.set(index, ai.items);
+      const recovered = withoutOverlap(ai.items ?? [], scans[index].overlap);
+      // Only a picture after the one holding the subtotal is known to print below it; one that may hold the subtotal itself is left unmarked.
+      if (recovered.length) aiPages.set(index, subtotalPage !== null && index > subtotalPage ? markLateFees(recovered) : recovered);
       return true;
     };
     const known = (name: 'total' | 'subtotal' | 'tax' | 'tip'): number | null => (parsed[name] ?? (aiFields[name] as number | undefined) ?? null);
     const askedPages = new Set<number>();
     for (let i = 0; vision && i < scans.length; i++) {
-      const needItems = !typedItems && scans[i].items.length === 0;
+      // A picture whose lines were all repeats of the one before, items or not, is not a blank one.
+      const needItems = !typedItems && scans[i].items.length === 0 && scans[i].repeated === 0;
       if ((needItems || known('total') === null) && await askModel(i)) askedPages.add(i);
     }
     // Whether the item lines add up to what the receipt itself says: true, false, or null when it
@@ -184,7 +239,9 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       if (!items.length) return null;
       const sum = items.reduce((acc, it) => acc + it.amount, 0);
       const reference = subtotal ?? (total !== null && tax !== null ? total - tax - (known('tip') ?? 0) : null);
-      if (reference !== null) return Math.abs(sum - reference) <= 0.02;
+      // The subtotal counts the lines printed above it; a fee printed below it is on the bill, not in the subtotal.
+      const aboveSubtotal = sum - items.filter((it) => it.afterSubtotal).reduce((acc, it) => acc + it.amount, 0);
+      if (reference !== null) return Math.abs((subtotal !== null ? aboveSubtotal : sum) - reference) <= 0.02;
       return total !== null && Math.abs(sum - (total - (known('tip') ?? 0))) <= 0.02 ? true : null;
     };
     // Lines the model read are marked, and only ever added: a built-in line keeps its words,
@@ -228,17 +285,29 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       return out;
     };
     // Pages the built-in reader gave nothing for take the model's lines; the rest keep their own.
-    const base = scans.flatMap((scan, i) => (scan.items.length ? scan.items : fromModel(aiPages.get(i)?.map((it) => ({ ...it })) ?? [])));
+    const baseOf = (itemsOf: (scan: (typeof scans)[number]) => ParsedItem[]) => scans.flatMap((scan, i) => (itemsOf(scan).length ? itemsOf(scan) : fromModel(aiPages.get(i)?.map((it) => ({ ...it })) ?? [])));
+    // Lines a picture repeats from the one before are the receipt's once. A subtotal or item count that fits the repeated lines too does not show they were bought twice (an unread item fits as well),
+    // so they are not restored on that evidence: the model may read them again below, and a receipt still short stays with a person.
+    const base = baseOf((scan) => scan.items);
+    // The lines can match the subtotal and still leave the bill short: a fee printed below the subtotal that no line explains (or a line the subtotal hides) shows as a total the lines, tax and tip do not reach.
+    const billShort = (list: ParsedItem[]): boolean => {
+      const total = known('total');
+      const tax = known('tax');
+      if (total === null || tax === null || !list.length) return false;
+      const sum = list.reduce((acc, it) => acc + it.amount, 0) + tax;
+      const tip = known('tip');
+      return Math.abs(sum - total) > 0.02 && (tip === null || Math.abs(sum + tip - total) > 0.02);
+    };
     let items = base;
     let itemsNote: string | null = null;
-    if (!typedItems && addsUp(base) !== true) {
+    if (!typedItems && (addsUp(base) !== true || billShort(base))) {
       // The lines do not add up, or the receipt prints too little to tell: the model also reads the
       // pages that did give lines, and what it finds extra is kept only if that makes the receipt add up.
       for (let i = 0; vision && i < scans.length; i++) {
-        if (!askedPages.has(i) && scans[i].items.length) await askModel(i);
+        if (!askedPages.has(i) && (scans[i].items.length || scans[i].repeated)) await askModel(i);
       }
       const merged = scans.flatMap((scan, i) => mergePage(scan.items, aiPages.get(i) ?? []));
-      if (addsUp(merged) === true) items = merged;
+      if (addsUp(merged) === true && (!billShort(base) || !billShort(merged))) items = merged;
       else if (addsUp(base) === false) itemsNote = 'Some item lines may be missing: they do not add up to the receipt subtotal.';
       else if (known('total') !== null && base.length) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     }

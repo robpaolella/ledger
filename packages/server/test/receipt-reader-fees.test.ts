@@ -1,0 +1,327 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import type Database from 'better-sqlite3';
+import express from 'express';
+import jwt from 'jsonwebtoken';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+// Intent (recut of the receipt reader fixes): a fee printed below the receipt's subtotal is a line of the bill
+// that the subtotal does not include; pictures of one long receipt repeat their joining lines, which count
+// once; and the vision model is asked again only when the lines really fall short. Runs the real routes,
+// real reader and a stand-in model service on a scratch database; data/ is never opened.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-receipt-reader-fees-'));
+process.env.DATABASE_PATH = path.join(scratch, 'test.db');
+process.env.JWT_SECRET = 'receipt-reader-fees-secret';
+
+const FIX = path.join(__dirname, 'fixtures/receipts');
+const fixture = (name: string) => fs.readFileSync(path.join(FIX, name));
+
+let sqlite: Database.Database;
+let server: Server;
+let ollama: Server;
+let base = '';
+let waitForReads: () => Promise<void>;
+let readReceiptNow: typeof import('../src/services/receiptReader.js').readReceipt;
+const tokens: Record<string, string> = {};
+
+type Reply = { status: number; content?: string };
+type Ask = { messages: { content: string; images?: string[] }[] };
+let replies: ((body: Ask) => Reply)[] = [];
+const asked: Ask[] = [];
+
+interface Read {
+  id: number;
+  readError: string | null;
+  items: { description: string; amount: number; afterSubtotal: boolean }[];
+  asked: number;
+}
+
+async function call(who: string, method: string, url: string, body?: unknown): Promise<{ status: number; json: { data?: { receipts: { id: number }[] } } }> {
+  const res = await fetch(base + url, {
+    method,
+    headers: { Authorization: `Bearer ${tokens[who]}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, json: await res.json() };
+}
+
+async function upload(files: { name: string; data: Buffer }[], fields: Record<string, string> = {}) {
+  const form = new FormData();
+  for (const f of files) form.append('files', new Blob([new Uint8Array(f.data)]), f.name);
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
+  const res = await fetch(base + '/api/receipts', { method: 'POST', headers: { Authorization: `Bearer ${tokens.editor}` }, body: form });
+  return (await res.json()) as { data: { receipts: { id: number }[] } };
+}
+
+/** A one-page text PDF holding the given lines. */
+function textPdf(lines: string[]): Buffer {
+  const stream = `BT /F1 11 Tf 12 380 Td 13 TL ${lines.map((l) => `(${l}) Tj T*`).join(' ')} ET`;
+  const objs = [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+    `<</Length ${stream.length}>>\nstream\n${stream}\nendstream`,
+    '<</Type/Font/Subtype/Type1/BaseFont/Courier>>',
+  ];
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out);
+}
+
+const visionRequests = () => asked.filter((b) => b.messages[1]?.images?.length).length;
+
+function stored(id: number): Omit<Read, 'asked'> {
+  const items = sqlite.prepare('SELECT description, amount, after_subtotal AS afterSubtotal FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(id) as { description: string; amount: number; afterSubtotal: number }[];
+  const { readError } = sqlite.prepare('SELECT read_error AS readError FROM receipts WHERE id = ?').get(id) as { readError: string | null };
+  return { id, readError, items: items.map((i) => ({ ...i, afterSubtotal: i.afterSubtotal === 1 })) };
+}
+
+/** Read one receipt whose pictures print the given texts (one per picture, combined into one receipt in page order), with the model's replies for the second read. */
+async function readAs(seed: number, text: string | string[], modelReplies: typeof replies = []): Promise<Read> {
+  const texts = Array.isArray(text) ? text : [text];
+  const pictures = await Promise.all(texts.map(async (_, k) => ({ name: `fees${seed}-${k}.png`, data: await sharp(fixture('target-clean.png')).extend({ top: 40 + seed + 7 * k, background: '#ffffff' }).png().toBuffer() })));
+  const up = await upload(pictures, texts.length > 1 ? { combine: 'true' } : {});
+  const id = up.data.receipts[0].id;
+  await waitForReads();
+  replies = modelReplies;
+  const before = visionRequests();
+  let page = 0;
+  await readReceiptNow(sqlite, id, { ocr: async () => texts[page++] });
+  return { ...stored(id), asked: visionRequests() - before };
+}
+
+const lines = (...l: string[]) => l.join('\n');
+const amounts = (r: Read) => r.items.map((i) => i.amount);
+const withPosition = (r: Read) => r.items.map((i) => [i.amount, i.afterSubtotal]);
+const named = (r: Read) => r.items.map((i) => [i.description, i.amount]);
+const pictureOf = (body: Ask) => body.messages[1].images![0];
+const items = (...list: [string, number][]) => ({ status: 200, content: JSON.stringify({ items: list.map(([description, amount]) => ({ description, amount })) }) });
+
+beforeAll(async () => {
+  ({ sqlite } = await import('../src/db/index.js'));
+  const { runMigrations } = await import('../src/db/migrate.js');
+  runMigrations(sqlite);
+  ({ receiptQueueIdle: waitForReads, readReceipt: readReceiptNow } = await import('../src/services/receiptReader.js'));
+  const { setConfig } = await import('../src/services/appConfig.js');
+  const { authenticate } = await import('../src/middleware/auth.js');
+  const { getJwtSecret } = await import('../src/utils/jwt.js');
+
+  const addUser = sqlite.prepare("INSERT INTO users (username, password_hash, display_name, role) VALUES (?, 'x', ?, ?)");
+  const grant = sqlite.prepare('INSERT INTO user_permissions (user_id, permission, granted) VALUES (?, ?, 1)');
+  for (const [name, role, perms] of [['editor', 'member', ['transactions.edit']], ['admin', 'admin', []]] as [string, string, string[]][]) {
+    const userId = Number(addUser.run(name, name, role).lastInsertRowid);
+    for (const p of perms) grant.run(userId, p);
+    tokens[name] = jwt.sign({ userId, username: name, displayName: name, role }, getJwtSecret(), { expiresIn: '1h' });
+  }
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api', authenticate);
+  app.use('/api/receipts', (await import('../src/routes/receipts.js')).default);
+  app.use((await import('../src/middleware/errorHandler.js')).errorHandler);
+  server = app.listen(0);
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  ollama = http.createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/api/status') { res.end(JSON.stringify({ cloud: { disabled: true, source: 'env' } })); return; }
+    if (req.method === 'GET' && req.url === '/api/tags') { res.end(JSON.stringify({ models: [{ name: 'qwen2.5vl:7b', model: 'qwen2.5vl:7b' }] })); return; }
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = JSON.parse(raw) as Ask;
+      asked.push(body);
+      const reply = (replies.shift() ?? ((): Reply => ({ status: 500 })))(body);
+      res.statusCode = reply.status;
+      res.end(JSON.stringify({ message: { content: reply.content ?? '' } }));
+    });
+  }).listen(0);
+  await new Promise((r) => ollama.once('listening', r));
+  setConfig(sqlite, 'llm.base_url', `http://127.0.0.1:${(ollama.address() as AddressInfo).port}`);
+  expect((await call('admin', 'PUT', '/api/receipts/reader', { visionModel: 'qwen2.5vl:7b' })).status).toBe(200);
+});
+
+afterAll(async () => {
+  server?.close();
+  ollama?.close();
+  const { stopOcrWorker } = await import('../src/services/receiptReader.js');
+  stopOcrWorker();
+  fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+describe('a fee printed below the subtotal', () => {
+  it('is kept as a line marked below the subtotal, and a complete bill reads without a missing-lines warning', async () => {
+    replies = [() => ({ status: 200, content: '{"results":[]}' })];
+    const up = await upload([{ name: 'fee.pdf', data: textPdf(['FEE MART', '12/18/2026 09:10 AM', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 26.00', 'VISA ****4242 26.00'])}]);
+    await waitForReads();
+    const r = stored(up.data.receipts[0].id);
+    expect(r.readError).toBeNull();
+    expect(r.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, true]]);
+  });
+
+  it('on a photo, does not ask the model when fees on both sides of the subtotal complete the bill, and asks when the lines really fall $4 short', async () => {
+    // 20 + 1 above the subtotal make 21, and the 4 below it is on the bill only.
+    const both = await readAs(1, lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 1.00', 'SUBTOTAL 21.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 27.00', 'VISA ****4242 27.00'));
+    expect(amounts(both)).toEqual([5, 15, 1, 4]);
+    expect(both.readError).toBeNull();
+    expect(both.asked).toBe(0);
+    // The lines read are $4 short of the $24 subtotal, and the $4 fee below it must not hide that.
+    const short = await readAs(2, lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'));
+    expect(short.asked).toBeGreaterThan(0);
+    expect(short.readError).toMatch(/may be missing/);
+  });
+
+  it('is below the subtotal when the subtotal ends one picture and the fee starts the next', async () => {
+    const whole = await readAs(3, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 1.00', 'SUBTOTAL 21.00'), lines('SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 27.00', 'VISA ****4242 27.00')]);
+    expect(withPosition(whole)).toEqual([[5, false], [15, false], [1, false], [4, true]]);
+    expect(whole.readError).toBeNull();
+    expect(whole.asked).toBe(0);
+    const short = await readAs(4, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 24.00'), lines('SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00')]);
+    expect(short.asked).toBeGreaterThan(0);
+    expect(short.readError).toMatch(/may be missing/);
+  });
+
+  it('is recovered from the picture that printed it when the model finds it, once, below the subtotal', async () => {
+    const recovered = await readAs(7, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00'), lines('TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')],
+      [() => items(['SERVICE FEE', 4])]);
+    expect(withPosition(recovered)).toEqual([[5, false], [15, false], [4, true]]);
+    expect(recovered.readError).toBeNull();
+    expect(recovered.asked).toBe(1);
+  });
+
+  it('is found by the model on a picture that repeats only SUBTOTAL and TAX, while the card slip never becomes items', async () => {
+    const pictures: string[] = [];
+    const ask = (...list: [string, number][]) => (body: Ask) => { pictures.push(pictureOf(body)); return items(...list); };
+    const repeatOnly = await readAs(1100, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'TAX 2.00'), lines('SUBTOTAL 20.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')],
+      [ask(), ask(['SERVICE FEE', 4])]);
+    expect(pictures).toHaveLength(2);
+    expect(pictures[0]).not.toBe(pictures[1]);
+    expect(repeatOnly.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, true]]);
+    expect(repeatOnly.readError).toBeNull();
+  });
+
+  it('keeps a different fee of the same price as the repeated one, whichever order the model lists them in', async () => {
+    for (const order of [[['SERVICE FEE', 4], ['DELIVERY FEE', 4]], [['DELIVERY FEE', 4], ['SERVICE FEE', 4]]] as [string, number][][]) {
+      const two = await readAs(order[0][0] === 'SERVICE FEE' ? 100 : 200, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'), lines('SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00')],
+        [() => items(), () => ({ status: 200, content: JSON.stringify({ total: 30, items: order.map(([description, amount]) => ({ description, amount })) }) })]);
+      expect(two.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, false], ['DELIVERY FEE', 4, true]]);
+      expect(two.readError).toBeNull();
+    }
+  });
+
+  it('is asked for when a printed total leaves the bill $4 short of lines, tax and a subtotal that look complete, and the new fee is stored once below the subtotal', async () => {
+    const pictures: string[] = [];
+    const lateFee = await readAs(400, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'), lines('SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00')],
+      [(body) => { pictures.push(pictureOf(body)); return items(); }, (body) => { pictures.push(pictureOf(body)); return items(['SERVICE FEE', 4], ['DELIVERY FEE', 4]); }]);
+    expect(pictures).toHaveLength(2);
+    expect(pictures[0]).not.toBe(pictures[1]);
+    expect(lateFee.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['DEODORANT', 5, false], ['GROCERIES BAG', 15, false], ['SERVICE FEE', 4, false], ['DELIVERY FEE', 4, true]]);
+    expect(lateFee.readError).toBeNull();
+  });
+});
+
+describe('pictures of one long receipt that repeat their joining lines', () => {
+  it('count a repeated fee and subtotal once, and keep two separate fees when only one line is shared', async () => {
+    const overlap = await readAs(5, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'), lines('SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')]);
+    expect(withPosition(overlap)).toEqual([[5, false], [15, false], [4, false]]);
+    expect(overlap.readError).toBeNull();
+    expect(overlap.asked).toBe(0);
+    const two = await readAs(6, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00'), lines('SERVICE FEE 4.00', 'SUBTOTAL 28.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00')]);
+    expect(amounts(two)).toEqual([5, 15, 4, 4]);
+    expect(two.readError).toBeNull();
+  });
+
+  it('count lines the model read again on the second picture once', async () => {
+    const recovered = await readAs(8, [lines('FEE MART', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SERVICE FEE 4.00', 'SUBTOTAL 24.00'), lines('SERVICE FEE 4.00', 'SUBTOTAL 24.00', 'TAX 2.00')],
+      [() => items(), () => ({ status: 200, content: JSON.stringify({ total: 26, items: [{ description: 'SERVICE FEE', amount: 4 }] }) })]);
+    expect(recovered.asked).toBe(2);
+    expect(withPosition(recovered)).toEqual([[5, false], [15, false], [4, false]]);
+    expect(recovered.readError).toBeNull();
+  });
+
+  it('do not treat a subtotal or item count that fits the repeated lines as proof they were bought twice', async () => {
+    // Two purchases of the same two items across a join would fit a $40 subtotal and a count of four, but so does an unread item.
+    const separate = await readAs(9, [lines('FEE MART', 'MILK 5.00', 'CHEESE 15.00'), lines('MILK 5.00', 'CHEESE 15.00', 'SUBTOTAL 40.00', 'TAX 2.00', 'TOTAL 42.00', 'ITEMS SOLD: 4', 'VISA ****4242 42.00')]);
+    expect(named(separate)).toEqual([['MILK', 5], ['CHEESE', 15]]);
+    expect(separate.readError).toMatch(/may be missing/);
+    const ambiguous = await readAs(300, [lines('FEE MART', 'MILK 5.00', 'BREAD 3.00'), lines('MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'ITEMS SOLD: 4', 'VISA ****4242 18.00')]);
+    expect(named(ambiguous)).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(ambiguous.readError).toMatch(/may be missing/);
+  });
+
+  it('recover the two unread $4 items the model finds beside the repeats', async () => {
+    const pictures: string[] = [];
+    const found = await readAs(500, [lines('FEE MART', 'MILK 5.00', 'BREAD 3.00'), lines('MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'ITEMS SOLD: 4', 'VISA ****4242 18.00')],
+      [(body) => { pictures.push(pictureOf(body)); return items(['MILK', 5], ['BREAD', 3]); },
+        (body) => { pictures.push(pictureOf(body)); return items(['MILK', 5], ['BREAD', 3], ['BATTERIES', 4], ['TAPE', 4]); }]);
+    expect(pictures).toHaveLength(2);
+    expect(pictures[0]).not.toBe(pictures[1]);
+    expect(named(found)).toEqual([['MILK', 5], ['BREAD', 3], ['BATTERIES', 4], ['TAPE', 4]]);
+    expect(found.readError).toBeNull();
+  });
+
+  it('leave the receipt short when the model only rewords the repeats, or two rewordings could each be the repeat', async () => {
+    const pictures: string[] = [];
+    const ask = (...list: [string, number][]) => (body: Ask) => { pictures.push(pictureOf(body)); return items(...list); };
+    const renamed = await readAs(600, [lines('FEE MART', 'MILK 5.00', 'BREAD 3.00'), lines('MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 16.00', 'TAX 2.00', 'TOTAL 18.00', 'ITEMS SOLD: 4', 'VISA ****4242 18.00')],
+      [ask(['MILK', 5], ['BREAD', 3]), ask(['WHOLE MILK', 5], ['WHITE BREAD', 3])]);
+    expect(pictures).toHaveLength(2);
+    expect(pictures[0]).not.toBe(pictures[1]);
+    expect(named(renamed)).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(renamed.readError).toMatch(/may be missing/);
+    // The $13 subtotal is what either rewording would balance, so keeping one would clear the warning.
+    const competing = await readAs(900, [lines('FEE MART', 'MILK 5.00', 'BREAD 3.00'), lines('MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 13.00', 'TAX 2.00', 'TOTAL 15.00', 'VISA ****4242 15.00')],
+      [ask(['MILK', 5], ['BREAD', 3]), ask(['WHOLE MILK', 5], ['OAT MILK', 5], ['BREAD', 3])]);
+    expect(pictures).toHaveLength(4);
+    expect(named(competing)).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(competing.readError).toMatch(/may be missing/);
+  });
+
+  it('keep a real purchase that shares a word and price with an exact repeat, whichever order the model lists them in', async () => {
+    for (const [seed, order] of [[700, ['BABY FOOD', 'DOG FOOD', 'BREAD']], [800, ['DOG FOOD', 'BABY FOOD', 'BREAD']]] as const) {
+      const pictures: string[] = [];
+      const food = await readAs(seed, [lines('FEE MART', 'DOG FOOD 5.00', 'BREAD 3.00'), lines('DOG FOOD 5.00', 'BREAD 3.00', 'SUBTOTAL 13.00', 'TAX 2.00', 'TOTAL 15.00', 'VISA ****4242 15.00')],
+        [(body) => { pictures.push(pictureOf(body)); return items(['DOG FOOD', 5], ['BREAD', 3]); },
+          (body) => { pictures.push(pictureOf(body)); return items(...order.map((d): [string, number] => [d, d === 'BREAD' ? 3 : 5])); }]);
+      expect(pictures).toHaveLength(2);
+      expect(pictures[0]).not.toBe(pictures[1]);
+      expect(named(food)).toEqual([['DOG FOOD', 5], ['BREAD', 3], ['BABY FOOD', 5]]);
+      expect(food.readError).toBeNull();
+    }
+  });
+
+  it('keep the total boundary when a last picture repeats TOTAL and the card line, so the card slip never becomes items', async () => {
+    const slip = await readAs(1000, [lines('SLIP MART', 'MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 8.00', 'TAX 0.50', 'TOTAL 8.50', 'VISA ****4242 8.50'),
+      lines('TOTAL 8.50', 'VISA ****4242 8.50', 'APPROVED 8.50', 'AUTH CODE 123456', 'TERMINAL 00012 CHIP READ 8.50', 'CUSTOMER COPY 4.00')]);
+    expect(named(slip)).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(slip.readError).toBeNull();
+    expect(slip.asked).toBe(0);
+    // The repeated lines print the amount again as approval and terminal figures, which the reader treats as a possible second payment and so keeps no card details: that stays as it was.
+    const plain = await readAs(1001, [lines('SLIP MART', 'MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 8.00', 'TAX 0.50', 'TOTAL 8.50', 'VISA ****4242 8.50'),
+      lines('TOTAL 8.50', 'VISA ****4242 8.50', 'APPROVED', 'AUTH CODE 123456', 'TERMINAL 00012', 'CUSTOMER COPY')]);
+    expect(named(plain)).toEqual([['MILK', 5], ['BREAD', 3]]);
+    expect(plain.readError).toBeNull();
+    expect(sqlite.prepare('SELECT card_charge AS cardCharge, card_last_four AS cardLastFour FROM receipts WHERE id = ?').get(plain.id)).toEqual({ cardCharge: 8.5, cardLastFour: '4242' });
+    expect(plain.asked).toBe(0);
+  });
+
+  it('are asked when they only repeat lines but the receipt falls short, and the new line is kept', async () => {
+    const asks: number[] = [];
+    const pictures: string[] = [];
+    const short = await readAs(20, [lines('FEE MART', 'MILK 5.00', 'BREAD 3.00'), lines('MILK 5.00', 'BREAD 3.00', 'SUBTOTAL 20.00', 'TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00')],
+      [(body) => { asks.push(1); pictures.push(pictureOf(body)); expect(body.messages[1].images).toHaveLength(1); return items(['MILK', 5], ['BREAD', 3]); },
+        (body) => { asks.push(2); pictures.push(pictureOf(body)); expect(body.messages[1].images).toHaveLength(1); return items(['MILK', 5], ['BREAD', 3], ['PAPER TOWELS', 12]); }]);
+    expect(asks).toEqual([1, 2]);
+    expect(pictures[0]).not.toBe(pictures[1]);
+    expect(named(short)).toEqual([['MILK', 5], ['BREAD', 3], ['PAPER TOWELS', 12]]);
+    expect(short.readError).toBeNull();
+  });
+});
