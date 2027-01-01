@@ -80,6 +80,7 @@ test('backup captures rows still in the WAL, then restore brings database and pi
   assert.equal(backup.status, 0, backup.stderr + backup.stdout);
   assert.match(backup.stdout, /Receipt files backed up .*\(1 new\)/);
   const file = backupFile(dir);
+  assert.deepEqual(values(path.join(dir, 'backups', file)), ['one', 'two']);
 
   db.prepare('INSERT INTO t VALUES (?)').run('three'); db.close();
   fs.rmSync(path.join(data, 'receipts'), { recursive: true });
@@ -93,10 +94,6 @@ test('backup captures rows still in the WAL, then restore brings database and pi
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['one', 'two']);
   assert.equal(fs.readFileSync(path.join(data, 'receipts', 'dd', `${hash('d')}.jpg`), 'utf8'), 'picture');
   const saved = fs.readdirSync(path.join(dir, 'backups')).find(n => n.startsWith('ledger-pre-restore-'));
-  // Listed before this test reads the backup itself, which leaves its own log and index beside it.
-  assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).sort(), [file, saved, 'receipts'].sort(),
-    'the restore leaves only the backup, the saved current database and the pictures in the backups folder');
-  assert.deepEqual(values(path.join(dir, 'backups', file)), ['one', 'two']);
   assert.deepEqual(values(path.join(dir, 'backups', saved)), ['one', 'two', 'three']);
 });
 
@@ -259,6 +256,39 @@ test('the database stays offline from the start of a restore until it is swapped
     fs.writeFileSync(`${marker}.go`, ''); // never leave the restore waiting, whatever the check found
   }
   assert.equal(await exited, 0, output);
+  assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
+});
+
+// LEDG-104 review: a restore removes only its own staging files. The log and index beside the backup belong to
+// whichever connection has the backup open, and may appear while the restore runs.
+test('a restore leaves the log and index beside its backup alone, also ones another connection opened while it ran', async () => {
+  const dir = scratch(); scripts(dir);
+  const data = path.join(dir, 'packages/server/data');
+  const current = liveDb(path.join(data, 'ledger.db'), ['current']); current.close();
+  fs.mkdirSync(path.join(dir, 'backups'));
+  const source = path.join(dir, 'backups/ledger-1.db');
+  const good = liveDb(source, ['restored']); good.close();
+  assert.deepEqual(['-wal', '-shm'].filter(side => fs.existsSync(`${source}${side}`)), [], 'the backup starts with no log or index');
+  const marker = path.join(dir, 'staged.marker');
+  const child = spawn('bash', ['scripts/db-restore.sh', 'backups/ledger-1.db'], { cwd: dir, env: { ...env, LEDGER_BACKUP_TOOLS_PAUSE: marker }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', c => { output += c; }); child.stderr.on('data', c => { output += c; });
+  child.stdin.end('y\n');
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  for (let i = 0; i < 500 && !fs.existsSync(marker); i++) await new Promise(r => setTimeout(r, 20));
+  assert.equal(fs.existsSync(marker), true, output);
+  let other;
+  try {
+    other = new Database(source);
+    assert.deepEqual(other.prepare('SELECT v FROM t').all().map(r => r.v), ['restored']);
+  } finally {
+    fs.writeFileSync(`${marker}.go`, ''); // never leave the restore waiting, whatever the check found
+  }
+  try {
+    assert.equal(await exited, 0, output);
+    assert.deepEqual(['-wal', '-shm'].filter(side => fs.existsSync(`${source}${side}`)), ['-wal', '-shm'], 'the open connection keeps its log and index');
+    assert.deepEqual(other.prepare('SELECT v FROM t').all().map(r => r.v), ['restored']);
+  } finally { other?.close(); }
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['restored']);
 });
 
