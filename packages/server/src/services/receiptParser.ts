@@ -3,6 +3,7 @@
  * everything here is a pattern over lines of text, so a result is repeatable and a
  * misread digit stays unknown instead of being guessed.
  */
+import { failClosedTender } from './receiptPaymentGuard.js';
 
 export interface ParsedItem {
   description: string;
@@ -582,9 +583,11 @@ export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
 const FEE_NOUNS = new Set(['FEE', 'FEES', 'SURCHARGE', 'SURCHARGES', 'CHARGE', 'CHARGES']);
 const FEE_QUALIFIERS = new Set(['NONREFUNDABLE', 'NON-REFUNDABLE', 'APPLIED', 'ADDED', 'REQUIRED', 'MANDATORY']);
 const LEADING_REDUCTIONS = new Set(['LESS', 'MINUS', 'NO', 'WAIVED', 'REFUNDED', 'DISCOUNTED', 'CREDITED', 'REVERSED', 'REMOVED', 'VOIDED', 'COMPED', 'REDUCED']);
-/** The figures a receipt prints for what was paid: the card charge and any GRAND TOTAL line. */
-export const paymentFigures = (lines: string[], cardCharge: number | null): number[] =>
-  [...(cardCharge !== null ? [cardCharge] : []), ...lines.filter((l) => /\bgrand\s+total\b/i.test(l)).flatMap((l) => moneyIn(l))];
+/** The figures a receipt prints for what was paid: a card charge that is the whole bill (not one share of a mixed payment) and any GRAND TOTAL, each without a trailing note ("INCLUDES SERVICE FEE 4"). */
+export const paymentFigures = (lines: string[], cardCharge: number | null, tender: string | null): number[] => {
+  const wholeCard = cardCharge !== null && failClosedTender(tender, lines.join('\n')) !== 'split';
+  return [...(wholeCard ? [cardCharge] : []), ...lines.filter((l) => /\bgrand\s+total\b/i.test(l)).flatMap((l) => moneyIn(withoutTrailingFee(withoutBalanceNote(l.replace(/\s+/g, ' ').trim()))))];
+};
 /**
  * What the bill still owes below the subtotal: total - subtotal - tax, less the tip when it is inside the total. A tip printed after a TOTAL that leaves it out is believed only when every payment figure
  * equals the total plus the tip, and payment figures that differ from one another leave the balance unknown (null). Read from the whole receipt, wherever its pictures split it; null when the total or subtotal is unknown.
@@ -875,7 +878,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
     // One rule for what the bill still owes below the subtotal (the balance): total - subtotal - tax, less the tip when the tip is inside the total. A tip printed after a TOTAL that leaves it out
     // is believed only when every payment figure the receipt prints (the card charge, any GRAND TOTAL) equals the total plus the tip; figures that disagree with one another settle no balance, and none leaves the tip inside the total.
     // Exactly one reading is used, so a corroborated outside tip never also matches the inside reading.
-    const balance = feeBalance({ ...out, paid: paymentFigures(lines, out.tender === 'split' ? null : out.cardCharge) });
+    const balance = feeBalance({ ...out, paid: paymentFigures(lines, out.cardCharge, out.tender) });
     const total = (list: ParsedItem[]): number => cents(list.reduce((acc, f) => acc + f.amount, 0));
     // The fees are kept only when they are exactly that balance. A receipt that does not add up that way stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides;
     // no charge amount is ever changed here.

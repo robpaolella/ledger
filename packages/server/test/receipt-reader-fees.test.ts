@@ -572,7 +572,8 @@ describe('a fee is confirmed by the whole receipt, wherever its pictures split i
     expect(split.readError).toBeNull();
   });
 
-  it('keeps a fee once when the next picture repeats it and a model reads it again', async () => {
+  it('without a model request, keeps a fee once when the next picture repeats it and the bill already adds up', async () => {
+    // OCR-only control: the keyed scenario that forces both model requests is "keeps them when the fee is on the lines the next picture repeats…".
     const r = await readAs(3105, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00'), lines('SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')], [() => items(['SERVICE FEE', 4])]);
     expect(withPosition(r)).toEqual([[20, false], [4, true]]);
     expect(r.readError).toBeNull();
@@ -707,6 +708,37 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     const r = await readAs(3506, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'GRAND TOTAL 29.00', 'VISA ****4242 26.00'));
     expect(amounts(r)).toEqual([20]);
     expect(r.readError).toMatch(/may be missing/);
+  });
+
+  /** The model's reply for each picture, by the picture it is sent, whatever order the reader asks in. */
+  const keyed = (...perPicture: unknown[]) => perPicture.map(() => (body: Ask) => perPicture[sentPictures.indexOf(body.messages[1]?.images?.[0] ?? '')] ?? reply({ items: [] }));
+
+  it('keeps a model-recovered fee-named purchase above the subtotal on one picture when another picture prints a rejected fee of the same price', async () => {
+    const r = await readAs(3600, [lines('FEE MART', 'MILK 20.00', 'BAG FEE', 'SUBTOTAL 24.00'), lines('DELIVERY FEE - DOORDASH 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')],
+      keyed(reply({ items: [{ description: 'MILK', amount: 20 }, { description: 'BAG FEE', amount: 4 }] }), reply({ items: [] })));
+    expect(r.asked).toBeGreaterThan(0);
+    expect(amounts(r)).toEqual([20, 4]);
+  });
+
+  it('lets a recognised fee on a later picture reach the balance check when the model recovers the total, and keeps it', async () => {
+    const r = await readAs(3620, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('SERVICE FEE 4.00')],
+      keyed(reply({ items: [] }), reply({ total: 24, items: [{ description: 'SERVICE FEE', amount: 4 }] })));
+    expect(r.asked).toBeGreaterThan(0);
+    expect(withPosition(r)).toEqual([[20, false], [4, true]]);
+  });
+
+  it('keeps a fee when GRAND TOTAL carries a note that names the fee', async () => {
+    const r = await readAs(3640, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'GRAND TOTAL 26.00 INCLUDES SERVICE FEE 4.00', 'VISA ****4242 26.00'));
+    expect(amounts(r)).toEqual([20, 4]);
+    expect(r.readError).toBeNull();
+  });
+
+  it('keeps a fee when an unannotated GRAND TOTAL is paid by one card share and cash, in the parser and the reader', async () => {
+    const text = lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'GRAND TOTAL 26.00', 'VISA ****4242 16.00', 'CASH 10.00');
+    expect(parseReceiptText(text).items.filter((i) => i.afterSubtotal).map((i) => i.amount)).toEqual([4]);
+    const r = await readAs(3660, text);
+    expect(amounts(r)).toEqual([20, 4]);
+    expect(r.readError).toBeNull();
   });
 
   it('still confirms a fee on a genuine split tender, where the card takes only part of the whole payment', () => {
