@@ -17,7 +17,10 @@ import MonthSwitcher from '../components/MonthSwitcher';
 import PageHeader from '../components/PageHeader';
 import { ListRow } from '../components/ListRow';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { thinLabelIndices } from '../lib/chartLabels';
+import { periodTotals, savedSummary, miniSeries, flowPieces, type PieceInput } from '../lib/reportsChart';
+import IncomeExpenseChart, { type ChartColumn } from '../components/charts/IncomeExpenseChart';
+import MoneyFlowBar, { type BarPiece } from '../components/reports/MoneyFlowBar';
+import MiniBars from '../components/reports/MiniBars';
 import LoadError from '../components/LoadError';
 import Button from '../components/Button';
 import { loadState } from '../lib/loadState';
@@ -44,8 +47,6 @@ interface AccountOpt { id: number; name: string; last_four?: string | null; clas
 interface CategoryRow { id: number; group_name: string; sub_name: string; type: string }
 
 type Preset = '1M' | '3M' | '6M' | 'YTD' | 'CY' | '1Y' | 'custom';
-type TrendMetric = 'expenses' | 'income';
-type ChartMode = 'cumulative' | 'monthly';
 type CatView = 'summary' | 'timeline';
 type SortId = ReportsSort;
 
@@ -57,7 +58,6 @@ const subColor = (i: number) => `var(${SUBPAL[i % SUBPAL.length]})`;
 const dollars = (v: number) => formatMoney(v, { kind: 'balance', precision: 'whole', showZero: true }).text;
 // Net figures: a real minus when negative, coloured good or bad; zero stays "$0", good.
 const netFigure = (v: number) => formatMoney(v, { kind: 'total', precision: 'whole', showZero: true, zeroTone: 'positive' });
-const axis = (v: number) => formatMoney(v, { kind: 'balance', precision: 'axis' }).text;
 const pad2 = (n: number) => String(n).padStart(2, '0');
 const ymd = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const usDate = (iso: string) => { const [y, m, d] = iso.split('-'); return `${m}/${d}/${y}`; };
@@ -134,8 +134,6 @@ function buildSections(cats: PeriodCat[], nBuckets: number, unc: UncategorizedBu
   return { income: mk('income', 'Income', 'income'), expenses: mk('expenses', 'Expenses', 'expense') };
 }
 
-const cum = (arr: number[]) => { let s = 0; return arr.map((v) => (s += v)); };
-
 export default function ReportsPage() {
   const isMobile = useIsMobile();
   useCategoryEmojis(); // re-render when stored category emojis load/change
@@ -153,34 +151,14 @@ export default function ReportsPage() {
   const [filterSearch, setFilterSearch] = useState('');
 
   // ── view state ──
-  const [view, setView] = useState<'breakdown' | 'trends'>('breakdown');
-  const [trendMetric, setTrendMetric] = useState<TrendMetric>('expenses');
-  const [chartMode, setChartMode] = useState<ChartMode>('cumulative');
   const [catView, setCatView] = useState<CatView>('summary');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({}); // per-group inline expand (key = `${section}|${group}`)
   const [focusGroup, setFocusGroup] = useState<string | null>(null);
   const [focusContribution, setFocusContribution] = useState<number | null>(null); // a Contributions row's category id
-  const [isolate, setIsolate] = useState<string | null>(null);
-  const [hoverLine, setHoverLine] = useState<string | null>(null);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [flowHover, setFlowHover] = useState<number | null>(null);
-  const [showUnc, setShowUnc] = useState(true); // Trends: the Uncategorized chip shows/hides its line
+  const [pieceHover, setPieceHover] = useState<string | null>(null); // the key of a bar piece pointed at: paints its share in each red column
+  const [pick, setPick] = useState<number | null>(null); // a chart period shown in the bar; the stats line and Category breakdown keep the whole range
 
-  // Measure the flow-bar so segments can take integer-pixel widths — fixed gap
-  // + fractional widths otherwise anti-aliases each gap to a different device px.
-  const [barW, setBarW] = useState(0);
-  const roRef = useRef<ResizeObserver | null>(null);
-  const flowBarRef = useCallback((el: HTMLDivElement | null) => {
-    roRef.current?.disconnect();
-    if (el) {
-      const ro = new ResizeObserver((entries) => setBarW(entries[0]?.contentRect.width ?? 0));
-      ro.observe(el);
-      roRef.current = ro;
-      setBarW(el.getBoundingClientRect().width);
-    }
-  }, []);
-  const [showAll, setShowAll] = useState(false);
   const [txnSort, setTxnSort] = useState<SortId>('date_desc');
   const [sortOpen, setSortOpen] = useState(false);
 
@@ -293,7 +271,7 @@ export default function ReportsPage() {
   };
 
   const [tlPick, setTlPick] = useState<number | null>(null);
-  useEffect(() => { setTlPick(null); }, [report]);
+  useEffect(() => { setTlPick(null); setPick(null); }, [report]);
   const buckets = report?.buckets ?? [];
   const nB = buckets.length;
   const sections = useMemo(() => (report ? buildSections(report.categories, nB, report.uncategorized) : null), [report, nB]);
@@ -309,12 +287,12 @@ export default function ReportsPage() {
   const contribObj = focusContribution != null ? report?.contributions.find((c) => c.categoryId === focusContribution) ?? null : null;
 
   const drillTo = useCallback((groupName: string) => {
-    setFocusContribution(null); setFocusGroup(groupName); setIsolate(null); setShowAll(false); setHoverIdx(null); setHoverLine(null);
+    setFocusContribution(null); setFocusGroup(groupName); setPieceHover(null);
   }, []);
   const drillToContribution = useCallback((c: ReportContribution) => {
-    setFocusGroup(null); setIsolate(null); setFocusContribution(c.categoryId);
+    setFocusGroup(null); setFocusContribution(c.categoryId);
   }, []);
-  const clearFocus = useCallback(() => { setFocusGroup(null); setFocusContribution(null); setIsolate(null); }, []);
+  const clearFocus = useCallback(() => { setFocusGroup(null); setFocusContribution(null); setPieceHover(null); }, []);
 
   // If the focused group vanishes after a period/filter change, drop the focus so
   // the transactions card and the rest of the page stay in sync.
@@ -421,102 +399,75 @@ export default function ReportsPage() {
     { label: 'Savings rate', value: `${Math.round(k.savingsRate * 100)}%`, sub: `${netFigure(k.net / months).text} avg / mo`, color: 'text-content', subColor: netTone },
   ];
 
-  // ── FLOW BAR (where the period's income went: Saved, top expense groups, Other) ──
+  // ── PERIOD FIGURES (the chart's columns, the stats line, the mini bars) ──
+  const weeklyB = nB > 0 && buckets[0].label.startsWith('Wk');
+  const periodTitleOf = (i: number) => {
+    const b = buckets[i];
+    if (!b) return '';
+    const [sy, sm, sd] = b.start.split('-').map(Number);
+    const [, em, ed] = b.end.split('-').map(Number);
+    const mon = (m: number) => MFULL[m - 1].slice(0, 3);
+    if (weeklyB) return `${b.label} · ${mon(sm)} ${sd}–${em === sm ? '' : `${mon(em)} `}${ed}`;
+    return b.label.includes("'") ? b.label : `${b.label} ${sy}`;
+  };
+  const periods = periodTotals(sections.income.groups.map((g) => g.buckets), sections.expenses.groups.map((g) => g.buckets), sections.income.unc, sections.expenses.unc, nB);
+  const unit = weeklyB ? 'week' : 'month';
+  const saved = savedSummary(periods);
+  const mini = miniSeries(periods);
+  const miniByKpi: Record<string, { values: number[]; tone: 'up' | 'down' | 'signed' }> = {
+    Income: { values: mini.income, tone: 'up' }, Expenses: { values: mini.expenses, tone: 'down' },
+    Net: { values: mini.net, tone: 'signed' }, 'Savings rate': { values: mini.savingsRate, tone: 'signed' },
+  };
+  const pi = pick != null && pick < nB ? pick : null;
+  const hasAnyMoney = periods.some((p) => p.income !== 0 || p.expenses !== 0);
+
+  // ── BREAKDOWN BAR (where the range's, or the picked period's, income went) ──
   const expGroups = sections.expenses.groups;
-  const flowSegs: { name: string; color: string; emoji: string; amount: number; pct: number; drill: string | null; striped?: boolean; saved?: boolean }[] = [];
-  // Focused: shares of the group total. Unfocused: where the period's income went —
-  // Saved (the Net card's figure) first, then the expense groups. With nothing saved
-  // (rounded Net not above $0) there is no Saved segment and the bar is expenses only,
-  // so shares never pass 100%.
-  const savedAmt = Math.round(k.net) > 0 ? k.net : 0;
-  const flowDenom = focusObj ? focusObj.group.total : savedAmt > 0 ? k.income : k.expenses;
-  // No expenses means nothing to break down, even if everything was saved.
-  const showFlow = flowDenom > 0 && (!!focusObj || k.expenses > 0);
-  if (showFlow) {
-    if (focusObj) {
-      focusObj.group.subs.forEach((s, i) => flowSegs.push({ name: s.subName, color: subColor(i), emoji: getCategoryEmoji(s.subName, focusObj.group.groupName), amount: s.total, pct: s.total / flowDenom, drill: null }));
-    } else {
-      if (savedAmt > 0) flowSegs.push({ name: 'Saved', color: 'var(--positive)', emoji: '💰', amount: savedAmt, pct: savedAmt / flowDenom, drill: null, saved: true });
-      const top = expGroups.slice(0, 6);
-      top.forEach((g) => flowSegs.push({ name: g.groupName, color: groupColorVar('expense', g.groupName), emoji: getCategoryEmoji(g.groupName), amount: g.total, pct: g.total / flowDenom, drill: g.groupName }));
-      const otherAmt = expGroups.slice(6).reduce((s, g) => s + g.total, 0);
-      if (otherAmt > 0) flowSegs.push({ name: 'Other', color: 'var(--text-3)', emoji: '📦', amount: otherAmt, pct: otherAmt / flowDenom, drill: null });
-      if (report.uncategorized.moneyOut > 0) flowSegs.push({ name: 'Uncategorized', color: 'var(--text-3)', emoji: '', amount: report.uncategorized.moneyOut, pct: report.uncategorized.moneyOut / flowDenom, drill: null, striped: true });
-    }
-  }
-  const flowDenomLabel = focusObj ? focusObj.group.groupName : savedAmt > 0 ? `Income ${dollars(k.income)}` : `Spent ${dollars(k.expenses)}`;
-  // Lay the bar out in whole DEVICE pixels so the gap AND every segment edge land
-  // on the device grid — then all gaps render at an identical device-pixel width
-  // at any DPR (fractional CSS px otherwise anti-aliases gaps to 2 vs 3 px).
-  const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
-  const flowGapDev = Math.max(1, Math.round(2 * dpr)); // ≈ 2 CSS px, whole device px
-  const flowGapCss = flowGapDev / dpr;
-  const flowWidthsCss: number[] = (() => {
-    if (!(barW > 0) || flowSegs.length === 0) return [];
-    const deviceW = Math.round(barW * dpr);
-    const availDev = Math.max(0, deviceW - flowGapDev * (flowSegs.length - 1));
-    const wDev = flowSegs.map((s) => Math.round(Math.max(0, s.pct) * availDev));
-    let mi = 0;
-    for (let i = 1; i < wDev.length; i++) if (wDev[i] > wDev[mi]) mi = i;
-    wDev[mi] = Math.max(0, wDev[mi] + (availDev - wDev.reduce((a, b) => a + b, 0))); // absorb drift
-    return wDev.map((d) => d / dpr);
+  const uncOutTotal = sections.expenses.unc.reduce((a, b) => a + b, 0);
+  const subIdx = focusObj ? new Map(focusObj.group.subs.map((s, i) => [`s${s.categoryId}`, i])) : null;
+  const pieceItems: PieceInput[] = focusObj
+    ? focusObj.group.subs.map((s) => ({ key: `s${s.categoryId}`, name: s.subName, amount: pi == null ? s.total : s.buckets[pi] }))
+    : expGroups.map((g) => ({ key: g.groupName, name: g.groupName, amount: pi == null ? g.total : g.buckets[pi], drill: g.groupName }));
+  const scope = pi == null ? { income: k.income, net: k.net, unc: uncOutTotal } : { income: periods[pi].income, net: periods[pi].net, unc: periods[pi].unc };
+  const { pieces: rawPieces, denom: flowDenom } = flowPieces({ ...scope, items: pieceItems, top: 6, drilled: !!focusObj });
+  const flowSegs: BarPiece[] = rawPieces.map((p) => ({
+    ...p,
+    color: p.kind === 'saved' ? 'var(--positive)' : p.kind === 'item' ? (focusObj ? subColor(subIdx!.get(p.key) ?? 0) : groupColorVar('expense', p.name)) : 'var(--text-3)',
+    emoji: p.kind === 'saved' ? '💰' : p.kind === 'other' ? '📦' : p.kind === 'item' ? (focusObj ? getCategoryEmoji(p.name, focusObj.group.groupName) : getCategoryEmoji(p.name)) : '',
+  }));
+  const hoverPiece = flowSegs.find((p) => p.key === pieceHover) ?? null;
+  const flowScope = pi == null ? range.label : periodTitleOf(pi);
+  const flowDenomLabel = focusObj ? focusObj.group.groupName : flowSegs.some((p) => p.kind === 'saved') ? `Income ${dollars(flowDenom)}` : `Spent ${dollars(flowDenom)}`;
+
+  // ── CHART ──
+  const chartMode: 'both' | 'expense' | 'income' = focusObj ? (focusObj.group.type === 'income' ? 'income' : 'expense') : 'both';
+  const chartColumns: ChartColumn[] = buckets.map((b, i) => focusObj
+    ? { label: b.label, title: periodTitleOf(i), income: chartMode === 'income' ? focusObj.group.buckets[i] : 0, expenses: chartMode === 'expense' ? focusObj.group.buckets[i] : 0, unc: 0, net: 0, parts: focusObj.group.subs.map((s, j) => ({ name: s.subName, color: subColor(j), amount: s.buckets[i] })) }
+    : { label: b.label, title: periodTitleOf(i), ...periods[i] });
+  // The bar piece pointed at, as an amount per column; Other is every group not drawn as its own piece.
+  const highlight = (() => {
+    if (!hoverPiece || (hoverPiece.kind !== 'item' && hoverPiece.kind !== 'other')) return null;
+    const lanes = focusObj ? focusObj.group.subs.map((s) => ({ key: `s${s.categoryId}`, buckets: s.buckets })) : expGroups.map((g) => ({ key: g.groupName, buckets: g.buckets }));
+    const drawn = new Set(flowSegs.filter((p) => p.kind === 'item').map((p) => p.key));
+    const hit = hoverPiece.kind === 'item' ? lanes.filter((l) => l.key === hoverPiece.key) : lanes.filter((l) => !drawn.has(l.key));
+    return { color: hoverPiece.color, values: buckets.map((_, i) => hit.reduce((sum, l) => sum + (l.buckets[i] ?? 0), 0)) };
   })();
-
-  // ── TRENDS (multi-line) ──
-  const trendType = trendMetric === 'income' ? 'income' : 'expense';
-  const trendGroups: { key: string; name: string; color: string; buckets: number[] }[] = focusObj
-    ? focusObj.group.subs.map((s, i) => ({ key: `s${s.categoryId}`, name: s.subName, color: subColor(i), buckets: s.buckets }))
-    : (trendType === 'income' ? sections.income.groups : sections.expenses.groups).map((g) => ({ key: g.groupName, name: g.groupName, color: groupColorVar(trendType === 'income' ? 'income' : 'expense', g.groupName), buckets: g.buckets }));
-  const totalName = focusObj ? focusObj.group.groupName : (trendType === 'income' ? 'Total income' : 'Total expenses');
-  const isCum = chartMode === 'cumulative';
-  const seriesOf = (arr: number[]) => (isCum ? cum(arr) : arr);
-  const withTotal = trendGroups.map((g) => ({ ...g, total: g.buckets.reduce((a, b) => a + b, 0), vals: seriesOf(g.buckets) })).sort((a, b) => b.total - a.total);
-  // Uncategorized money on the side being charted (not while drilled into a group).
-  const uncRaw = focusObj ? [] : sections[trendType === 'income' ? 'income' : 'expenses'].unc;
-  const uncTotal = uncRaw.reduce((a, b) => a + b, 0);
-  const hasUnc = uncTotal > 0;
-  const totalRaw = buckets.map((_, i) => trendGroups.reduce((s, g) => s + (g.buckets[i] || 0), 0) + (uncRaw[i] || 0));
-  const totalVals = seriesOf(totalRaw);
-  const uncVals = seriesOf(uncRaw);
-  const uncShown = hasUnc && showUnc;
-  const grandTotal = totalRaw.reduce((a, b) => a + b, 0);
-  const TOPN = 4;
-  const rest = focusObj ? [] : withTotal.slice(TOPN);
-  const visible = (focusObj || showAll) ? withTotal : withTotal.slice(0, TOPN);
-
-  // chart geometry (viewBox 1200x380)
-  const PX0 = isMobile ? 170 : 110, PX1 = isMobile ? 1140 : 1180, PY0 = 24, PY1 = 336, PW = PX1 - PX0, PH = PY1 - PY0;
-  const nP = Math.max(1, nB);
-  const xOf = (i: number) => (nP === 1 ? (PX0 + PW / 2) : PX0 + PW * i / (nP - 1));
-  const vmax = Math.max(1, ...totalVals) * 1.06;
-  const yOf = (v: number) => PY1 - (v / vmax) * PH;
-  const phoneLabelIdx = new Set(thinLabelIndices(nB, 5)); // phones: thinned month labels, newest always shown
-  const ptsOf = (vals: number[]) => vals.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
-  const emph = hoverLine || isolate;
-  const chartTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => { const v = vmax * f; const y = yOf(v); return { label: axis(v), y: y.toFixed(1), topPct: `${(y / 380 * 100).toFixed(2)}%` }; });
-  const hovering = hoverIdx != null && hoverIdx >= 0 && hoverIdx < nB;
-  const hoverX = hovering ? xOf(hoverIdx!).toFixed(1) : '0';
-
-  const onChartMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const f = (e.clientX - r.left) / r.width;
-    let idx = Math.round(((f * 1200) - PX0) / PW * (nP - 1));
-    idx = Math.max(0, Math.min(nP - 1, idx));
-    if (idx !== hoverIdx) setHoverIdx(idx);
-  };
-
-  // legend chips
-  const chip = (key: string, name: string, color: string, total: number, isTot: boolean) => {
-    const active = isTot ? !isolate : isolate === key;
-    const accent = isTot ? 'var(--text-3)' : color;
-    const muted = !!emph && emph !== key;
-    return { key, name, color, total: dollars(total), active, muted,
-      bg: active ? `color-mix(in srgb, ${accent} 22%, var(--surface-2))` : 'var(--surface-2)',
-      border: (active || emph === key) ? accent : 'var(--line)',
-      weight: (emph === key || active) ? 700 : 600 };
-  };
-  const legendChips = [chip('__total', totalName, 'var(--text)', grandTotal, true), ...visible.map((c) => chip(c.key, c.name, c.color, c.total, false))];
-  const isoToggle = (key: string, isTot: boolean) => () => { if (isTot) setIsolate(null); else setIsolate((cur) => (cur === key ? null : key)); };
+  const statsLine = (() => {
+    if (focusObj) {
+      const vals = focusObj.group.buckets;
+      const hi = vals.reduce((m, v, i) => (v > vals[m] ? i : m), 0);
+      return [{ text: 'Total ' }, { text: dollars(focusObj.group.total), bold: true }, { text: ` · Average ${dollars(nB ? focusObj.group.total / nB : 0)} / ${unit}` }, { text: ` · Highest ${buckets[hi]?.label ?? ''} ` }, { text: dollars(vals[hi] ?? 0), bold: true }];
+    }
+    if (nB === 0) return [];
+    const fig = (i: number) => { const v = periods[i].net; return `${v < 0 ? '−' : '+'}${dollars(Math.abs(v))}`; };
+    const out: { text: string; bold?: boolean; tone?: string }[] = [
+      { text: `Saved in ` }, { text: `${saved.saved} of ${saved.count}`, bold: true }, { text: ` ${unit}s` },
+      { text: ' · Best ' }, { text: `${buckets[saved.best!].label} ${fig(saved.best!)}`, bold: true, tone: periods[saved.best!].net >= 0 ? 'var(--positive)' : 'var(--negative)' },
+    ];
+    if (saved.worst != null) out.push({ text: ' · Worst ' }, { text: `${buckets[saved.worst].label} ${fig(saved.worst)}`, bold: true, tone: 'var(--negative)' });
+    return out;
+  })();
+  const chartHint = `${isMobile ? 'Tap' : 'Click'} a ${unit} to ${isMobile ? 'show' : 'see'} ${focusObj ? 'its split' : isMobile ? 'it in the bar above' : 'where its money went in the bar above'}`;
 
   // ── CATEGORY BREAKDOWN sections (focus-aware) ──
   const secMeta = (label: string) => ({ collapsed: !!collapsed[label], toggle: () => setCollapsed((s) => ({ ...s, [label]: !s[label] })) });
@@ -571,16 +522,8 @@ export default function ReportsPage() {
   // Phone Timeline: one month/week at a time beside the range total (same pattern as Budget Year).
   const tlToday = (() => { const t = ymd(new Date()); const i = buckets.findIndex((b) => t >= b.start && t <= b.end); return i < 0 ? nB - 1 : i; })();
   const tlIdx = Math.max(0, Math.min(nB - 1, tlPick ?? tlToday));
-  const tlWeekly = nB > 0 && buckets[0].label.startsWith('Wk');
-  const tlTitle = (() => {
-    const b = buckets[tlIdx];
-    if (!b) return '';
-    const [sy, sm, sd] = b.start.split('-').map(Number);
-    const [, em, ed] = b.end.split('-').map(Number);
-    const mon = (m: number) => MFULL[m - 1].slice(0, 3);
-    if (tlWeekly) return `${b.label} · ${mon(sm)} ${sd}–${em === sm ? '' : `${mon(em)} `}${ed}`;
-    return b.label.includes("'") ? b.label : `${b.label} ${sy}`;
-  })();
+  const tlWeekly = weeklyB;
+  const tlTitle = periodTitleOf(tlIdx);
   const tlRangeLabel = preset === 'custom'
     ? [range.start, range.end].map((d) => { const [y, m] = d.split('-').map(Number); return `${MFULL[m - 1].slice(0, 3)} ${y}`; }).join(' – ')
     : range.label;
@@ -639,128 +582,48 @@ export default function ReportsPage() {
             <div className="font-mono text-[11px] uppercase text-content-3 mb-3" style={{ letterSpacing: '.07em' }}>{kp.label}</div>
             <div className={`text-[28px] font-extrabold tabular-nums leading-none ${kp.color}`} style={{ letterSpacing: '-.02em' }}>{kp.value}</div>
             <div className={`mt-2.5 text-[13px] font-semibold ${kp.subColor}`}>{kp.sub}</div>
+            <MiniBars values={miniByKpi[kp.label].values} tone={miniByKpi[kp.label].tone} />
           </div>
         ))}
       </div>
 
       <UncategorizedNotice totals={report.uncategorized} from={range.start} to={range.end} className="mb-[22px]" />
 
-      {/* REPORT AREA */}
-      <div className="border border-line rounded-card bg-surface shadow-sm mb-[22px]" style={{ padding: '20px 26px 22px' }}>
-        <div className="flex items-center justify-between gap-4 mb-5 flex-wrap">
-          <div className="flex items-center gap-6">
-            <button onClick={() => setView('breakdown')} className="tap-area text-[17px] font-extrabold pb-[3px]" style={{ color: view === 'breakdown' ? 'var(--text)' : 'var(--text-3)', borderBottom: `2px solid ${view === 'breakdown' ? 'var(--primary)' : 'transparent'}` }}>Breakdown</button>
-            <button onClick={() => setView('trends')} className="tap-area text-[17px] font-extrabold pb-[3px]" style={{ color: view === 'trends' ? 'var(--text)' : 'var(--text-3)', borderBottom: `2px solid ${view === 'trends' ? 'var(--primary)' : 'transparent'}` }}>Trends</button>
+      {/* WHERE YOUR MONEY WENT: the Breakdown bar over the income and expenses chart */}
+      <div className="border border-line rounded-card bg-surface shadow-sm mb-[22px] px-4 sm:px-[26px] pt-5 pb-[22px]">
+        <div className="flex items-center justify-between gap-x-4 gap-y-2 mb-3.5 flex-wrap">
+          <div className="flex items-center gap-3 min-w-0 flex-wrap">
+            <h2 className="text-[17px] font-extrabold m-0">Where your money went</h2>
+            {pi != null && (
+              <button type="button" onClick={() => setPick(null)} aria-label={`Show ${range.label} again`} className="tap-grow inline-flex items-center gap-1.5 h-8 pl-3 pr-2 rounded-full text-[13px] font-bold text-primary" style={{ background: 'color-mix(in srgb, var(--primary) 12%, transparent)', border: '1px solid var(--primary)' }}>
+                {periodTitleOf(pi)}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
+              </button>
+            )}
           </div>
-          {view === 'breakdown' ? (
-            <span className="text-[13px] text-content-3">{flowDenomLabel} · {range.label}</span>
-          ) : (
-            <div className="flex items-center gap-3 flex-wrap">
-              <MiniToggle value={trendMetric} onChange={(v) => { setTrendMetric(v as TrendMetric); setIsolate(null); setShowAll(false); if (v === 'income') clearFocus(); }} options={[{ v: 'expenses', l: 'Expenses' }, { v: 'income', l: 'Income' }]} />
-              <MiniToggle value={chartMode} onChange={(v) => setChartMode(v as ChartMode)} options={[{ v: 'cumulative', l: 'Cumulative' }, { v: 'monthly', l: 'Monthly' }]} />
-            </div>
-          )}
+          <span className="text-[13px] text-content-3 tabular-nums">
+            {hoverPiece
+              ? <><span className="font-semibold text-content">{hoverPiece.name}</span> · {dollars(hoverPiece.amount)} · {(hoverPiece.pct * 100).toFixed(1)}%</>
+              : <>{flowScope}{flowSegs.length > 0 && <> · {flowDenomLabel}</>}</>}
+          </span>
         </div>
 
-        {view === 'breakdown' ? (
-          !showFlow ? (
-            <div className="text-center text-content-3 text-sm" style={{ padding: '28px 0' }}>
-              No spending in this period.
-              <NoAccountsPointer loaded={accountsLoaded} count={accounts.length} place="empty" className="mt-1" />
-            </div>
-          ) : (
-          <div>
-            {/* Widths + gap are whole device pixels (see flowWidthsCss) so every gap
-                renders at an identical device-pixel width — no anti-alias unevenness. */}
-            <div ref={flowBarRef} className="relative flex mb-4" style={{ height: 22, columnGap: flowGapCss }}>
-              {flowSegs.map((s, i) => (
-                <div key={i} onClick={() => s.drill && drillTo(s.drill)} onMouseEnter={() => setFlowHover(i)} onMouseLeave={() => setFlowHover((h) => (h === i ? null : h))} className={`relative${s.striped ? ' uncategorized-hatch-bar' : ''}${s.saved ? ' saved-bar' : ''}`}
-                  style={{ ...(flowWidthsCss.length ? { width: flowWidthsCss[i], flex: 'none' } : { flexGrow: Math.max(0, s.pct), flexBasis: 0, minWidth: 0 }), ...(s.striped || s.saved ? {} : { background: s.color }), borderRadius: i === 0 ? '6px 0 0 6px' : i === flowSegs.length - 1 ? '0 6px 6px 0' : '0', cursor: s.drill ? 'pointer' : 'default', filter: flowHover === i ? 'brightness(1.12)' : 'none', marginTop: flowHover === i ? -3 : 0, marginBottom: flowHover === i ? -3 : 0, zIndex: flowHover === i ? 3 : 1, transition: 'margin .12s ease, filter .12s ease' }}>
-                  {flowHover === i && (
-                    <div className="absolute whitespace-nowrap bg-elevated border border-line-strong rounded-[10px] shadow-md" style={{ bottom: 'calc(100% + 8px)', left: '50%', transform: 'translateX(-50%)', pointerEvents: 'none', padding: '8px 11px', zIndex: 10 }}>
-                      <div className="flex items-center gap-2 text-[13px] font-bold mb-0.5">{s.striped ? <span className="uncategorized-hatch w-3.5 h-3.5 rounded-[4px] border border-line-strong" aria-hidden="true" /> : <span className="text-sm leading-none">{s.emoji}</span>}{s.name}</div>
-                      <div className="text-[13px] text-content-2 tabular-nums">{dollars(s.amount)} · {(s.pct * 100).toFixed(1)}%</div>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-            <div className="flex flex-wrap gap-x-[22px] gap-y-3.5">
-              {flowSegs.map((s, i) => (
-                <div key={i} onClick={() => s.drill && drillTo(s.drill)} className="flex items-center gap-2 text-[13px]" style={{ cursor: s.drill ? 'pointer' : 'default' }}>
-                  {s.striped ? <span className="uncategorized-hatch shrink-0 w-3.5 h-3.5 rounded-[4px] border border-line-strong" aria-hidden="true" /> : <span className="text-sm leading-none">{s.emoji}</span>}
-                  <span className="font-semibold">{s.name}</span>
-                  <span className="text-content-3 tabular-nums">{dollars(s.amount)} · {(s.pct * 100).toFixed(1)}%</span>
-                </div>
-              ))}
-            </div>
-          </div>
-          )
+        {flowSegs.length > 0 ? (
+          <MoneyFlowBar pieces={flowSegs} hovered={pieceHover} onHover={setPieceHover} onDrill={drillTo} height={isMobile ? 38 : 40} />
         ) : (
-          <div>
-            <div className="relative">
-              <svg viewBox="0 0 1200 380" preserveAspectRatio={isMobile ? 'none' : undefined} className={isMobile ? '[&_polyline]:[vector-effect:non-scaling-stroke] [&_line]:[vector-effect:non-scaling-stroke]' : undefined} onMouseMove={onChartMove} onMouseLeave={() => setHoverIdx(null)} style={{ width: '100%', height: isMobile ? 220 : 'auto', display: 'block', cursor: 'crosshair' }}>
-                {chartTicks.map((g, i) => <line key={i} x1={PX0 + 10} y1={g.y} x2={PX1 + 8} y2={g.y} stroke="var(--line)" strokeWidth="1" />)}
-                <line x1={PX0 + 10} y1="24" x2={PX0 + 10} y2="330" stroke="var(--line-strong)" strokeWidth="1" />
-                {hovering && <line x1={hoverX} y1="24" x2={hoverX} y2="330" stroke="var(--line-strong)" strokeWidth="1.5" strokeDasharray="5 4" />}
-                {visible.map((c) => { const dim = !!emph && emph !== c.key; return (
-                  <g key={c.key}>
-                    <polyline points={ptsOf(c.vals)} fill="none" stroke={c.color} strokeWidth={emph === c.key ? 4 : 2} opacity={dim ? 0.1 : 1} strokeLinecap="round" strokeLinejoin="round" />
-                    <polyline points={ptsOf(c.vals)} onClick={() => (focusObj ? isoToggle(c.key, false)() : drillTo(c.name))} onMouseEnter={() => setHoverLine(c.key)} onMouseLeave={() => setHoverLine(null)} fill="none" stroke="transparent" strokeWidth="16" style={{ cursor: 'pointer' }} />
-                  </g>
-                ); })}
-                {uncShown && <polyline points={ptsOf(uncVals)} fill="none" stroke="var(--text-3)" strokeWidth="2.5" strokeDasharray="7 6" opacity={emph ? 0.1 : 1} strokeLinecap="round" strokeLinejoin="round" />}
-                <polyline points={ptsOf(totalVals)} fill="none" stroke="var(--text)" strokeWidth="3.5" opacity={emph && emph !== '__total' ? 0.25 : 1} strokeLinecap="round" strokeLinejoin="round" />
-                <polyline points={ptsOf(totalVals)} onClick={() => setIsolate(null)} onMouseEnter={() => setHoverLine('__total')} onMouseLeave={() => setHoverLine(null)} fill="none" stroke="transparent" strokeWidth="16" style={{ cursor: 'pointer' }} />
-                {hovering && [{ y: yOf(totalVals[hoverIdx!]), color: 'var(--text)' }, ...visible.filter((c) => !(emph && emph !== c.key)).map((c) => ({ y: yOf(c.vals[hoverIdx!]), color: c.color })), ...(uncShown && !emph ? [{ y: yOf(uncVals[hoverIdx!]), color: 'var(--text-3)' }] : [])].map((d, i) => (
-                  <circle key={i} cx={hoverX} cy={d.y.toFixed(1)} r="4" fill={d.color} stroke="var(--surface)" strokeWidth="2" />
-                ))}
-                {/* A polyline with a single point draws nothing — mark each series with a dot. */}
-                {nP === 1 && (
-                  <>
-                    {visible.filter((c) => !(emph && emph !== c.key)).map((c) => <circle key={c.key} cx={xOf(0).toFixed(1)} cy={yOf(c.vals[0]).toFixed(1)} r="4" fill={c.color} stroke="var(--surface)" strokeWidth="2" />)}
-                    <circle cx={xOf(0).toFixed(1)} cy={yOf(totalVals[0]).toFixed(1)} r="5" fill="var(--text)" stroke="var(--surface)" strokeWidth="2" opacity={emph && emph !== '__total' ? 0.25 : 1} />
-                  </>
-                )}
-              </svg>
-              {chartTicks.map((g, i) => <div key={i} className={`absolute font-semibold text-content-2 tabular-nums text-right ${isMobile ? 'text-[11px]' : 'text-[13px]'}`} style={{ left: 0, top: g.topPct, transform: 'translateY(-50%)', width: isMobile ? '13%' : '8.2%', pointerEvents: 'none' }}>{g.label}</div>)}
-              {buckets.map((b, i) => (isMobile && !phoneLabelIdx.has(i)) ? null : <div key={i} className={`absolute font-semibold text-content-2 ${isMobile ? 'text-[11px]' : 'text-[13px]'}`} style={{ top: '90%', left: `${(xOf(i) / 1200 * 100).toFixed(2)}%`, transform: 'translateX(-50%)', pointerEvents: 'none', whiteSpace: 'nowrap' }}>{b.label}</div>)}
-              {hovering && (
-                <div className="absolute bg-elevated border border-line-strong rounded-[11px] shadow-md" style={{ top: 6, left: `${(xOf(hoverIdx!) / 1200 * 100).toFixed(2)}%`, transform: 'translateX(-50%)', pointerEvents: 'none', padding: '11px 13px', minWidth: 168, zIndex: 5 }}>
-                  <div className="text-[12px] font-bold text-content-2 mb-2">{buckets[hoverIdx!].label}</div>
-                  {[{ name: totalName, color: 'var(--text)', value: totalVals[hoverIdx!], weight: 700 }, ...visible.filter((c) => !(emph && emph !== c.key)).map((c) => ({ name: c.name, color: c.color, value: c.vals[hoverIdx!], weight: 500 })), ...(uncShown && !emph ? [{ name: 'Uncategorized', color: '', value: uncVals[hoverIdx!], weight: 500 }] : [])].map((r, i) => (
-                    <div key={i} className="flex items-center gap-2.5 py-0.5 text-[13px]">
-                      <span className={`w-2.5 h-2.5 shrink-0 rounded-[2px]${r.color ? '' : ' uncategorized-hatch'}`} style={r.color ? { background: r.color } : undefined} />
-                      <span className="flex-1 text-content-2 truncate" style={{ fontWeight: r.weight }}>{r.name}</span>
-                      <span className="font-bold tabular-nums">{dollars(r.value)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
+          <div className="text-center text-content-3 text-sm" style={{ padding: '10px 0' }}>
+            {pi != null ? 'No spending in this period.' : 'No spending in this range.'}
+            {pi == null && <NoAccountsPointer loaded={accountsLoaded} count={accounts.length} place="empty" className="mt-1" />}
+          </div>
+        )}
+
+        {hasAnyMoney && (
+          <div className="mt-4 pt-3.5 border-t border-line">
+            <div className="text-[13px] text-content-3 mb-1 min-h-[20px]">
+              {statsLine.map((t, i) => <span key={i} className={t.bold ? 'font-bold' : undefined} style={t.tone ? { color: t.tone } : t.bold ? { color: 'var(--text)' } : undefined}>{t.text}</span>)}
             </div>
-            <div className="text-center text-[12px] font-semibold text-content-3 mt-2" style={{ letterSpacing: '.04em' }}>{buckets[0]?.label.startsWith('Wk') ? 'Weeks' : `Month · ${range.start.slice(0, 4)}`}</div>
-            <div className="mt-4 border-t border-line pt-4 flex flex-wrap gap-2 items-center">
-              {legendChips.map((l) => (
-                <div key={l.key} onClick={l.key === '__total' ? () => setIsolate(null) : isoToggle(l.key, false)} onMouseEnter={() => setHoverLine(l.key)} onMouseLeave={() => setHoverLine(null)} className="tap-grow inline-flex items-center gap-2 h-[34px] px-3 rounded-full cursor-pointer" style={{ border: `1px solid ${l.border}`, background: l.bg, opacity: l.muted ? 0.4 : 1 }}>
-                  <span className="w-2.5 h-2.5 shrink-0 rounded-[3px]" style={{ background: l.color }} />
-                  <span className="text-[13px]" style={{ fontWeight: l.weight }}>{l.name}</span>
-                  <span className="text-[13px] font-bold text-content-3 tabular-nums">{l.total}</span>
-                </div>
-              ))}
-              {hasUnc && (
-                <button type="button" aria-pressed={showUnc} onClick={() => setShowUnc((v) => !v)} className="tap-grow inline-flex items-center gap-2 h-[34px] px-3 rounded-full cursor-pointer" style={{ border: '1px dashed var(--line-strong)', background: 'var(--surface-2)', opacity: showUnc && !(emph) ? 1 : 0.4 }}>
-                  <span className="uncategorized-hatch w-2.5 h-2.5 shrink-0 rounded-[3px] border border-line-strong" aria-hidden="true" />
-                  <span className="text-[13px] font-semibold">Uncategorized</span>
-                  <span className="text-[13px] font-bold text-content-3 tabular-nums">{dollars(uncTotal)}</span>
-                </button>
-              )}
-              {rest.length > 0 && (
-                <button onClick={() => { if (showAll) setIsolate(null); setShowAll((s) => !s); }} className="tap-grow inline-flex items-center gap-1.5 h-[34px] px-3.5 rounded-full text-[13px] font-bold text-primary" style={{ background: 'color-mix(in srgb, var(--primary) 12%, transparent)' }}>
-                  {showAll ? 'Show fewer' : `+${rest.length} more`}
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ transform: showAll ? 'rotate(90deg)' : 'rotate(0deg)' }}><path d="m9 6 6 6-6 6" /></svg>
-                </button>
-              )}
-            </div>
+            <IncomeExpenseChart columns={chartColumns} mode={chartMode} groupName={focusObj?.group.groupName} selected={pi}
+              onSelect={(i) => setPick((cur) => (cur === i ? null : i))} highlight={highlight} isMobile={isMobile} hint={chartHint} />
           </div>
         )}
       </div>
