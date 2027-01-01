@@ -1,7 +1,9 @@
 # Receipts inbox and review
 
 Use only the [verification launch](../SKILL.md) and invented receipts. Sign in as an owner,
-admin or a member with Edit transactions; a member without it sees no Receipts entry.
+admin or a member with Edit transactions to add, type and attach receipts. A member without
+Edit transactions still sees Receipts in the sidebar, the inbox, each receipt page and its
+pictures, but gets no Add receipt, no Attach and no Settings > Receipts.
 
 - **Inbox** (`/receipts`): grouped bands Needs you, Waiting for the bank, Matched and Set aside;
   Status filter, search, a warning bar that jumps to Needs you, and an Add receipt button
@@ -14,7 +16,9 @@ admin or a member with Edit transactions; a member without it sees no Receipts e
   window has a Receipt section with View picture and Unmatch. An unmatched charge offers
   the open receipts whose own page lists it as a charge to pick (the same date window and
   money-in or money-out rules; cash, other-tender and unreadable receipts are not offered),
-  and Add a receipt only to people who can edit.
+  and Add a receipt only to people who can edit. A receipt that may be a duplicate, or whose
+  card belongs to another account, says so and offers Open receipt instead of Attach. Editing
+  the charge's date, amount, description or store asks again while the window stays open.
 - **Settings > Receipts**: read-only reader status. There are no toggles.
 
 `node e2e/receipt-screens.cjs /absolute/verification-evidence /absolute/new-output` drives all
