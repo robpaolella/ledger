@@ -1,0 +1,154 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import type Database from 'better-sqlite3';
+import { computeParts, chargeAgrees, readLines, type ItemRow, type ReceiptFacts, type SplitItem } from '../src/services/receiptSplitMath.js';
+import { itemKey, rememberItem, remembered, storeKey } from '../src/services/receiptItemMemory.js';
+import { GROCERIES, KIDS, SUPPLIES, fixture, receipt, splitOf, sum, type Line } from './helpers/receiptSplitFixture.js';
+
+// Intent (LEDG-41 receipt-splits, "split a matched charge by its receipt's items"): tax is shared over
+// the taxed items, a tip over all of them, and the parts equal the charge to the cent. The worked
+// examples are the plan card's. Nothing here saves a split; it checks the arithmetic and item memory.
+
+let db: Database.Database;
+beforeEach(() => { db = fixture(); });
+
+// The three receipts of the plan card: deodorant (supplies), milk and cheese (groceries), a toy.
+const targetLines = (taxed: boolean): Line[] => [
+  { d: 'DOVE DEO STICK', amount: 5.0, taxed: taxed ? true : null, category: SUPPLIES },
+  { d: 'MILK CHEESE', amount: 7.0, taxed: taxed ? false : null, category: GROCERIES },
+  { d: 'LEGO SET', amount: 12.0, taxed: taxed ? true : null, category: KIDS },
+];
+
+describe('worked-examples: how the charge is shared', () => {
+  it('shares $2.00 tax over $5.00 and $15.00 as 5.50 and 16.50 of 22.00', () => {
+    const r = receipt(db, { total: 22, tax: 2, lines: [{ d: 'DEODORANT', amount: 5, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES }] });
+    expect(splitOf(db, r, 22)).toEqual([[SUPPLIES, 5.5], [GROCERIES, 16.5]]);
+  });
+
+  it('shares tax only over the lines marked taxed: 5.50, 7.00 and 13.20 of 25.70', () => {
+    const r = receipt(db, { total: 25.7, tax: 1.7, lines: targetLines(true) });
+    expect(splitOf(db, r, 25.7)).toEqual([[SUPPLIES, 5.5], [GROCERIES, 7], [KIDS, 13.2]]);
+  });
+
+  it('shares tax over every item when the receipt marks none, or when asked to always: 5.35, 7.50 and 12.85', () => {
+    const unmarked = receipt(db, { total: 25.7, tax: 1.7, lines: targetLines(false) });
+    expect(splitOf(db, unmarked, 25.7)).toEqual([[SUPPLIES, 5.35], [GROCERIES, 7.5], [KIDS, 12.85]]);
+    const marked = receipt(db, { total: 25.7, tax: 1.7, lines: targetLines(true) });
+    expect(splitOf(db, marked, 25.7, 'all')).toEqual([[SUPPLIES, 5.35], [GROCERIES, 7.5], [KIDS, 12.85]]);
+  });
+
+  it('gives leftover cents to the largest part (the first of equals) so the parts always equal the charge', () => {
+    const items = [1, 2, 3].map((n): SplitItem & { categoryId: number } => ({ rowId: n, description: `ITEM ${n}`, quantity: 1, net: 3.33, taxed: null, categoryId: n, categorySource: 'typed' }));
+    const out = computeParts(10, { items, couponsC: 0 }, { total: 10, subtotal: null, tax: 0.01, tip: null }, 'taxed')!;
+    expect(out.map((p) => p.amount)).toEqual([3.34, 3.33, 3.33]);
+    expect(sum(out.map((p) => p.amount))).toBe(10);
+  });
+
+  it('gives the leftover cent to the largest category part, not to the largest single item', () => {
+    const r = receipt(db, { total: 7.01, tax: 0.01, lines: [{ d: 'APPLES', amount: 2, category: GROCERIES }, { d: 'BREAD', amount: 2, category: GROCERIES }, { d: 'PUZZLE', amount: 3, category: KIDS }] });
+    expect(splitOf(db, r, 7.01)).toEqual([[GROCERIES, 4.01], [KIDS, 3]]);
+  });
+
+  it('shares a tip line over all items, taxed or not', () => {
+    const r = receipt(db, { store: 'Sample Cafe', total: 20, tax: 0, tip: 4, lines: [{ d: 'COFFEE', amount: 5, category: GROCERIES, taxed: false }, { d: 'PASTRIES', amount: 15, category: KIDS, taxed: true }] });
+    expect(splitOf(db, r, 24)).toEqual([[GROCERIES, 6], [KIDS, 18]]);
+  });
+
+  it('infers a tip from a charge above the total when the receipt has a blank tip line, over all items and not only the taxed ones', () => {
+    const r = receipt(db, { store: 'Sample Cafe', total: 21, subtotal: 20, tax: 1, tip: 0, lines: [{ d: 'COFFEE', amount: 5, category: GROCERIES, taxed: false }, { d: 'PASTRIES', amount: 15, category: KIDS, taxed: true }] });
+    expect(splitOf(db, r, 25)).toEqual([[GROCERIES, 6], [KIDS, 19]]);
+  });
+
+  it('does not split when the items read cannot explain the charge: $17 of items under a $24 printed subtotal is no fee', () => {
+    const r = receipt(db, { total: 25.7, subtotal: 24, tax: 1.7, lines: [{ d: 'DOVE DEO STICK', amount: 5, category: SUPPLIES }, { d: 'MILK CHEESE', amount: 7, category: GROCERIES }, { d: 'LEGO SET', amount: 5, category: KIDS }] });
+    expect(splitOf(db, r, 25.7)).toBeNull();
+  });
+
+  it('does not split a $22 charge against a receipt whose card payment was $12, or a charge $1 above its total plus the printed tip', () => {
+    const lines: Line[] = [{ d: 'DEODORANT', amount: 5, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES }];
+    const paidPart = receipt(db, { total: 22, subtotal: 20, tax: 2, cardCharge: 12, lines });
+    expect(splitOf(db, paidPart, 22)).toBeNull();
+    expect(chargeAgrees({ id: 1, store_name: null, total: 22, subtotal: 20, tax: 2, tip: null, card_charge: 12 }, 22)).toBe(false);
+    const tipped = receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 3, lines });
+    expect(splitOf(db, tipped, 26)).toBeNull();
+    expect(chargeAgrees({ id: 2, store_name: null, total: 22, subtotal: 20, tax: 2, tip: 3, card_charge: null }, 26)).toBe(false);
+    expect(chargeAgrees({ id: 2, store_name: null, total: 22, subtotal: 20, tax: 2, tip: 3, card_charge: null }, 25)).toBe(true);
+  });
+});
+
+describe('discounts-and-fees', () => {
+  it('keeps an item\'s own discount with that item and shares a whole-receipt coupon and a fee like tax', () => {
+    // 10.00 supplies less its 2.00 discount; 10.00 groceries; a 3.00 whole-receipt coupon; tax 1.60; a 1.00 bag fee.
+    // The pool 1.60 + 1.00 - 3.00 = -0.40 goes over the nets 8 and 10 as -0.18 and -0.22.
+    const r = receipt(db, {
+      total: 17.6, subtotal: 16, tax: 1.6,
+      lines: [
+        { d: 'SHAMPOO', amount: 10, category: SUPPLIES }, { d: 'SHAMPOO COUPON', amount: -2 },
+        { d: 'CEREAL', amount: 10, category: GROCERIES }, { d: 'BAG FEE', amount: 1 }, { d: 'ORDER COUPON', amount: -3 },
+      ],
+    });
+    const out = splitOf(db, r, 17.6)!;
+    expect(out).toEqual([[SUPPLIES, 7.82], [GROCERIES, 9.78]]);
+    expect(sum(out.map(([, a]) => a))).toBe(17.6);
+  });
+
+  it('counts a fee printed below the subtotal as a fee, not as an item', () => {
+    const rows: ItemRow[] = [
+      { id: 1, description: 'CEREAL', quantity: 1, amount: 10, taxed: null, category_id: GROCERIES, category_source: 'typed', after_subtotal: 0 },
+      { id: 2, description: 'SERVICE FEE', quantity: 1, amount: 2, taxed: null, category_id: null, category_source: null, after_subtotal: 1 },
+    ];
+    const facts: ReceiptFacts = { id: 1, store_name: 'Target', total: 12, subtotal: 10, tax: null, tip: null, card_charge: null };
+    const lines = readLines(db, facts, rows);
+    expect(lines).toMatchObject({ couponsC: 200, lateFeesC: 200 });
+    expect(lines.items.map((i) => i.description)).toEqual(['CEREAL']);
+    expect(computeParts(12, { items: lines.items.map((i) => ({ ...i, categoryId: GROCERIES })), couponsC: lines.couponsC, lateFeesC: lines.lateFeesC }, facts, 'taxed')!.map((p) => p.amount)).toEqual([12]);
+  });
+
+  it('shares a discount that takes its item to nothing like a whole-receipt coupon', () => {
+    const rows: ItemRow[] = [
+      { id: 1, description: 'TRIAL SAMPLE', quantity: 1, amount: 3, taxed: null, category_id: KIDS, category_source: 'typed', after_subtotal: 0 },
+      { id: 2, description: 'FREE ITEM DISCOUNT', quantity: 1, amount: -3, taxed: null, category_id: null, category_source: null, after_subtotal: 0 },
+      { id: 3, description: 'CEREAL', quantity: 1, amount: 10, taxed: null, category_id: GROCERIES, category_source: 'typed', after_subtotal: 0 },
+    ];
+    const lines = readLines(db, { id: 1, store_name: 'Target', total: 10, subtotal: 10, tax: null, tip: null, card_charge: null }, rows);
+    expect(lines.items.map((i) => i.description)).toEqual(['CEREAL']);
+    expect(lines.couponsC).toBe(0);
+  });
+});
+
+describe('refund-receipt', () => {
+  it('splits a credit by a refund receipt that prints its lines with negative prices', () => {
+    const r = receipt(db, { total: -22, tax: -2, lines: [{ d: 'DEODORANT', amount: -5, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: -15, category: GROCERIES }] });
+    expect(splitOf(db, r, -22)).toEqual([[SUPPLIES, -5.5], [GROCERIES, -16.5]]);
+  });
+
+  it('splits a credit by a refund receipt with negative parts that lower the same categories', () => {
+    const r = receipt(db, { total: 22, tax: 2, refund: true, lines: [{ d: 'DEODORANT', amount: 5, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 15, category: GROCERIES }] });
+    expect(splitOf(db, r, -22)).toEqual([[SUPPLIES, -5.5], [GROCERIES, -16.5]]);
+  });
+});
+
+describe('item memory', () => {
+  it('reads "DOVE DEO STICK 00123456" and "Dove Deo Stick" as one item at one store', () => {
+    expect(itemKey('DOVE DEO STICK 00123456')).toBe('dove deo stick');
+    expect(itemKey('Dove Deo Stick')).toBe('dove deo stick');
+    expect(storeKey('TARGET #2845')).toBe(storeKey('Target'));
+  });
+
+  it('takes a remembered category over the one the reader gave, except when a person typed it', () => {
+    rememberItem(db, 'Target', 'DOVE DEO STICK 00123456', SUPPLIES);
+    expect(remembered(db, 'Target', 'Dove Deo Stick')).toBe(SUPPLIES);
+    expect(remembered(db, 'Sample Cafe', 'Dove Deo Stick')).toBeNull();
+    const r = receipt(db, { total: 5, lines: [{ d: 'DOVE DEO STICK', amount: 5, category: GROCERIES, source: 'ai' }] });
+    expect(splitOf(db, r, 5)).toEqual([[SUPPLIES, 5]]);
+    const typed = receipt(db, { total: 5, lines: [{ d: 'DOVE DEO STICK', amount: 5, category: GROCERIES, source: 'typed' }] });
+    expect(splitOf(db, typed, 5)).toEqual([[GROCERIES, 5]]);
+  });
+
+  it('keeps the latest category when an item is remembered again, and forgets it with its category', () => {
+    rememberItem(db, 'Target', 'LEGO SET', KIDS);
+    rememberItem(db, 'Target', 'LEGO SET', GROCERIES);
+    expect(remembered(db, 'Target', 'LEGO SET')).toBe(GROCERIES);
+    db.prepare('DELETE FROM categories WHERE id = ?').run(GROCERIES);
+    expect(remembered(db, 'Target', 'LEGO SET')).toBeNull();
+  });
+});
