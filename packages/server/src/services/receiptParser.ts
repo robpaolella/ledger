@@ -865,7 +865,6 @@ export function parseReceiptText(text: string): ParsedReceipt {
     // One rule for what the bill still owes below the subtotal (the balance): total - subtotal - tax, less the tip when the tip is inside the total. A tip printed after a TOTAL that leaves it out
     // is believed only when every payment figure the receipt prints (the card charge, any GRAND TOTAL) equals the total plus the tip; a figure that disagrees, or none, leaves the tip inside the total.
     // Exactly one reading is used, so a corroborated outside tip never also matches the inside reading.
-    const tip = out.tip ?? 0;
     const balance = feeBalance({ ...out, paid: paymentFigures(lines, out.cardCharge) });
     const total = (list: ParsedItem[]): number => cents(list.reduce((acc, f) => acc + f.amount, 0));
     // The fees are kept only when they are exactly that balance. A receipt that does not add up that way stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides;

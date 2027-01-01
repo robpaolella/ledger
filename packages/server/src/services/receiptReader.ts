@@ -189,8 +189,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
           page = { ...page, items: page.items.slice(scan.overlap.length) };
         }
         texts.push(scan.text);
-        // The subtotal splits the whole receipt, not one picture: a fee on a later picture than the subtotal is printed below it.
-        // Whether a fee below the subtotal is on the bill is judged once for the whole receipt (below), never by one picture's own figures: its total may be on another picture.
+        // The subtotal splits the whole receipt, not one picture: a fee-labelled line on a later picture than the subtotal's is printed below it. Whether such a fee is on the bill is judged once for the whole receipt
+        // (below), never by one picture's own figures: its total may be on another picture.
         scan.items = page.items.filter((it) => !it.afterSubtotal && !(subtotalPage !== null && it.amount > 0 && isFeeLine(it.description)));
         if (page.subtotal !== null && subtotalPage === null) subtotalPage = scans.length - 1;
       } catch (err) {
