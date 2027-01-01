@@ -218,10 +218,10 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       if (own) claimed.add(own.at);
       scans[own ? own.scan : lastPrinted].items.push(fee);
     }
-    // Fee-named rows a picture prints below its subtotal that the parser does not recognise as a fee (a reduction, a name after the fee): a model reread of that same picture offering the same amount as a
-    // line is never a purchase, since the printed row places it below the subtotal. A recognised fee the receipt left unconfirmed still reaches the shared balance check as a candidate.
-    const printedFeesLeftOut = below.filter((b) => !claimed.has(b.at) && FEE_LINE_RE.test(b.row.description) && !isFeeLine(b.row.description)).map((b) => ({ scan: b.scan, amount: b.row.amount }));
-    const paidFigures = paymentFigures(texts.join('\n').split('\n'), parsed.cardCharge, parsed.tender);
+    // Fee-named rows a picture prints below its subtotal that no confirmed fee accounts for. A model reread of that picture offering the same row (same name and price) is never a purchase: the printed row
+    // places it below the subtotal. A row the parser does not recognise as a fee is left out; a recognised one goes through the shared balance check as a fee. Each printed row matches one reread line.
+    const printedFeesLeftOut = below.filter((b) => !claimed.has(b.at) && FEE_LINE_RE.test(b.row.description)).map((b) => ({ scan: b.scan, name: b.row.description.toUpperCase().replace(/\s+/g, ' ').trim(), amount: b.row.amount, recognised: isFeeLine(b.row.description) }));
+    const paidFigures = paymentFigures(texts.join('\n').split('\n'), parsed);
     // Fail closed: a card payment that shows any hint of another payment goes to Needs you, with its card amount kept as the suggestion.
     parsed.tender = failClosedTender(parsed.tender, texts.join('\n'));
     let readBy = source === 'pdf' ? 'pdf' : 'builtin';
@@ -246,8 +246,15 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       let recovered = withoutOverlap(ai.items ?? [], scans[index].overlap);
       // Only a picture after the one holding the subtotal is known to print below it; one that may hold the subtotal itself is left unmarked.
       // A fee-named row there that is not a recognised fee (a reduction, a name after the fee) gets the whole-receipt parser's answer: left out, and the receipt says lines may be missing.
-      const offered = recovered.filter((it) => it.amount > 0 && FEE_LINE_RE.test(it.description) && printedFeesLeftOut.some((m) => m.scan === index && Math.abs(m.amount - it.amount) <= 0.005));
-      if (offered.length) { recovered = recovered.filter((it) => !offered.includes(it)); modelFeesLeftOut = true; }
+      const printed = printedFeesLeftOut.filter((p) => p.scan === index);
+      recovered = recovered.flatMap((it) => {
+        const at = it.amount > 0 ? printed.findIndex((p) => p.name === it.description.toUpperCase().replace(/\s+/g, ' ').trim() && Math.abs(p.amount - it.amount) <= 0.005) : -1;
+        if (at < 0) return [it];
+        const [row] = printed.splice(at, 1);
+        if (row.recognised) return [{ ...it, afterSubtotal: true }];
+        modelFeesLeftOut = true;
+        return [];
+      });
       if (subtotalPage !== null && index > subtotalPage) {
         const unrecognised = recovered.filter((it) => it.amount > 0 && FEE_LINE_RE.test(it.description) && !isFeeLine(it.description));
         if (unrecognised.length) { recovered = recovered.filter((it) => !unrecognised.includes(it)); modelFeesLeftOut = true; }
