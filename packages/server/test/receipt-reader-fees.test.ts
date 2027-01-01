@@ -9,7 +9,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { parseReceiptText } from '../src/services/receiptParser.js';
+import { feeBalance, parseReceiptText } from '../src/services/receiptParser.js';
 
 // Intent (recut of the receipt reader fixes): a fee printed below the receipt's subtotal is a line of the bill
 // that the subtotal does not include; pictures of one long receipt repeat their joining lines, which count
@@ -626,12 +626,14 @@ describe('a model reread never erases a fee the receipt text confirmed, and neve
     const split = await readAs(3401, F7B, byPicture([['MILK', 20], ['EGGS', 5], ['SERVICE FEE', 4]], [['SERVICE FEE', 4]]));
     expect(amounts(one).sort((a, b) => a - b)).toEqual([4, 5, 20]);
     expect(one.readError).toBeNull();
+    expect(split.asked).toBeGreaterThan(0);
     expect(settled(split)).toEqual(settled(one));
   });
 
   it('keeps them when the fee is on the lines the next picture repeats and the model reads it on both pictures', async () => {
     const one = await control(3406);
     const split = await readAs(3402, [F7B[0], lines('SUBTOTAL 25.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00')], byPicture([['MILK', 20], ['EGGS', 5], ['SERVICE FEE', 4]], [['SERVICE FEE', 4]]));
+    expect(split.asked).toBeGreaterThan(0);
     expect(settled(split)).toEqual(settled(one));
   });
 
@@ -639,6 +641,7 @@ describe('a model reread never erases a fee the receipt text confirmed, and neve
     const whole = await readAs(3403, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'));
     const split = await readAs(3404, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00'), lines('TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')], byPicture([['MILK', 20], ['SERVICE FEE', 4]], [['SERVICE FEE', 4]]));
     expect(withPosition(whole)).toEqual([[20, false], [4, true]]);
+    expect(split.asked).toBeGreaterThan(0);
     expect(settled(split)).toEqual(settled(whole));
   });
 
@@ -656,7 +659,58 @@ describe('a model reread never erases a fee the receipt text confirmed, and neve
     expect(amounts(text)).toEqual([20]);
     expect(text.readError).toMatch(/may be missing/);
     const model = await readAs(3430 + row.length, [pictures[0], lines('TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')], byPicture([], [[row.replace(/ 4\.00$/, ''), 4]]));
+    expect(model.asked).toBeGreaterThan(0);
     expect(amounts(model)).toEqual([20]);
     expect(model.readError).toMatch(/may be missing/);
+  });
+});
+
+describe('the four reader repros: a printed fee survives the model, picture order and payment figures', () => {
+  const reply = (fields: Record<string, unknown>) => ({ status: 200, content: JSON.stringify(fields) });
+
+  it('keeps a printed fee when the model reads a tip on the totals picture, as the model-off read does', async () => {
+    const pictures = [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00'), lines('TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')];
+    const off = await readAs(3500, pictures);
+    expect(withPosition(off)).toEqual([[20, false], [4, true]]);
+    let reached = 0;
+    const on = await readAs(3501, pictures, [() => { reached++; return reply({ tip: 4, items: [] }); }, () => { reached++; return reply({ tip: 4, items: [] }); }]);
+    expect(reached).toBeGreaterThan(0);
+    expect(withPosition(on)).toEqual(withPosition(off));
+    expect(on.readError).toBeNull();
+  });
+
+  it('puts a fee after an unpriced SUBTOTAL heading on its own picture, in the joined bill\'s order', async () => {
+    const joined = await readAs(3502, lines('FEE MART', 'SUBTOTAL', 'SERVICE FEE 4.00', 'MILK 20.00', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'));
+    const split = await readAs(3503, [lines('FEE MART', 'SUBTOTAL', 'SERVICE FEE 4.00'), lines('MILK 20.00', 'SUBTOTAL 24.00'), lines('SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00')]);
+    expect(named(joined)).toEqual([['SERVICE FEE', 4], ['MILK', 20], ['SERVICE FEE', 4]]);
+    expect(withPosition(joined)).toEqual([[4, false], [20, false], [4, true]]);
+    expect(withPosition(split)).toEqual(withPosition(joined));
+  });
+
+  it('never saves a fee the receipt prints below its subtotal as the missing purchase when the model rereads the same picture', async () => {
+    let reached = 0;
+    const r = await readAs(3504, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'DELIVERY FEE - DOORDASH 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'),
+      [() => { reached++; return items(['MILK', 20], ['DELIVERY FEE - DOORDASH', 4]); }]);
+    expect(reached).toBe(1);
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it('still saves a fee-named purchase printed above the subtotal', async () => {
+    const r = await readAs(3505, lines('FEE MART', 'MILK 20.00', 'DELIVERY FEE - DOORDASH 4.00', 'SUBTOTAL 24.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'));
+    expect(amounts(r)).toEqual([20, 4]);
+    expect(r.readError).toBeNull();
+  });
+
+  it('confirms no fee when the card charge and GRAND TOTAL disagree with no tip printed, and leaves it out with a warning', async () => {
+    expect(feeBalance({ subtotal: 20, tax: 2, total: 26, tip: null, paid: [26, 29] })).toBeNull();
+    const r = await readAs(3506, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'GRAND TOTAL 29.00', 'VISA ****4242 26.00'));
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it('still confirms a fee on a genuine split tender, where the card takes only part of the whole payment', () => {
+    const r = parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 16.00', 'CASH 10.00'));
+    expect(r.items.filter((i) => i.afterSubtotal).map((i) => i.amount)).toEqual([4]);
   });
 });

@@ -587,16 +587,21 @@ export const paymentFigures = (lines: string[], cardCharge: number | null): numb
   [...(cardCharge !== null ? [cardCharge] : []), ...lines.filter((l) => /\bgrand\s+total\b/i.test(l)).flatMap((l) => moneyIn(l))];
 /**
  * What the bill still owes below the subtotal: total - subtotal - tax, less the tip when it is inside the total. A tip printed after a TOTAL that leaves it out is believed only when every payment figure
- * equals the total plus the tip. Read from the whole receipt, wherever its pictures split it; null when the total or subtotal is unknown.
+ * equals the total plus the tip, and payment figures that differ from one another leave the balance unknown (null). Read from the whole receipt, wherever its pictures split it; null when the total or subtotal is unknown.
  */
 export const feeBalance = (f: { total: number | null; subtotal: number | null; tax: number | null; tip: number | null; paid: number[] }): number | null => {
   if (f.total === null || f.subtotal === null) return null;
   const tip = f.tip ?? 0;
   const withTip = (m: number): boolean => Math.abs(m - cents(f.total! + tip)) <= 0.02;
-  // Payment figures that disagree about whether the tip is in the total settle nothing, so no fee is confirmed against either reading.
-  if (tip > 0 && f.paid.some(withTip) && !f.paid.every(withTip)) return null;
+  // Whole-payment figures (a whole-bill card charge, any GRAND TOTAL; callers leave out the card part of a split tender) that differ from each other settle nothing: no balance is confirmed against either, whether or not a tip is printed.
+  if (f.paid.some((m) => Math.abs(m - f.paid[0]) > 0.02)) return null;
   const tipOutside = tip > 0 && f.paid.length > 0 && f.paid.every(withTip);
   return cents(f.total - f.subtotal - (f.tax ?? 0) - (tipOutside ? 0 : tip));
+};
+/** Whether a printed row is a priced subtotal row, the row where the parser starts reading fees below it. */
+export const isSubtotalRow = (line: string): boolean => {
+  const clean = withoutTrailingFee(line.replace(/\s+/g, ' ').trim());
+  return moneyIn(clean).length > 0 && SUBTOTAL_RE.test(clean);
 };
 /** The item a single printed row reads as (as it would below a subtotal), or null; lets a caller find which picture printed a fee the whole receipt confirmed. */
 export const feeRowOf = (line: string): ParsedItem | null => parseItems([withoutBalanceNote(line.replace(/\s+/g, ' ').trim())], 1, true).filter((i) => i.amount > 0)[0] ?? null;
@@ -868,9 +873,9 @@ export function parseReceiptText(text: string): ParsedReceipt {
     const below = lines.slice(subtotalAt + 1, end).filter((_, k) => !classified.has(subtotalAt + 1 + k));
     const rows = parseItems(below, below.length, true).filter((i) => i.amount > 0);
     // One rule for what the bill still owes below the subtotal (the balance): total - subtotal - tax, less the tip when the tip is inside the total. A tip printed after a TOTAL that leaves it out
-    // is believed only when every payment figure the receipt prints (the card charge, any GRAND TOTAL) equals the total plus the tip; a figure that disagrees, or none, leaves the tip inside the total.
+    // is believed only when every payment figure the receipt prints (the card charge, any GRAND TOTAL) equals the total plus the tip; figures that disagree with one another settle no balance, and none leaves the tip inside the total.
     // Exactly one reading is used, so a corroborated outside tip never also matches the inside reading.
-    const balance = feeBalance({ ...out, paid: paymentFigures(lines, out.cardCharge) });
+    const balance = feeBalance({ ...out, paid: paymentFigures(lines, out.tender === 'split' ? null : out.cardCharge) });
     const total = (list: ParsedItem[]): number => cents(list.reduce((acc, f) => acc + f.amount, 0));
     // The fees are kept only when they are exactly that balance. A receipt that does not add up that way stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides;
     // no charge amount is ever changed here.
