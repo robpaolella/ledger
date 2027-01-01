@@ -128,6 +128,9 @@ export function computeParts(
     }
   }
   const restC = chargeC - itemsC - couponsC - taxC - tipC;
+  // A charge below the bill is a card payment for part of it (the tender checks above refuse any other gap). The whole bill is
+  // allocated first, then the payment is spread over those category totals, so the other tender is never charged to one category.
+  const partial = restC < -1;
 
   const marked = items.some((i) => i.taxed === true);
   const sharers = mode === 'taxed' && marked ? items.filter((i) => i.taxed === true) : items;
@@ -139,7 +142,7 @@ export function computeParts(
     const shares = allocateAmounts(poolC / 100, cats.map((c) => base.get(c)! / 100));
     return new Map(cats.map((c, k) => [c, cents(shares[k])]));
   };
-  const shared = spread(taxC + couponsC + restC, sharers);
+  const shared = spread(taxC + couponsC + (partial ? 0 : restC), sharers);
   const tipped = spread(tipC, items);
 
   const buckets = new Map<number, { amountC: number; items: SplitItem[] }>();
@@ -149,9 +152,11 @@ export function computeParts(
     b.items.push(i);
     buckets.set(i.categoryId, b);
   }
-  const parts = [...buckets].map(([categoryId, b]) => ({
-    categoryId, amount: (b.amountC + (shared.get(categoryId) ?? 0) + (tipped.get(categoryId) ?? 0)) / 100, items: b.items,
+  const whole = [...buckets].map(([categoryId, b]) => ({
+    categoryId, amountC: b.amountC + (shared.get(categoryId) ?? 0) + (tipped.get(categoryId) ?? 0), items: b.items,
   }));
+  const paid = partial ? allocateAmounts(chargeC / 100, whole.map((w) => w.amountC / 100)).map(cents) : whole.map((w) => w.amountC);
+  const parts = whole.map((w, k) => ({ categoryId: w.categoryId, amount: paid[k] / 100, items: w.items }));
   // The pools are exact, so the parts always sum to the charge; refuse anything else.
   if (parts.some((p) => p.amount <= 0) || parts.reduce((s, p) => s + cents(p.amount), 0) !== chargeC) return null;
   return parts;

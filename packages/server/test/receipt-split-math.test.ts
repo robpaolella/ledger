@@ -75,6 +75,31 @@ describe('worked-examples: how the charge is shared', () => {
   });
 });
 
+describe('partial card payment', () => {
+  // $5 taxed and $15 untaxed items, $2 tax on the taxed one: a $22 bill of 7.00 and 15.00 by category, part of it paid by another tender.
+  const mixed = (cardCharge: number): number => receipt(db, {
+    total: 22, subtotal: 20, tax: 2, cardCharge,
+    lines: [{ d: 'DEODORANT', amount: 5, taxed: true, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 15, taxed: false, category: GROCERIES }],
+  });
+
+  it('spreads a $12 card payment over the whole $22 bill as 3.82 and 8.18, not against the taxed item alone', () => {
+    const out = splitOf(db, mixed(12), 12)!;
+    expect(out).toEqual([[SUPPLIES, 3.82], [GROCERIES, 8.18]]);
+    expect(sum(out.map(([, a]) => a))).toBe(12);
+  });
+
+  it('spreads a $20 card payment as 6.36 and 13.64', () => {
+    const out = splitOf(db, mixed(20), 20)!;
+    expect(out).toEqual([[SUPPLIES, 6.36], [GROCERIES, 13.64]]);
+    expect(sum(out.map(([, a]) => a))).toBe(20);
+  });
+
+  it('still refuses a charge that is neither the card payment nor the total', () => {
+    expect(splitOf(db, mixed(12), 14)).toBeNull();
+    expect(splitOf(db, mixed(12), 22)).toBeNull();
+  });
+});
+
 describe('discounts-and-fees', () => {
   it('keeps an item\'s own discount with that item and shares a whole-receipt coupon and a fee like tax', () => {
     // 10.00 supplies less its 2.00 discount; 10.00 groceries; a 3.00 whole-receipt coupon; tax 1.60; a 1.00 bag fee.
