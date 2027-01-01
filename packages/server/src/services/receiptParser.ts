@@ -582,6 +582,19 @@ export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
 const FEE_NOUNS = new Set(['FEE', 'FEES', 'SURCHARGE', 'SURCHARGES', 'CHARGE', 'CHARGES']);
 const FEE_QUALIFIERS = new Set(['NONREFUNDABLE', 'NON-REFUNDABLE', 'APPLIED', 'ADDED', 'REQUIRED', 'MANDATORY']);
 const LEADING_REDUCTIONS = new Set(['LESS', 'MINUS', 'NO', 'WAIVED', 'REFUNDED', 'DISCOUNTED', 'CREDITED', 'REVERSED', 'REMOVED', 'VOIDED', 'COMPED', 'REDUCED']);
+/** The figures a receipt prints for what was paid: the card charge and any GRAND TOTAL line. */
+export const paymentFigures = (lines: string[], cardCharge: number | null): number[] =>
+  [...(cardCharge !== null ? [cardCharge] : []), ...lines.filter((l) => /\bgrand\s+total\b/i.test(l)).flatMap((l) => moneyIn(l))];
+/**
+ * What the bill still owes below the subtotal: total - subtotal - tax, less the tip when it is inside the total. A tip printed after a TOTAL that leaves it out is believed only when every payment figure
+ * equals the total plus the tip. Read from the whole receipt, wherever its pictures split it; null when the total or subtotal is unknown.
+ */
+export const feeBalance = (f: { total: number | null; subtotal: number | null; tax: number | null; tip: number | null; paid: number[] }): number | null => {
+  if (f.total === null || f.subtotal === null) return null;
+  const tip = f.tip ?? 0;
+  const tipOutside = tip > 0 && f.paid.length > 0 && f.paid.every((m) => Math.abs(m - cents(f.total! + tip)) <= 0.02);
+  return cents(f.total - f.subtotal - (f.tax ?? 0) - (tipOutside ? 0 : tip));
+};
 const REDUCTION_HEADS = new Set(['DISCOUNT', 'DISCOUNTS', 'CREDIT', 'CREDITS', 'WAIVER', 'REFUND', 'REBATE', 'COUPON', 'PROMO', 'PROMOTION', 'ADJUSTMENT', 'REDUCTION', 'COMP', 'ALLOWANCE', 'REVERSAL']);
 const REDUCTION_LINKS = new Set(['ON', 'OF', 'FOR', 'TO']);
 export const isFeeLine = (description: string): boolean => {
@@ -853,9 +866,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
     // is believed only when every payment figure the receipt prints (the card charge, any GRAND TOTAL) equals the total plus the tip; a figure that disagrees, or none, leaves the tip inside the total.
     // Exactly one reading is used, so a corroborated outside tip never also matches the inside reading.
     const tip = out.tip ?? 0;
-    const paid = [...(out.cardCharge !== null ? [out.cardCharge] : []), ...lines.filter((l) => /\bgrand\s+total\b/i.test(l)).flatMap((l) => moneyIn(l))];
-    const tipOutside = tip > 0 && out.total !== null && paid.length > 0 && paid.every((m) => Math.abs(m - cents(out.total! + tip)) <= 0.02);
-    const balance = out.total !== null && out.subtotal !== null ? cents(out.total - out.subtotal - (out.tax ?? 0) - (tipOutside ? 0 : tip)) : null;
+    const balance = feeBalance({ ...out, paid: paymentFigures(lines, out.cardCharge) });
     const total = (list: ParsedItem[]): number => cents(list.reduce((acc, f) => acc + f.amount, 0));
     // The fees are kept only when they are exactly that balance. A receipt that does not add up that way stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides;
     // no charge amount is ever changed here.

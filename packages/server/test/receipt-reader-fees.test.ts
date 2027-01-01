@@ -543,3 +543,34 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(early.readError).toBeNull();
   });
 });
+
+describe('a fee is confirmed by the whole receipt, wherever its pictures split it', () => {
+  it('does not store a fee on the next picture that the total and card charge there do not support, and says the lines may be missing', async () => {
+    const card = await readAs(3100, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('SERVICE FEE 4.00', 'TOTAL 22.00', 'VISA ****4242 22.00')]);
+    expect(card.items.map((i) => i.amount)).toEqual([20]);
+    expect(card.readError).toMatch(/may be missing/);
+    const cash = await readAs(3101, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('SERVICE FEE 4.00', 'TOTAL 30.00', 'CASH 30.00')]);
+    expect(cash.items.map((i) => i.amount)).toEqual([20]);
+    expect(cash.readError).toMatch(/may be missing/);
+  });
+
+  it('does not store a model-recovered fee that the whole receipt does not support', async () => {
+    const r = await readAs(3102, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('TOTAL 22.00', 'VISA ****4242 22.00')], [() => items(['SERVICE FEE', 4])]);
+    expect(r.items.map((i) => i.amount)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it('keeps a fee on the first picture when tax and the total that confirm it are on the next, like the one-picture bill', async () => {
+    const split = await readAs(3103, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00'), lines('TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')]);
+    const whole = await readAs(3104, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'));
+    expect(withPosition(split)).toEqual([[20, false], [4, true]]);
+    expect(withPosition(split)).toEqual(withPosition(whole));
+    expect(split.readError).toBeNull();
+  });
+
+  it('keeps a fee once when the next picture repeats it and a model reads it again', async () => {
+    const r = await readAs(3105, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00'), lines('SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')], [() => items(['SERVICE FEE', 4])]);
+    expect(withPosition(r)).toEqual([[20, false], [4, true]]);
+    expect(r.readError).toBeNull();
+  });
+});
