@@ -434,10 +434,33 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'CASH 30.00', 'CHANGE 4.00')).feesWithheld).toBe(true);
   });
 
-  it('accepts a fee whether the tip is inside the total or printed on its own after a total without it', () => {
-    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 29.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 4, true]]);
-    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 4, true]]);
-    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 27.00').items).toEqual([['MILK', 20, false]]);
+  it('accepts a fee with the tip inside the total, and with the tip after a total only when the card charge or a GRAND TOTAL corroborates it', () => {
+    const kept = [['MILK', 20, false], ['SERVICE FEE', 4, true]];
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 29.00').items).toEqual(kept);
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 29.00').items).toEqual(kept);
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'TIP 3.00', 'VISA ****4242 29.00').items).toEqual(kept);
+    // Neighbouring controls: no corroboration, or one that does not fit, leaves the fee out and flagged.
+    for (const rows of [['TOTAL 26.00', 'TIP 3.00'], ['TOTAL 26.00', 'TIP 3.00', 'VISA ****4242 26.00'], ['TOTAL 26.00', 'TIP 3.00', 'GRAND TOTAL 30.00'], ['TIP 3.00', 'TOTAL 27.00']]) {
+      const r = parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', ...rows));
+      expect(r.items.map((i) => i.description)).toEqual(['MILK']);
+      expect(r.feesWithheld).toBe(true);
+    }
+  });
+
+  it.each([
+    ['DELIVERY FEE - DOORDASH 3.00', ['TAX 2.00', 'TOTAL 25.00']],
+    ['DELIVERY FEE - DOORDASH 3.00', ['TAX 2.00']],
+    ['DELIVERY FEE - DOORDASH 3.00', ['TOTAL 23.00']],
+    ['DELIVERY FEE - DOORDASH 3.00', []],
+    ['ENVIRONMENTAL FEE CA 3.00', []],
+  ])('flags a fee whose label carries a trailing name or region: %s with %j', (row, rest) => {
+    const r = parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', row, ...rest));
+    expect(r.items.map((i) => i.description)).toEqual(['MILK']);
+    expect(r.feesWithheld).toBe(true);
+  });
+
+  it('does not flag a named-fee row the printed totals show is no charge', () => {
+    expect(parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE WAIVER 2.00', 'TAX 2.00', 'TOTAL 22.00')).feesWithheld).toBe(false);
   });
 
   it.each([
@@ -452,6 +475,7 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
   it.each([
     ['a fee and a discount on it together', ['MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'SERVICE FEE DISCOUNT 2.00', 'TAX 2.00', 'TOTAL 24.00', 'VISA ****4242 24.00']],
     ['a fee label with a trailing name', ['MILK 20.00', 'SUBTOTAL 20.00', 'DELIVERY FEE - DOORDASH 3.00', 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00']],
+    ['a fee label with a trailing name and no tax or total line', ['MILK 20.00', 'SUBTOTAL 20.00', 'DELIVERY FEE - DOORDASH 3.00']],
     ['a fee label with a trailing region', ['MILK 20.00', 'SUBTOTAL 20.00', 'ENVIRONMENTAL FEE CA 3.00', 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00']],
   ])('leaves out fees the receipt cannot confirm and flags them for review: %s', async (name, rows) => {
     const r = await readAs(2800 + name.length, lines('FEE MART', ...rows));
