@@ -12,8 +12,8 @@ import { enqueueReceiptRead, pendingReads } from '../services/receiptReader.js';
 import { applyFields, replaceItems, resetReading, type FieldValues, type ItemInput } from '../services/receipts.js';
 import { verifiedVision, visionConfig } from '../services/receiptAi.js';
 import {
-  MATCH_AUTO_KEY, attachReceipt, confirmReceiptMatch, linkedCardClue, matchContext, pendingLooks, possibleDuplicateOf,
-  learnedNote, receiptChangedQuietly, rejectCardLink, releaseReceiptLink, stageOf, suggestionsFor, unmatchReceipt,
+  MATCH_AUTO_KEY, attachReceipt, linkedCardClue, matchContext, possibleDuplicateOf,
+  learnedNote, receiptChangedQuietly, rejectCardLink, stageOf, suggestionsFor, unmatchReceipt,
 } from '../services/receiptMatch.js';
 import { isValidYmd, toFinite, toId } from '../utils/validate.js';
 
@@ -97,8 +97,8 @@ function detail(id: number) {
   }));
   const fields = Object.fromEntries((sqlite.prepare('SELECT name, source, confidence FROM receipt_fields WHERE receipt_id = ?').all(id) as
     { name: string; source: string; confidence: number | null }[]).map((f) => [f.name, { source: f.source, confidence: f.confidence }]));
-  const match = sqlite.prepare('SELECT transaction_id, matched_by, confidence, clues_json, review_opened, created_at FROM receipt_matches WHERE receipt_id = ?').get(id) as
-    { transaction_id: number; matched_by: string; confidence: number | null; clues_json: string | null; review_opened: number; created_at: string } | undefined;
+  const match = sqlite.prepare('SELECT transaction_id, matched_by, confidence, clues_json, created_at FROM receipt_matches WHERE receipt_id = ?').get(id) as
+    { transaction_id: number; matched_by: string; confidence: number | null; clues_json: string | null; created_at: string } | undefined;
   const link = match ? linkedCardClue(sqlite, id) : null;
   return {
     ...summary(r), files, items, fields,
@@ -106,9 +106,7 @@ function detail(id: number) {
     possibleDuplicateOf: match ? null : possibleDuplicateOf(sqlite, id),
     match: match ? {
       transactionId: match.transaction_id, transaction: chargeInfo(match.transaction_id), matchedBy: match.matched_by, confidence: match.confidence, createdAt: match.created_at,
-      // An automatic match waits for "Looks right" or Undo whether or not it opened a Review item of its own.
-      needsLook: match.matched_by === 'auto', reviewOpened: match.review_opened === 1,
-      // What Undo will forget is read from the evidence that stands now, not from what attaching once said.
+      // What Unmatch will forget is read from the evidence that stands now, not from what attaching once said.
       // The card comparison saved when it attached may have judged AI-only digits; the current one is shown instead.
       clues: match.clues_json ? { ...JSON.parse(match.clues_json), card: link!.clue, noted: learnedNote(sqlite, id) } : null,
       // The card line: the printed digits against the account, judged as they stood before this receipt taught anything.
@@ -279,11 +277,6 @@ router.put('/reader', requireRole('admin'), (req: Request, res: Response) => {
   res.json({ data: { builtIn: true, visionModel: getConfig(sqlite, 'receipts.vision_model') || null, pending: pendingReads() } });
 });
 
-
-// GET /api/receipts/looks — automatic matches still waiting for "Looks right" or Undo, for Review (each undoes with POST /:id/unmatch)
-router.get('/looks', (_req: Request, res: Response) => {
-  res.json({ data: pendingLooks(sqlite) });
-});
 
 // GET /api/receipts/settings — Settings > Receipts (anyone signed in can read)
 router.get('/settings', (_req: Request, res: Response) => {
@@ -487,17 +480,10 @@ router.post('/:id/match', requirePermission('transactions.edit'), (req: Request,
   res.json({ data: detail(id) });
 });
 
-// POST /api/receipts/:id/confirm — "Looks right" on an automatic match
-router.post('/:id/confirm', requirePermission('transactions.edit'), (req: Request, res: Response) => {
-  const id = parseId(req);
-  if (!id || !confirmReceiptMatch(sqlite, id, req.user!.userId)) return res.status(404).json({ error: 'This receipt is not matched' });
-  res.json({ data: detail(id) });
-});
-
-// POST /api/receipts/:id/unmatch — also Review's Undo and the first half of Change match
+// POST /api/receipts/:id/unmatch — also the first half of Change match
 router.post('/:id/unmatch', requirePermission('transactions.edit'), (req: Request, res: Response) => {
   const id = parseId(req);
-  if (!id || !unmatchReceipt(sqlite, id, { userId: req.user!.userId })) return res.status(404).json({ error: 'This receipt is not matched' });
+  if (!id || !unmatchReceipt(sqlite, id)) return res.status(404).json({ error: 'This receipt is not matched' });
   res.json({ data: detail(id) });
 });
 
@@ -532,11 +518,8 @@ router.delete('/:id', (req: Request, res: Response) => {
   try {
     removal = stageRemoval(files);
     try {
-      // Deleting takes the link, the Review item its match opened and what it taught with it; the transaction keeps its category and split.
-      sqlite.transaction(() => {
-        releaseReceiptLink(sqlite, r.id, req.user!.userId);
-        sqlite.prepare('DELETE FROM receipts WHERE id = ?').run(r.id);
-      })();
+      // The cascade takes the link, and the link's trigger what it taught; the transaction keeps its category and split.
+      sqlite.prepare('DELETE FROM receipts WHERE id = ?').run(r.id);
     } catch (err) { removal.rollback(); throw err; }
   } catch (err) {
     console.error('DELETE /receipts/:id error:', err);
