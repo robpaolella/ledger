@@ -54,3 +54,4 @@ Settled by the accepted plan (LEDG-41), not by a separate answer:
 
 Held back:
 - The AI receipt reader Settings card (12 pictures in `screenshots/approved/manifest.json`, `excluded`). Its wording predates the approved reader choice: a built-in reader for everyone, with an optional local model for items. It is not approved until its wording matches.
+- Left out of the manual-only receipts build at Robert's choice (18 pictures, also in `excluded`): the Review item for an automatic match (`review-auto`), split by item (`split-review`, `split-pick`, `split-applied`) and the camera on desktop (`add-camera` at 1440). Ledger does not attach receipts by itself, split by item is not built, and Add receipt on desktop offers choosing files only. Each is held until that work is built and approved.

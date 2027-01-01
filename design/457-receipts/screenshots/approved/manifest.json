@@ -11,28 +11,12 @@
   },
   "images": [
     {
-      "image": "add-camera-dark-1440.png",
-      "state": "add-camera",
-      "role": "owner",
-      "theme": "dark",
-      "width": 1440,
-      "height": 900
-    },
-    {
       "image": "add-camera-dark-390.png",
       "state": "add-camera",
       "role": "owner",
       "theme": "dark",
       "width": 390,
       "height": 844
-    },
-    {
-      "image": "add-camera-light-1440.png",
-      "state": "add-camera",
-      "role": "owner",
-      "theme": "light",
-      "width": 1440,
-      "height": 900
     },
     {
       "image": "add-camera-light-390.png",
@@ -811,38 +795,6 @@
       "height": 844
     },
     {
-      "image": "review-auto-dark-1440.png",
-      "state": "review-auto",
-      "role": "owner",
-      "theme": "dark",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "image": "review-auto-dark-390.png",
-      "state": "review-auto",
-      "role": "owner",
-      "theme": "dark",
-      "width": 390,
-      "height": 844
-    },
-    {
-      "image": "review-auto-light-1440.png",
-      "state": "review-auto",
-      "role": "owner",
-      "theme": "light",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "image": "review-auto-light-390.png",
-      "state": "review-auto",
-      "role": "owner",
-      "theme": "light",
-      "width": 390,
-      "height": 844
-    },
-    {
       "image": "settings-index-dark-1440.png",
       "state": "settings-index",
       "role": "owner",
@@ -901,102 +853,6 @@
     {
       "image": "settings-receipts-light-390.png",
       "state": "settings-receipts",
-      "role": "owner",
-      "theme": "light",
-      "width": 390,
-      "height": 844
-    },
-    {
-      "image": "split-applied-dark-1440.png",
-      "state": "split-applied",
-      "role": "owner",
-      "theme": "dark",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "image": "split-applied-dark-390.png",
-      "state": "split-applied",
-      "role": "owner",
-      "theme": "dark",
-      "width": 390,
-      "height": 844
-    },
-    {
-      "image": "split-applied-light-1440.png",
-      "state": "split-applied",
-      "role": "owner",
-      "theme": "light",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "image": "split-applied-light-390.png",
-      "state": "split-applied",
-      "role": "owner",
-      "theme": "light",
-      "width": 390,
-      "height": 844
-    },
-    {
-      "image": "split-pick-dark-1440.png",
-      "state": "split-pick",
-      "role": "owner",
-      "theme": "dark",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "image": "split-pick-dark-390.png",
-      "state": "split-pick",
-      "role": "owner",
-      "theme": "dark",
-      "width": 390,
-      "height": 844
-    },
-    {
-      "image": "split-pick-light-1440.png",
-      "state": "split-pick",
-      "role": "owner",
-      "theme": "light",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "image": "split-pick-light-390.png",
-      "state": "split-pick",
-      "role": "owner",
-      "theme": "light",
-      "width": 390,
-      "height": 844
-    },
-    {
-      "image": "split-review-dark-1440.png",
-      "state": "split-review",
-      "role": "owner",
-      "theme": "dark",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "image": "split-review-dark-390.png",
-      "state": "split-review",
-      "role": "owner",
-      "theme": "dark",
-      "width": 390,
-      "height": 844
-    },
-    {
-      "image": "split-review-light-1440.png",
-      "state": "split-review",
-      "role": "owner",
-      "theme": "light",
-      "width": 1440,
-      "height": 900
-    },
-    {
-      "image": "split-review-light-390.png",
-      "state": "split-review",
       "role": "owner",
       "theme": "light",
       "width": 390,
@@ -1115,6 +971,78 @@
     {
       "image": "settings-extras-off-light-390.png",
       "reason": "AI receipt reader Settings card: its wording predates the approved reader choice (a built-in reader for everyone, with an optional local model for items). Held until the wording matches."
+    },
+    {
+      "image": "add-camera-dark-1440.png",
+      "reason": "Camera on desktop: Robert chose to leave it out of the manual-only receipts build. On desktop, Add receipt offers choosing files only; held until a desktop camera is built."
+    },
+    {
+      "image": "add-camera-light-1440.png",
+      "reason": "Camera on desktop: Robert chose to leave it out of the manual-only receipts build. On desktop, Add receipt offers choosing files only; held until a desktop camera is built."
+    },
+    {
+      "image": "review-auto-dark-1440.png",
+      "reason": "Review item for an automatic match: Robert chose to leave it out of the manual-only receipts build. Ledger never attaches a receipt by itself, so the screen has nothing to show until automatic matching is built and approved."
+    },
+    {
+      "image": "review-auto-dark-390.png",
+      "reason": "Review item for an automatic match: Robert chose to leave it out of the manual-only receipts build. Ledger never attaches a receipt by itself, so the screen has nothing to show until automatic matching is built and approved."
+    },
+    {
+      "image": "review-auto-light-1440.png",
+      "reason": "Review item for an automatic match: Robert chose to leave it out of the manual-only receipts build. Ledger never attaches a receipt by itself, so the screen has nothing to show until automatic matching is built and approved."
+    },
+    {
+      "image": "review-auto-light-390.png",
+      "reason": "Review item for an automatic match: Robert chose to leave it out of the manual-only receipts build. Ledger never attaches a receipt by itself, so the screen has nothing to show until automatic matching is built and approved."
+    },
+    {
+      "image": "split-applied-dark-1440.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-applied-dark-390.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-applied-light-1440.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-applied-light-390.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-pick-dark-1440.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-pick-dark-390.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-pick-light-1440.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-pick-light-390.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-review-dark-1440.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-review-dark-390.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-review-light-1440.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
+    },
+    {
+      "image": "split-review-light-390.png",
+      "reason": "Split by item: Robert chose to leave it out of the manual-only receipts build. Split by item is not built; held until it is."
     }
   ]
 }
