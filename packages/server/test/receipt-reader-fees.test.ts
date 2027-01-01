@@ -487,6 +487,26 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(r.feesWithheld).toBe(flagged);
   });
 
+  // The reviewer's P11 bill (tip 4 on top of TOTAL 24, confirmed by GRAND TOTAL 28, balance exactly 2) read with a reduction of a fee and with genuine fees carrying the same words.
+  const p11 = (row: string) => parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', row, 'TAX 2.00', 'TIP 4.00', 'TOTAL 24.00', 'GRAND TOTAL 28.00'));
+  it.each(['DISCOUNT ON SERVICE FEE 2.00', 'CREDIT ON SERVICE FEE 2.00', 'WAIVER OF SERVICE FEE 2.00', 'REFUND FOR DELIVERY FEE 2.00', 'ADJUSTMENT TO SERVICE FEE 2.00'])('never stores the explicit reduction of a fee %s, and flags the balance it leaves', (row) => {
+    const r = p11(row);
+    expect(r.items.filter((i) => i.afterSubtotal)).toEqual([]);
+    expect(r.feesWithheld).toBe(true);
+  });
+
+  it('reads the P11 bill through the reader without storing the discount as a fee, and warns', async () => {
+    const r = await readAs(2950, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'DISCOUNT ON SERVICE FEE 2.00', 'TAX 2.00', 'TIP 4.00', 'TOTAL 24.00', 'GRAND TOTAL 28.00', 'CASH 30.00', 'CHANGE 2.00'));
+    expect(r.items.map((i) => i.amount)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it.each(['DAMAGE WAIVER FEE 2.00', 'CREDIT CARD FEE 2.00', 'REVERSAL FEE 2.00', 'ADJUSTMENT FEE 2.00', 'REFUND PROCESSING FEE 2.00', 'DISCOUNT CLUB FEE 2.00'])('keeps the genuine fee %s on the same bill', (row) => {
+    const r = p11(row);
+    expect(r.items.filter((i) => i.afterSubtotal).map((i) => i.amount)).toEqual([2]);
+    expect(r.feesWithheld).toBe(false);
+  });
+
   it('does not flag a named-fee row the printed totals show is no charge', () => {
     expect(parseReceiptText(lines('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE WAIVER 2.00', 'TAX 2.00', 'TOTAL 22.00')).feesWithheld).toBe(false);
   });

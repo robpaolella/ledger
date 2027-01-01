@@ -582,10 +582,14 @@ export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
 const FEE_NOUNS = new Set(['FEE', 'FEES', 'SURCHARGE', 'SURCHARGES', 'CHARGE', 'CHARGES']);
 const FEE_QUALIFIERS = new Set(['NONREFUNDABLE', 'NON-REFUNDABLE', 'APPLIED', 'ADDED', 'REQUIRED', 'MANDATORY']);
 const LEADING_REDUCTIONS = new Set(['LESS', 'MINUS', 'NO', 'WAIVED', 'REFUNDED', 'DISCOUNTED', 'CREDITED', 'REVERSED', 'REMOVED', 'VOIDED', 'COMPED', 'REDUCED']);
+const REDUCTION_HEADS = new Set(['DISCOUNT', 'DISCOUNTS', 'CREDIT', 'CREDITS', 'WAIVER', 'REFUND', 'REBATE', 'COUPON', 'PROMO', 'PROMOTION', 'ADJUSTMENT', 'REDUCTION', 'COMP', 'ALLOWANCE', 'REVERSAL']);
+const REDUCTION_LINKS = new Set(['ON', 'OF', 'FOR', 'TO']);
 export const isFeeLine = (description: string): boolean => {
   if (!FEE_LINE_RE.test(description)) return false;
   const words = description.toUpperCase().match(/[A-Z]+(?:[-'][A-Z]+)*/g) ?? [];
-  if (!words.length || LEADING_REDUCTIONS.has(words[0] ?? '') || (words[0] === 'WAIVER' && words[1] === 'OF')) return false;
+  if (!words.length || LEADING_REDUCTIONS.has(words[0] ?? '')) return false;
+  // The explicit construction "<reduction> on/of/for/to <fee>" names a reduction of a fee; "DAMAGE WAIVER FEE" or "CREDIT CARD FEE" carry the same words without it and stay fees.
+  if (REDUCTION_HEADS.has(words[0] ?? '') && REDUCTION_LINKS.has(words[1] ?? '')) return false;
   const last = words[words.length - 1] ?? '';
   return FEE_NOUNS.has(last) || FEE_QUALIFIERS.has(last);
 };
