@@ -184,6 +184,8 @@ test('live lifecycle uses only isolated synthetic data', { timeout: 900000 }, as
       const output = good(run('bash', ['scripts/live.sh', 'start', source], { cwd: checkout, env }));
       assert.match(output, /Pre-start backup saved/);
       assert.match(output, /Receipt files backed up \(4 new\)/);
+      assert.deepEqual(fs.readdirSync(path.join(temp, 'backups')).filter(n => n !== 'receipts' && !/^ledger-[\dT-]+\.\d{3}Z-\d+\.db$/.test(n)), [],
+        'the start backup leaves only its snapshot and the pictures in the backups folder');
       const picture = `ab${'0'.repeat(62)}.jpg`;
       assert.equal(fs.readFileSync(path.join(live, 'receipts/ab', picture), 'utf8'), 'synthetic receipt picture');
       assert.equal(fs.readFileSync(path.join(temp, 'backups/receipts/ab', picture), 'utf8'), 'synthetic receipt picture');

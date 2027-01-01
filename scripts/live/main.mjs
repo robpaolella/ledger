@@ -174,7 +174,11 @@ async function backup() {
     } finally { copied.close(); }
     try { assertRestoreFinished(database, generation); } catch (error) { fail(error.message); } // a restore that began during the backup, even one finished since
     fs.renameSync(`${target}.partial`, target);
-  } finally { db.close(); fs.rmSync(`${target}.partial`, { force: true }); }
+  } finally {
+    db.close();
+    // Opening the snapshot read-only above leaves an empty -wal and an -shm beside it; every page is in the snapshot itself.
+    for (const side of ['', '-wal', '-shm', '-journal']) fs.rmSync(`${target}.partial${side}`, { force: true });
+  }
   const files = fs.readdirSync(backups).filter(name => /^ledger-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z-\d+\.db$/.test(name)).sort().reverse();
   for (const name of files.slice(30)) fs.unlinkSync(path.join(backups, name));
   console.log('Pre-start backup saved (newest 30 retained).');
