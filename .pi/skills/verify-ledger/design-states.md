@@ -9,7 +9,7 @@ fake a state by changing the live page's DOM. `/mockup` and `/qa` are not produc
 
 Read the issue's linked `design/<issue>-<name>/brief.md`, `decisions.md`, `design.json`
 and `screenshots/approved/manifest.json`. Preserve that manifest's IDs and widths.
-In the shared design-check's evidence manifest, map **every** approved entry to:
+In your evidence manifest, map **every** approved entry to:
 
 | Field | Example |
 | --- | --- |
@@ -127,11 +127,8 @@ proof. These are state recipes, not permission to change app code during verific
 
 ## Shared gate and cleanup
 
-For **any visible change**, execute
-[`/git/maestro/skills/design-check/SKILL.md`](/git/maestro/skills/design-check/SKILL.md)
-end to end. This file supplies Ledger's launch/roles/states; do not fork Maestro's
-comparison/review procedure here. Capture main and build at the exact same states,
-themes and widths, inspect every image, and hand it the manifest plus behaviour proof.
+For **any visible change**, capture main and build at the exact same states, themes and
+widths, inspect every image, and keep the manifest plus behaviour proof as evidence.
 Use `screenshot PATH --full-page`; Ledger's app shell has an internal scroller, so a
 full-page image may still be one viewport. Scroll the real content area and capture
 additional lower-page/detail evidence where the affected content is below the fold.
