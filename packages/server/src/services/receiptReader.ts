@@ -7,7 +7,7 @@ import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
 import { failClosedTender } from './receiptPaymentGuard.js';
-import { FEE_LINE_RE, parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
+import { isFeeLine, parseReceiptText, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
 
@@ -114,7 +114,7 @@ function overlapLength(previous: string[], page: string[]): number {
   return 0;
 }
 /** A fee on a picture after the subtotal's is printed below the subtotal. */
-const markLateFees = (items: ParsedItem[]): ParsedItem[] => items.map((it) => (it.amount > 0 && FEE_LINE_RE.test(it.description) ? { ...it, afterSubtotal: true } : it));
+const markLateFees = (items: ParsedItem[]): ParsedItem[] => items.map((it) => (it.amount > 0 && isFeeLine(it.description) ? { ...it, afterSubtotal: true } : it));
 /** The model reads a page whole, including the lines the page before already showed, and may reword them (MILK as WHOLE MILK). Same-name, same-price lines are paired one to one first, so reply order
  * never decides which of two same-priced items is the repeat. A repeated line left over takes a reworded line at its price that shares a word naming the item (a word every fee shares does not name it,
  * so a different fee stays); when several could be it, all of them are left out, so the receipt falls short for a person to settle rather than saving a repeat as a purchase. */

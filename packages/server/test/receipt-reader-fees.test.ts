@@ -350,6 +350,27 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(read('MILK 20.00', 'TOTAL 26.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'VISA ****4242 26.00')).toEqual({ subtotal: 20, tax: 2, total: 26, items: [['MILK', 20, false], ['SERVICE FEE', 4, true]] });
   });
 
+  it('never stores a discount, credit or waived fee that names a fee as a positive charge', () => {
+    for (const row of ['SERVICE FEE DISCOUNT 2.00', 'FEE WAIVED 2.00', 'SERVICE FEE CREDIT 2.00', 'DELIVERY FEE COUPON 2.00', 'FEE SAVINGS 2.00']) {
+      expect(read('MILK 20.00', 'SUBTOTAL 20.00', row, 'TAX 2.00', 'TOTAL 20.00')).toEqual({ subtotal: 20, tax: 2, total: 20, items: [['MILK', 20, false]] });
+    }
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE DISCOUNT 2.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 4, true]]);
+  });
+
+  it('counts a fee once when it is restated after the tender, wherever the total is printed', () => {
+    const fee = [['MILK', 20, false], ['SERVICE FEE', 4, true]];
+    expect(read('MILK 20.00', 'TOTAL 26.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'VISA ****4242 26.00', 'SERVICE FEE 4.00').items).toEqual(fee);
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00', 'SERVICE FEE 4.00').items).toEqual(fee);
+    expect(read('MILK 20.00', 'TOTAL 26.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'CASH 30.00', 'SERVICE FEE 4.00').items).toEqual(fee);
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00', 'SERVICE FEE 4.00').items).toEqual([['MILK', 20, false]]);
+  });
+
+  it('keeps tax, tip and two real fees apart from the fee scan', () => {
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 1.00', 'DELIVERY FEE 3.00', 'SALES TAX 2.00', 'TIP 3.00', 'TOTAL 29.00', 'VISA ****4242 29.00'))
+      .toEqual({ subtotal: 20, tax: 2, total: 29, items: [['MILK', 20, false], ['SERVICE FEE', 1, true], ['DELIVERY FEE', 3, true]] });
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'FEE TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00').items).toEqual([['MILK', 20, false]]);
+  });
+
   it('reads the same bills through the reader without a missing-lines warning', async () => {
     const tax = await readAs(2100, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00'));
     expect(withPosition(tax)).toEqual([[20, false]]);

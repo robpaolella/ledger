@@ -574,6 +574,9 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
 
 /** A fee line: a whole-receipt charge that belongs to no item, whether printed in the item list or below the subtotal. */
 export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
+const FEE_REDUCED_RE = /\b(?:discounts?|savings?|coupons?|promo(?:tion)?s?|waived?|rebates?|refunds?|credits?|adjustments?|off)\b/i;
+/** A fee label that adds to the bill: a row like "SERVICE FEE DISCOUNT 2.00" names a fee but takes money off it, so it is no fee line. */
+export const isFeeLine = (description: string): boolean => FEE_LINE_RE.test(description) && !FEE_REDUCED_RE.test(description);
 
 /** feeRows: a row that is a fee by its label is an item even when it opens with a tender word ("CARD PROCESSING FEE"); a payment row has no fee label, so it stays out. */
 function parseItems(lines: string[], stopAt: number, feeRows = false): ParsedItem[] {
@@ -825,9 +828,11 @@ export function parseReceiptText(text: string): ParsedReceipt {
   // can share it like tax (a fee above the subtotal is already an item line).
   // The rows run to the total or the tender below the subtotal; a total printed above the subtotal bounds nothing here.
   if (subtotalAt >= 0) {
-    const end = Math.min(...[totalAt, paymentStart].filter((i) => i > subtotalAt), lines.length);
+    // The tender is found from the subtotal down, wherever the total is printed, so a fee restated on the payment slip is never read again.
+    const tenderAt = lines.findIndex((_, i) => i > subtotalAt && tenderRow(i));
+    const end = Math.min(...[totalAt, paymentStart, tenderAt].filter((i) => i > subtotalAt), lines.length);
     const below = lines.slice(subtotalAt + 1, end).filter((_, k) => !classified.has(subtotalAt + 1 + k));
-    out.items.push(...parseItems(below, below.length, true).filter((i) => i.amount > 0 && FEE_LINE_RE.test(i.description)).map((i) => ({ ...i, afterSubtotal: true })));
+    out.items.push(...parseItems(below, below.length, true).filter((i) => i.amount > 0 && isFeeLine(i.description)).map((i) => ({ ...i, afterSubtotal: true })));
   }
   return out;
 }
