@@ -100,16 +100,17 @@ export default function ReceiptPage() {
     return () => window.clearInterval(t);
   }, [reading, load]);
 
-  const run = async (label: string, fn: () => Promise<unknown>, done?: string) => {
+  /** Resolves true only when the action succeeded, so a form or dialog stays open with what the person typed when it fails. */
+  const run = async (label: string, fn: () => Promise<unknown>, done?: string): Promise<boolean> => {
     setSaving(label);
-    try { await fn(); await load(); notifyReceiptsChanged(); if (done) addToast(done); }
-    catch (e) { addToast(e instanceof ApiError ? e.message : 'That did not work. Try again.', 'error'); await load(); }
+    try { await fn(); await load(); notifyReceiptsChanged(); if (done) addToast(done); return true; }
+    catch (e) { addToast(e instanceof ApiError ? e.message : 'That did not work. Try again.', 'error'); await load(); return false; }
     finally { setSaving(null); }
   };
   const patch = (body: Record<string, unknown>) => apiFetch(`/receipts/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
   const attach = (transactionId: number) => run('attach', () => apiFetch(`/receipts/${id}/match`, { method: 'POST', body: JSON.stringify({ transactionId }) }), 'Receipt attached');
   const unmatch = () => run('unmatch', () => apiFetch(`/receipts/${id}/unmatch`, { method: 'POST' }), 'Receipt unmatched')
-    .then(() => setUnmatchOpen(false));
+    .then((ok) => { if (ok) setUnmatchOpen(false); });
   const remove = async () => {
     try {
       await apiFetch(`/receipts/${id}`, { method: 'DELETE' });
@@ -321,7 +322,7 @@ export default function ReceiptPage() {
           <Card>
             <CardHeader title="What Ledger read" divider={!editing} actions={canEdit && !editing && <Button variant="outline" size="row" onClick={() => setEditing(true)}>Correct</Button>} />
             {editing ? (
-              <EditFields r={r} onCancel={() => setEditing(false)} onSave={async (body) => { await run('save', () => patch(body), 'Receipt updated'); setEditing(false); }} saving={saving === 'save'} />
+              <EditFields r={r} onCancel={() => setEditing(false)} onSave={async (body) => { if (await run('save', () => patch(body), 'Receipt updated')) setEditing(false); }} saving={saving === 'save'} />
             ) : (
               <dl className="m-0 px-4 md:px-6 py-2">
                 {readRows.map(([k, v]) => (

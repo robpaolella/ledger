@@ -15,7 +15,7 @@ export default function ReceiptsPanel() {
   const model = reader?.visionModel ? (reader.visionReady ? `${reader.visionModel} (ready)` : `${reader.visionModel} (not reachable right now)`) : 'Not set up';
   const rows: [string, string][] = reader ? [
     ['Built-in reader', 'On. Reads store, date, total, card digits and items from each photo, with nothing leaving this computer.'],
-    ['Local AI model', `${model}. An owner or admin can add one under Optional extras to help with items and hard photos.`],
+    ['Local AI model', reader.visionModel ? `${model}. It helps the built-in reader with items and hard photos.` : 'Not set up. The built-in reader works without one.'],
     ['Waiting to be read', reader.pending === 0 ? 'Nothing' : `${reader.pending} ${reader.pending === 1 ? 'receipt' : 'receipts'}`],
   ] : [];
 

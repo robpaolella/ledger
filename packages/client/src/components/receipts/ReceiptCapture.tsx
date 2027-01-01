@@ -96,7 +96,7 @@ function Capture({ onClose, onSaved }: CaptureProps) {
     <input ref={fileInput} type="file" aria-label="Receipt files" hidden multiple accept={ACCEPT} onChange={e => { choose(Array.from(e.target.files || [])); e.target.value = ''; }} />
     <input ref={photosInput} type="file" aria-label="Receipt photos" hidden multiple={screen === 'menu'} accept="image/*,.heic,.heif" onChange={e => { const picked = Array.from(e.target.files || []); if (screen === 'menu') choose(picked); else if (picked[0]) check(picked[0]); e.target.value = ''; }} />
     <input ref={cameraInput} type="file" aria-label="Native receipt camera" hidden capture="environment" accept="image/*" onChange={e => { const file = e.target.files?.[0]; if (file) check(file); e.target.value = ''; }} />
-    {screen === 'menu' && <ResponsiveModal isOpen title="Add a receipt" description={mobile ? 'Right after you buy is best. Ledger will match once your bank posts the transaction.' : 'Drop files here, or choose them. Several at once is fine.'} onClose={onClose}>
+    {screen === 'menu' && <ResponsiveModal isOpen title="Add a receipt" description={mobile ? 'Right after you buy is best. When your bank posts the charge, Ledger shows the charges that fit and you pick one.' : 'Drop files here, or choose them. Several at once is fine.'} onClose={onClose}>
       {mobile ? <div className="grid gap-2">
         {option('camera', 'Take photo', 'Ledger shows you how. Long receipts go in sections.', camera)}
         {option('photos', 'Choose from Photos', 'Pick one or many', () => photosInput.current?.click())}
