@@ -95,11 +95,10 @@ then assemble again under a new output name; assembly reads their current HTML, 
 an old HTML copy in metadata. The single-file `srcdoc` attributes are HTML-escaped,
 not base64 screenshots, and can also be edited directly with normal entity escaping.
 Design sessions can copy the reviewed single file into their issue's design folder,
-then add the state/theme switcher and prototype behaviour required by Maestro's
-design-feature workflow. Do not mistake the sandboxed frozen controls for functioning
+then add the state/theme switcher and prototype behaviour the design needs. Do not mistake the sandboxed frozen controls for functioning
 product interactions: changes to search/save/navigation require deliberate prototype
 code in the design, not retained production scripts. Repeat this recipe for other
-states/roles, and follow the design helper's manifest convention rather than treating
+states/roles, and keep a manifest of them rather than treating
 snapshot metadata as `design.json`.
 
 Limitations are explicit: canvas, shadow DOM, frames, audio/video and external SVG
