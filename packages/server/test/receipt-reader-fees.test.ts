@@ -351,10 +351,16 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
   });
 
   it('never stores a discount, credit or waived fee that names a fee as a positive charge', () => {
-    for (const row of ['SERVICE FEE DISCOUNT 2.00', 'FEE WAIVED 2.00', 'SERVICE FEE CREDIT 2.00', 'DELIVERY FEE COUPON 2.00', 'FEE SAVINGS 2.00']) {
+    for (const row of ['SERVICE FEE DISCOUNT 2.00', 'FEE WAIVED 2.00', 'SERVICE FEE CREDIT 2.00', 'DELIVERY FEE COUPON 2.00', 'FEE SAVINGS 2.00', 'DELIVERY FEE 10% OFF 2.00', 'SERVICE FEE $1 OFF 2.00', 'SERVICE FEE TAKEN OFF 2.00', 'CREDIT CARD FEE CREDIT 2.00', 'CREDIT CARD FEE WAIVED 2.00']) {
       expect(read('MILK 20.00', 'SUBTOTAL 20.00', row, 'TAX 2.00', 'TOTAL 20.00')).toEqual({ subtotal: 20, tax: 2, total: 20, items: [['MILK', 20, false]] });
     }
     expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE DISCOUNT 2.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 4, true]]);
+  });
+
+  it('keeps fees whose names hold a reduction word: CREDIT CARD SURCHARGE, CREDIT CARD FEE, DROP OFF FEE', () => {
+    for (const row of ['CREDIT CARD SURCHARGE', 'CREDIT CARD FEE', 'DROP OFF FEE', 'BAG FEE', 'SERVICE CHARGE']) {
+      expect(read('MILK 20.00', 'SUBTOTAL 20.00', `${row} 3.00`, 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00')).toEqual({ subtotal: 20, tax: 2, total: 25, items: [['MILK', 20, false], [row, 3, true]] });
+    }
   });
 
   it('counts a fee once when it is restated after the tender, wherever the total is printed', () => {
@@ -369,6 +375,21 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
     expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 1.00', 'DELIVERY FEE 3.00', 'SALES TAX 2.00', 'TIP 3.00', 'TOTAL 29.00', 'VISA ****4242 29.00'))
       .toEqual({ subtotal: 20, tax: 2, total: 29, items: [['MILK', 20, false], ['SERVICE FEE', 1, true], ['DELIVERY FEE', 3, true]] });
     expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'FEE TAX 2.00', 'TOTAL 22.00', 'VISA ****4242 22.00').items).toEqual([['MILK', 20, false]]);
+  });
+
+  it.each([['CREDIT CARD SURCHARGE', 0], ['CREDIT CARD FEE', 1], ['DROP OFF FEE', 2]])('reads %s through the reader, on one picture and on a later one the model recovers', async (row, k) => {
+    const one = await readAs(2200 + k, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', `${row} 3.00`, 'TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00'));
+    expect(one.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['MILK', 20, false], [row, 3, true]]);
+    expect(one.readError).toBeNull();
+    expect(one.asked).toBe(0);
+    const later = await readAs(2300 + k, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00')], [() => items([row, 3])]);
+    expect(later.items.map((i) => [i.description, i.amount, i.afterSubtotal])).toEqual([['MILK', 20, false], [row, 3, true]]);
+    expect(later.readError).toBeNull();
+  });
+
+  it('does not mark a model-read fee credit on a later picture as a fee', async () => {
+    const credit = await readAs(2400, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('TAX 2.00', 'TOTAL 25.00', 'VISA ****4242 25.00')], [() => items(['SERVICE FEE CREDIT', 2])]);
+    expect(credit.items.map((i) => i.afterSubtotal)).not.toContain(true);
   });
 
   it('reads the same bills through the reader without a missing-lines warning', async () => {

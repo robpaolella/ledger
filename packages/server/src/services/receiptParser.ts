@@ -574,8 +574,8 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
 
 /** A fee line: a whole-receipt charge that belongs to no item, whether printed in the item list or below the subtotal. */
 export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
-const FEE_REDUCED_RE = /\b(?:discounts?|savings?|coupons?|promo(?:tion)?s?|waived?|rebates?|refunds?|credits?|adjustments?|off)\b/i;
-/** A fee label that adds to the bill: a row like "SERVICE FEE DISCOUNT 2.00" names a fee but takes money off it, so it is no fee line. */
+// A reduction word counts in context: "credit" and "off" are also part of fee names (CREDIT CARD FEE, DROP OFF FEE), so they reduce only as "FEE CREDIT", "FEE 10% OFF" and the like.
+const FEE_REDUCED_RE = /\b(?:discounts?|savings?|coupons?|promo(?:tion)?s?|waived?|rebates?|refunds?|adjustments?)\b|\bcredits?\b(?!\s+cards?\b)|(?:%|\$\s*\d[\d.,]*)\s*off\b|\b(?:fees?|charges?|surcharges?)\s+(?:\w+\s+)?off\b/i;
 export const isFeeLine = (description: string): boolean => FEE_LINE_RE.test(description) && !FEE_REDUCED_RE.test(description);
 
 /** feeRows: a row that is a fee by its label is an item even when it opens with a tender word ("CARD PROCESSING FEE"); a payment row has no fee label, so it stays out. */
