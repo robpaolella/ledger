@@ -28,6 +28,8 @@ export interface ReceiptSummary {
   firstFileId: number | null;
   stage: ReceiptStage;
   reason: ReceiptReason;
+  /** Asked with a charge (`fits=`): how the receipt's card agrees with that charge's account. */
+  fitCard?: CardClue;
 }
 
 export interface ReceiptItem {

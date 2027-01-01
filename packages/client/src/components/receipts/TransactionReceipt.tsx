@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import Button from '../Button';
 import ConfirmDeleteButton from '../ConfirmDeleteButton';
@@ -22,32 +22,41 @@ export function ReceiptTag({ title = 'Has a receipt' }: { title?: string }) {
 /**
  * The Receipt section of a transaction's window: the attached receipt with its picture and items,
  * or, when there is none, the unmatched receipts that fit this charge.
+ * `charge` joins what the server weighs to decide a fit (date, amount, card, description, store).
  */
-export default function TransactionReceipt({ transactionId, amount, canEdit }: { transactionId: number; amount: number; canEdit: boolean }) {
+export default function TransactionReceipt({ transactionId, charge, canEdit }: { transactionId: number; charge: string; canEdit: boolean }) {
   const navigate = useNavigate();
   const { addToast } = useToast();
   const [linked, setLinked] = useState<ReceiptDetail | null | undefined>(undefined);
   const [fits, setFits] = useState<ReceiptSummary[]>([]);
   const [busy, setBusy] = useState(false);
+  const asked = useRef(0);
 
+  // Only the newest question's answer is shown: a slower answer about the charge as it was before an edit
+  // would otherwise offer a receipt that no longer fits. A failed question shows no suggestions.
   const load = useCallback(async () => {
+    const ask = ++asked.current;
+    const newest = () => ask === asked.current;
     try {
       const matched = (await apiFetch<{ data: ReceiptSummary[] }>('/receipts?matched=1')).data.find((r) => r.transactionId === transactionId);
       if (matched) {
-        setLinked((await apiFetch<{ data: ReceiptDetail }>(`/receipts/${matched.id}`)).data);
-        setFits([]);
+        const detail = (await apiFetch<{ data: ReceiptDetail }>(`/receipts/${matched.id}`)).data;
+        if (newest()) { setLinked(detail); setFits([]); }
         return;
       }
-      setLinked(null);
-      setFits((await apiFetch<{ data: ReceiptSummary[] }>(`/receipts?state=open&matched=0&fits=${transactionId}`)).data);
-    } catch { setLinked(null); }
+      const found = (await apiFetch<{ data: ReceiptSummary[] }>(`/receipts?state=open&matched=0&fits=${transactionId}`)).data;
+      if (newest()) { setLinked(null); setFits(found); }
+    } catch {
+      if (newest()) { setLinked(null); setFits([]); }
+    }
   }, [transactionId]);
-  // The server decides what fits; amount is listed only so an edited charge asks again.
+  // An edit to the charge drops its old suggestions at once, before the server answers again.
   useEffect(() => {
+    setFits([]);
     load();
     window.addEventListener(RECEIPTS_CHANGED, load);
     return () => window.removeEventListener(RECEIPTS_CHANGED, load);
-  }, [load, amount]);
+  }, [load, charge]);
 
   const act = async (fn: () => Promise<unknown>, done: string) => {
     setBusy(true);
@@ -99,16 +108,26 @@ export default function TransactionReceipt({ transactionId, amount, canEdit }: {
     <div className={box}>
       {head()}
       <div className="p-4 flex flex-col gap-3">
-        {fits.length > 0 ? fits.map((r) => (
-          <div key={r.id} className="flex items-center gap-3">
-            <ReceiptThumb receiptId={r.id} fileId={r.firstFileId} size={44} />
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold text-content truncate">{receiptTitle(r)}{r.purchaseDate ? ` · ${fmtShortDate(r.purchaseDate)}` : ''}</div>
-              <div className="text-[12.5px] text-content-3">{fmtReceiptMoney(r.cardCharge ?? r.total)} · one in your inbox fits this charge</div>
+        {fits.length > 0 ? fits.map((r) => {
+          // The receipt page explains these cautions beside its own Attach, so such a receipt is opened there.
+          const cautions = [r.reason === 'possible_duplicate' ? 'Possible duplicate' : null, r.fitCard === 'conflict' ? 'Different card' : null].filter(Boolean);
+          return (
+            <div key={r.id} className="flex items-center gap-3">
+              <ReceiptThumb receiptId={r.id} fileId={r.firstFileId} size={44} />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-content truncate">{receiptTitle(r)}{r.purchaseDate ? ` · ${fmtShortDate(r.purchaseDate)}` : ''}</div>
+                <div className="text-[12.5px] text-content-3">
+                  {fmtReceiptMoney(r.cardCharge ?? r.total)} · {cautions.length
+                    ? <span className="font-semibold" style={{ color: 'var(--warning)' }}>{cautions.join(' · ')}</span>
+                    : 'one in your inbox fits this charge'}
+                </div>
+              </div>
+              {cautions.length
+                ? <Button variant="outline" size="row" onClick={() => navigate(`/receipts/${r.id}`)}>Open receipt</Button>
+                : canEdit && <Button size="row" disabled={busy} onClick={() => act(() => apiFetch(`/receipts/${r.id}/match`, { method: 'POST', body: JSON.stringify({ transactionId }) }), 'Receipt attached')}>Attach</Button>}
             </div>
-            {canEdit && <Button size="row" disabled={busy} onClick={() => act(() => apiFetch(`/receipts/${r.id}/match`, { method: 'POST', body: JSON.stringify({ transactionId }) }), 'Receipt attached')}>Attach</Button>}
-          </div>
-        )) : <p className="text-sm text-content-3 m-0">No receipt is attached to this charge.</p>}
+          );
+        }) : <p className="text-sm text-content-3 m-0">No receipt is attached to this charge.</p>}
         {canEdit && <Link to="/receipts?addReceipt=1" className="text-[13px] font-semibold text-primary">Add a receipt</Link>}
       </div>
     </div>

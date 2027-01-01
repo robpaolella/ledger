@@ -142,6 +142,20 @@ describe('what a transaction\'s Receipt section offers', () => {
     expect(await offered(weekBefore)).toEqual([]);
     expect((await call('viewer', 'GET', '/api/receipts?fits=abc')).status).toBe(400);
   });
+
+  // LEDG-104 review: the receipt page warns of a card another account uses and of a twin receipt before its Attach,
+  // so the section's offer carries the same two cautions.
+  it('says when the receipt\'s card belongs to another account and when the receipt may be a duplicate', async () => {
+    const onJohn = charge(johnVisa, '2026-12-18', 25.7, 'SAMPLE TACOS 0042');
+    const onJane = charge(janeVisa, '2026-12-18', 25.7, 'SAMPLE TACOS 0042');
+    const johns = receipt({ digits: '4416' });
+    const offers = async (t: number) => ((await call('viewer', 'GET', `/api/receipts?state=open&matched=0&fits=${t}`)).body.data as { id: number }[])
+      .sort((a, b) => a.id - b.id);
+    expect(await offers(onJohn)).toMatchObject([{ id: johns, reason: 'pick', fitCard: 'match' }]);
+    expect(await offers(onJane)).toMatchObject([{ id: johns, reason: 'pick', fitCard: 'conflict' }]);
+    const twin = receipt({ digits: '4416' });
+    expect(await offers(onJohn)).toMatchObject([{ id: johns, reason: 'possible_duplicate', fitCard: 'match' }, { id: twin, reason: 'possible_duplicate', fitCard: 'match' }]);
+  });
 });
 
 describe('a person\'s pick', () => {

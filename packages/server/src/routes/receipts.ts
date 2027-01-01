@@ -260,11 +260,16 @@ router.get('/', (req: Request, res: Response) => {
   const wanted = typeof req.query.stage === 'string' ? req.query.stage : null;
   const ctx = matchContext(sqlite);
   const data = rows.map((r) => ({ ...summary(r), pages: r.pages, itemCount: r.item_count, transactionId: r.transaction_id, firstFileId: r.first_file_id, ...stageOf(sqlite, r.id, { row: r, ctx }) }));
+  const shown = data.filter((r) => !wanted || r.stage === wanted);
+  if (fits === null) return res.json({ data: shown });
   // A transaction's Receipt section offers exactly the receipts whose own page would list this charge to pick,
-  // so a refund, a cash receipt or another date is never recommended on amount alone.
-  const offers = (r: (typeof data)[number]): boolean => (r.reason === 'pick' || r.reason === 'possible_duplicate')
-    && suggestionsFor(sqlite, r.id).some((c) => c.transactionId === fits);
-  res.json({ data: data.filter((r) => (!wanted || r.stage === wanted) && (fits === null || offers(r))) });
+  // so a refund, a cash receipt or another date is never recommended on amount alone. Each carries its card
+  // clue for this charge, so the section can give the receipt page's Different card caution before Attach.
+  res.json({ data: shown.flatMap((r) => {
+    if (r.reason !== 'pick' && r.reason !== 'possible_duplicate') return [];
+    const fit = suggestionsFor(sqlite, r.id).find((c) => c.transactionId === fits);
+    return fit ? [{ ...r, fitCard: fit.card }] : [];
+  }) });
 });
 
 // GET /api/receipts/reader — what the reader can do on this install
