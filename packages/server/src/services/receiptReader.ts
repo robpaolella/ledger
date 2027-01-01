@@ -201,7 +201,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     const parsed: ParsedReceipt = parseReceiptText(texts.join('\n'));
     // The fees the whole receipt's figures confirm are added to the last picture read, where a model repeat of one is paired with it like any repeated line.
     const confirmedFees = parsed.items.filter((it) => it.afterSubtotal);
-    if (confirmedFees.length) (scans.findLast((scan) => scan.text) ?? scans[0]).items.push(...confirmedFees);
+    if (confirmedFees.length) ([...scans].reverse().find((scan) => scan.text) ?? scans[0]).items.push(...confirmedFees);
     const paidFigures = paymentFigures(texts.join('\n').split('\n'), parsed.cardCharge);
     // Fail closed: a card payment that shows any hint of another payment goes to Needs you, with its card amount kept as the suggestion.
     parsed.tender = failClosedTender(parsed.tender, texts.join('\n'));
