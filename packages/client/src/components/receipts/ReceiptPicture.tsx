@@ -1,12 +1,29 @@
 import { useEffect, useState } from 'react';
-import { buttonClasses } from '../buttonClasses';
+import Button from '../Button';
 import { FileKindTile } from './FileThumbnail';
 import { fetchReceiptPicture, releaseReceiptPicture, type ReceiptPicture as Loaded } from '../../lib/receiptPicture';
 import type { ReceiptFile } from '../../lib/receipts';
 
-/** One receipt picture. Pictures need the sign-in token, so the bytes are fetched and shown from an object URL. */
-export function ReceiptPicture({ receiptId, file, size = 'preview', alt, className = '', offerOpen = false }: {
-  receiptId: number; file: Pick<ReceiptFile, 'id' | 'missing'> | null; size?: 'preview' | 'original'; alt: string; className?: string; offerOpen?: boolean;
+// The kinds the server stores (CONTENT_TYPE in receiptFiles.ts). Anything else is drawn as unavailable.
+const PICTURE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
+/**
+ * Uploaded bytes are only ever saved as a file, never opened in a tab: a blob URL would show them on
+ * Ledger's own origin without the sandbox and nosniff headers the file route sends. The link exists
+ * only for the click, so it cannot be opened in a new tab either.
+ */
+function saveFile(url: string, name: string) {
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+/**
+ * One receipt picture. Pictures need the sign-in token, so the bytes are fetched and shown from an object URL.
+ * With `downloadName`, a PDF offers Download PDF, saved under that name.
+ */
+export function ReceiptPicture({ receiptId, file, size = 'preview', alt, className = '', downloadName }: {
+  receiptId: number; file: Pick<ReceiptFile, 'id' | 'missing'> | null; size?: 'preview' | 'original'; alt: string; className?: string; downloadName?: string;
 }) {
   const [pic, setPic] = useState<Loaded | null>(null);
   const fileId = file?.id ?? null;
@@ -24,7 +41,8 @@ export function ReceiptPicture({ receiptId, file, size = 'preview', alt, classNa
     return () => { live = false; releaseReceiptPicture(mine); };
   }, [receiptId, fileId, size, known]);
 
-  if (known || (pic && !pic.ok)) {
+  const unknownType = pic?.ok && pic.type !== 'application/pdf' && !PICTURE_TYPES.includes(pic.type);
+  if (known || (pic && !pic.ok) || unknownType) {
     return (
       <div className={`flex items-center justify-center text-center text-[12px] text-content-3 px-2 ${className}`} role="img" aria-label={alt}>
         {known || (pic && !pic.ok && pic.missing) ? 'Picture missing' : 'Picture unavailable'}
@@ -33,14 +51,11 @@ export function ReceiptPicture({ receiptId, file, size = 'preview', alt, classNa
   }
   if (!pic) return <div className={`animate-pulse bg-surface-2 ${className}`} role="img" aria-label={`${alt} (loading)`} />;
   // A PDF has no preview picture, so the server sends the PDF itself; an <img> would draw it broken.
-  if (!pic.type.startsWith('image/')) {
-    const kind = pic.type === 'application/pdf' ? 'PDF' : 'File';
+  if (pic.type === 'application/pdf') {
     return (
       <div className={`flex flex-col items-center justify-center gap-3 ${className}`}>
-        <FileKindTile kind={kind} label={alt || undefined} className="h-14 w-10 rounded-sm" />
-        {offerOpen && (
-          <a href={pic.url} target="_blank" rel="noopener" className={buttonClasses({ variant: 'outline', size: 'row' })}>Open {kind}</a>
-        )}
+        <FileKindTile kind="PDF" label={alt || undefined} className="h-14 w-10 rounded-sm" />
+        {downloadName && <Button variant="outline" size="row" onClick={() => saveFile(pic.url, downloadName)}>Download PDF</Button>}
       </div>
     );
   }
@@ -54,7 +69,7 @@ export default function ReceiptViewer({ receiptId, files, title }: { receiptId: 
   return (
     <div>
       <div className="rounded-[18px] bg-surface-2 border border-line flex items-center justify-center p-4 min-h-[260px] max-h-[520px] overflow-hidden">
-        <ReceiptPicture receiptId={receiptId} file={current} alt={`${title}, page ${page + 1} of ${files.length}`} className="max-h-[480px] w-full rounded-[6px]" offerOpen />
+        <ReceiptPicture receiptId={receiptId} file={current} alt={`${title}, page ${page + 1} of ${files.length}`} className="max-h-[480px] w-full rounded-[6px]" downloadName={`receipt-${receiptId}-page-${page + 1}.pdf`} />
       </div>
       {files.length > 1 && (
         <div className="flex gap-2 mt-3 flex-wrap" role="group" aria-label="Pages">

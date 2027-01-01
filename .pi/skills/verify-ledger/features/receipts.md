@@ -11,7 +11,9 @@ pictures, but gets no Add receipt, no Attach and no Settings > Receipts.
 - **Receipt page** (`/receipts/:id`): the picture on one side and a status card on the other.
   When more than one charge fits, nothing is preselected and Attach stays disabled until a
   person picks. Matched receipts show why they fit, with Change match and Unmatch. Unreadable
-  receipts offer Type the details, Add another photo and Read again.
+  receipts offer Type the details, Add another photo and Read again. A PDF has no picture: it
+  shows as a PDF tile in the inbox and on its page, where Download PDF saves the file as it was
+  uploaded. Ledger never opens an uploaded file in a browser tab.
 - **Transactions**: a matched charge shows a receipt icon beside its amount, and its detail
   window has a Receipt section with View picture and Unmatch. An unmatched charge offers
   the open receipts whose own page lists it as a charge to pick (the same date window and
@@ -28,8 +30,9 @@ so use a fresh launch for each run, and clean the launch up afterwards. As the o
 the inbox bands, sidebar badge, Status filter and search; a receipt with two fitting charges,
 none preselected and Attach disabled until a pick; the transaction's receipt icon, Receipt
 section and Unmatch, and the suggestion that comes back after Unmatch; Type the details on the
-unreadable receipt; Set aside and Delete; and Settings > Receipts. It then signs in as the sample
-member, who can edit, and checks the inbox offers Add receipt.
+unreadable receipt; Set aside and Delete; a PDF receipt's tile in the inbox and on its page, and
+that Download PDF saves the exact uploaded file without opening a tab; and Settings > Receipts.
+It then signs in as the sample member, who can edit, and checks the inbox offers Add receipt.
 
 It does not check these; try them by hand on the same launch:
 

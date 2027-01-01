@@ -168,14 +168,15 @@ async function main() {
     await page.waitForURL(`${url}/receipts`);
 
     // ── A saved PDF has no preview picture: it shows as a PDF tile, never a broken picture, and its
-    // receipt page opens the PDF itself; the photos beside it still draw.
-    const before = new Set((await api('GET', '/receipts')).body.data.map((r) => r.id));
+    // receipt page saves the uploaded file itself without opening it in a tab; the photos beside it
+    // still draw.
+    const pdfBytes = await fs.readFile(path.join(root, 'packages/server/test/fixtures/receipts/image-only.pdf'));
     const form = new FormData();
-    form.append('files', new Blob([await fs.readFile(path.join(root, 'packages/server/test/fixtures/receipts/image-only.pdf'))], { type: 'application/pdf' }), 'image-only.pdf');
+    form.append('files', new Blob([pdfBytes], { type: 'application/pdf' }), 'image-only.pdf');
     const added = await fetch(`${url}/api/receipts`, { method: 'POST', headers: { Authorization: `Bearer ${await token()}` }, body: form });
     assert.equal(added.status, 201, 'the PDF uploads');
-    const pdfReceipt = (await api('GET', '/receipts')).body.data.find((r) => !before.has(r.id));
-    assert(pdfReceipt, 'the PDF is its own receipt');
+    const [pdfReceipt] = (await added.json()).data.receipts;
+    assert.deepEqual(pdfReceipt.files.map((f) => f.kind), ['pdf'], 'the upload answers with the PDF as its own receipt');
     const picturesDrawn = () => page.waitForFunction(() => {
       const imgs = [...document.querySelectorAll('img')];
       return imgs.length > 0 && imgs.every((i) => i.complete && i.naturalWidth > 0);
@@ -184,16 +185,20 @@ async function main() {
     await page.locator('[role="link"]', { hasText: 'PDF' }).first().waitFor();
     await picturesDrawn();
     await sizes(() => shot('inbox-pdf'));
-    await page.goto(`${url}/receipts/${pdfReceipt.id}`);
-    const open = page.getByRole('link', { name: 'Open PDF' });
-    await open.waitFor();
+    const receiptUrl = `${url}/receipts/${pdfReceipt.id}`;
+    await page.goto(receiptUrl);
+    const download = page.getByRole('button', { name: 'Download PDF' });
+    await download.waitFor();
     await page.waitForLoadState('networkidle');
     assert.equal(await page.evaluate(() => [...document.images].filter((i) => i.complete && i.naturalWidth === 0).length), 0, 'no broken picture on the PDF receipt');
+    assert.equal(await page.locator('a[href^="blob:"]').count(), 0, 'no link to the file that could open it in a tab');
     await sizes(() => shot('receipt-pdf'));
-    const [opened] = await Promise.all([page.waitForEvent('popup'), open.click()]);
-    assert.match(opened.url(), /^blob:/);
-    assert.equal(await opened.evaluate(() => fetch(location.href).then((r) => r.blob()).then((b) => b.type)), 'application/pdf', 'Open PDF shows the PDF');
-    await opened.close();
+    const tabs = context.pages().length;
+    const [saved] = await Promise.all([page.waitForEvent('download'), download.click()]);
+    assert.equal(saved.suggestedFilename(), `receipt-${pdfReceipt.id}-page-1.pdf`);
+    assert((await fs.readFile(await saved.path())).equals(pdfBytes), 'Download PDF saves the exact file that was uploaded');
+    assert.equal(context.pages().length, tabs, 'Download PDF opens no tab');
+    assert.equal(page.url(), receiptUrl, 'Download PDF leaves the receipt page in place');
 
     // ── Settings
     await page.goto(`${url}/settings?panel=receipts`);
