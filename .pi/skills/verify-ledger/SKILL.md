@@ -130,8 +130,8 @@ Use `resize`, not `emulate`. Confirm actual viewport dimensions, wait until cont
 has loaded, and **read every image**: a blank page or wrong-size capture is not
 proof. Save snapshots, screenshots and concise observations outside git in
 `$EVIDENCE`; attach only selected synthetic evidence to the PR, never control state
-or unreviewed logs. For any visible change, follow
-[Maestro's shared design-check](/git/maestro/skills/design-check/SKILL.md).
+or unreviewed logs. For any visible change, capture the approved design and the build at
+the same states, themes and widths, and compare them.
 
 ## Design sessions and state-by-state comparison
 
@@ -141,8 +141,8 @@ or unreviewed logs. For any visible change, follow
   failure and loading states through real UI actions; map every approved design entry
   to a build capture. Missing/unreachable cases block the shared check.
 
-These recipes supply Ledger's runtime and evidence; Maestro owns the comparison,
-independent critique and design verdict. Snapshots are design material, not behaviour proof.
+These recipes supply Ledger's runtime and evidence; the reviewer makes the comparison
+and design verdict. Snapshots are design material, not behaviour proof.
 
 ## Cleanup
 

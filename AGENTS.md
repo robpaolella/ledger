@@ -34,8 +34,8 @@ run Ledger on fresh throwaway sample data, check owner/admin/member access, capt
 phone and desktop evidence, and clean up. Never point verification at `data/` or a
 copied live database. The skill's feature map lists the main user flows; its page-snapshot
 recipe saves editable offline HTML in both themes, and its state recipes map approved
-designs to real app states. Visible changes also follow Maestro's shared `design-check`
-skill. After building, run the helper's safety/lifecycle tests with
+designs to real app states. For visible changes, compare the build against the approved
+design at the same states, themes and widths, and look at every image. After building, run the helper's safety/lifecycle tests with
 `node --test .pi/skills/verify-ledger/*.test.mjs`.
 
 ## Setup after clone
@@ -79,55 +79,43 @@ SSH — it pushes the current branch, backs up the remote DB, rebuilds, and heal
 placeholder `SERVER`/`APP_DIR` values and isn't configured for a real host. Don't assume it's
 wired to any actual server without checking with Robert first.
 
-## Needs Robert's own merge
-Ledger is one of Robert's own repos (docs/git-workflow.md, Robert's own repos; #820), so
-agents merge every reviewed PR once the usual conditions hold, without his word: task PRs,
-packages, Live branches, `release` into `main` and `feature/platform-retheme` into `main`.
-A change to `AGENTS.md`, `CLAUDE.md` or a file on the `paths` list below merges once
-`risky-review` has passed the PR's current code. Only these still wait for Robert, saved as
-a question, never as a request to say "merge":
+## Review and merge care
+
+Infinitary's delivery care governs reviews; Ledger adds no review gate of its own. Care
+follows what the change touches:
+- **Careful** (independent review plus live proof on throwaway data): changes to stored
+  data, migrations (`packages/server/src/db/**`), backup and restore scripts, money handling,
+  sign-in and permissions, and the protected areas below.
+- **Default**: everything else.
+
+Migrations still run at startup on existing databases, so they stay backward-compatible
+and never delete data without a backup step.
+
+Ledger is one of Robert's own repos, so reviewed PRs merge without his word: task PRs,
+packages, `release` into `main` and `feature/platform-retheme` into `main`. Only these still
+wait for Robert, saved as a question, never as a request to say "merge":
 - A change that could lose real financial data for good: a destructive migration,
   deleting records, anything touching `data/`.
 - Secrets and logins.
 - Hosting and outside-account settings, including updating Robert's running copy of
   Ledger and publishing a Docker release tag.
-- Anything Maestro's guardrails refuse.
 
-`risky-review` also checks database schema changes and migrations (they run at startup on
-existing databases; they stay backward-compatible and never delete data without a backup
-step) and CI, release and deploy scripts.
-
-Each branch's stage, read from this file on `main`. Building: its work reaches no one yet.
-Live: people rely on it, so its PRs get extra care, but agents still merge them here. A
-branch not listed counts as Live (`main` is not listed, so it stays Live); the standing
-`release` branch counts as Building unless listed. One line per branch,
-`<branch>: Building` or `<branch>: Live`, with an exact name (no patterns, no `package/`
-branches); lines starting with `#` are skipped.
+Each branch's stage. Building: its work reaches no one yet. Live: people rely on it, so
+take extra care. A branch not listed counts as Live (`main` is not listed, so it stays Live);
+the standing `release` branch counts as Building unless listed. One line per branch,
+`<branch>: Building` or `<branch>: Live`, with an exact name; lines starting with `#` are
+skipped.
 ```stages
 feature/platform-retheme: Building
 ```
 
-A PR that changes a file matching a line below, read from this file on `main`, needs a
-passing `risky-review` before an agent merges it. Paths start at the repo root; `**` crosses
-folders, `*` and `?` stay within one folder; end a folder with `/**`.
-```paths
-.github/workflows/**
-Dockerfile
-docker-compose.yml
-scripts/**
-data/**
-packages/server/src/db/**
-```
-
 ## Protected areas
-Ledger has a Live `main` branch, so list the household flows people depend on. Agents change
-one only in work planned with Robert, and the reviewer blocks a PR that touches an area its
-issue doesn't name. This list is separate from the `paths` list above, which decides whose
-word a merge waits for.
+Ledger has a Live `main` branch, so list the household flows people depend on. Treat these
+as guidance: change one only in work planned with Robert, and give it Careful care.
 
 One line per area in a `protected-areas` block: `Name | what it is and why it matters to
-people | file patterns`. The patterns are comma-separated and written like the `paths`
-globs. Lines starting with `#` are skipped.
+people | file patterns`. The patterns are comma-separated globs: `**` crosses
+folders, `*` and `?` stay within one folder, and a folder ends with `/**`. Lines starting with `#` are skipped.
 ```protected-areas
 Sign-in and accounts | Lets household members securely access their own financial information | packages/server/src/routes/auth.ts, packages/server/src/routes/setup.ts, packages/server/src/routes/twofa.ts, packages/server/src/routes/users.ts, packages/server/src/middleware/auth.ts, packages/server/src/utils/jwt.ts, packages/client/src/pages/LoginPage.tsx, packages/client/src/pages/SetupPage.tsx, packages/client/src/pages/TwoFASetupPage.tsx, packages/client/src/context/AuthContext.tsx, packages/client/src/components/TwoFAKeySetup.tsx, packages/client/src/components/AuthShell.tsx, packages/client/src/components/settings/SecurityPanel.tsx
 Permissions | Keeps household members limited to the accounts and actions they are allowed to use | packages/server/src/middleware/permissions.ts, packages/shared/src/permissionPresets.ts, packages/client/src/lib/permissionState.ts, packages/client/src/components/PermissionGate.tsx, packages/client/src/components/settings/UsersPanel.tsx, packages/client/src/components/settings/users/**
