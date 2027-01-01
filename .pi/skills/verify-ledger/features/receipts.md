@@ -21,8 +21,24 @@ pictures, but gets no Add receipt, no Attach and no Settings > Receipts.
   the charge's date, amount, description or store asks again while the window stays open.
 - **Settings > Receipts**: read-only reader status. There are no toggles.
 
-`node e2e/receipt-screens.cjs /absolute/verification-evidence /absolute/new-output` drives all
-of the above against a running launch in a local Chrome (install `playwright-core` in a scratch
-prefix and set `NODE_PATH`). Set `CAPTURE_THEME=dark` for the dark set. It adds two charges to
-the sample data, so use a fresh launch for each run, and clean the launch up afterwards.
+`node e2e/receipt-screens.cjs /absolute/verification-evidence /absolute/new-output` runs against a
+running launch in a local Chrome (install `playwright-core` in a scratch prefix and set
+`NODE_PATH`). Set `CAPTURE_THEME=dark` for the dark set. It adds two charges to the sample data,
+so use a fresh launch for each run, and clean the launch up afterwards. As the owner it checks
+the inbox bands, sidebar badge, Status filter and search; a receipt with two fitting charges,
+none preselected and Attach disabled until a pick; the transaction's receipt icon, Receipt
+section and Unmatch, and the suggestion that comes back after Unmatch; Type the details on the
+unreadable receipt; Set aside and Delete; and Settings > Receipts. It then signs in as the sample
+member, who can edit, and checks the inbox offers Add receipt.
+
+It does not check these; try them by hand on the same launch:
+
+1. Open a charge a receipt fits and keep its window open. Change the charge's date by a week:
+   the suggestion and its Attach go away. Change it back and they return.
+2. Type the details of a second receipt with the same store, date and total: the suggestion
+   says Possible duplicate and offers Open receipt instead of Attach. A receipt whose card
+   number belongs to another account says Different card the same way.
+3. Turn off Edit transactions for the sample member, then sign in as them: Receipts, its
+   inbox and pictures show, with no Add receipt, Attach or Settings > Receipts.
+
 Split by item is not part of these screens yet.
