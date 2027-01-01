@@ -158,6 +158,45 @@ describe('tender-matrix: gap, total presence and tip form on one $22 bill', () =
   });
 });
 
+describe('added-tip oracle: cents-level check of the split, with and without a total', () => {
+  // An independent oracle in whole cents (no floats): the bill's categories are 700 (supplies: the taxed $5 and its $2 tax) and 1500
+  // (groceries); a part payment is spread over them in proportion, a tip added to the charge over the items 500 and 1500; each pool
+  // rounds half up per category and the leftover cents go to the larger category.
+  const share = (poolC: number, weights: number[]): number[] => {
+    const sumW = weights.reduce((a, b) => a + b, 0);
+    const out = weights.map((w) => Math.floor((2 * poolC * w + sumW) / (2 * sumW)));
+    out[weights.indexOf(Math.max(...weights))] += poolC - out.reduce((a, b) => a + b, 0);
+    return out;
+  };
+  const oracle = (paidC: number, tipC: number): [number, number][] => {
+    const bill = paidC < 2200 ? share(paidC, [700, 1500]) : [700, 1500];
+    const tip = share(tipC, [500, 1500]);
+    return [[SUPPLIES, (bill[0] + tip[0]) / 100], [GROCERIES, (bill[1] + tip[1]) / 100]];
+  };
+  const lines: Line[] = [{ d: 'DEODORANT', amount: 5, taxed: true, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 15, taxed: false, category: GROCERIES }];
+  const cases: [number | null, number, number, boolean][] = [];
+  for (const total of [22, null]) for (const paid of [22, 21.99, 21.98, 12.02, 12]) for (const tipC of [0, 1, 2, 400]) for (const written of [false, true]) {
+    if (written && tipC === 0) continue;
+    cases.push([total, paid, tipC, written]);
+  }
+
+  it.each(cases)('total %s, card %s, tip %s cents, tip line written: %s', (total, paid, tipC, written) => {
+    const r = receipt(db, { total, subtotal: 20, tax: 2, tip: written ? tipC / 100 : 0, cardCharge: paid, lines });
+    const charge = Math.round(paid * 100 + tipC) / 100;
+    expect(splitOf(db, r, charge)).toEqual(oracle(Math.round(paid * 100), tipC));
+  });
+
+  it('refuses a charge that contradicts the printed card payment, with or without a total (no total, $22 card payment, $20 charge)', () => {
+    expect(splitOf(db, receipt(db, { total: null, subtotal: 20, tax: 2, cardCharge: 22, lines }), 20)).toBeNull();
+    expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, cardCharge: 22, lines }), 20)).toBeNull();
+  });
+
+  it('refuses an added cent when the receipt has no tip line, and a written tip that is not the excess', () => {
+    expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: null, cardCharge: 12, lines }), 12.05)).toBeNull();
+    expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0.01, cardCharge: 12, lines }), 12.5)).toBeNull();
+  });
+});
+
 describe('discounts-and-fees', () => {
   it('keeps an item\'s own discount with that item and shares a whole-receipt coupon and a fee like tax', () => {
     // 10.00 supplies less its 2.00 discount; 10.00 groceries; a 3.00 whole-receipt coupon; tax 1.60; a 1.00 bag fee.

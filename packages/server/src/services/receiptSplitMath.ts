@@ -92,6 +92,9 @@ export function computeParts(
   let taxC = receipt.tax && receipt.tax > 0 ? cents(receipt.tax) : 0;
   const printedTipC = receipt.tip && receipt.tip > 0 ? cents(receipt.tip) : 0;
   const explicitPaidC = receipt.card_charge === null || receipt.card_charge === undefined ? null : cents(receipt.card_charge);
+  // What a charge above the card payment is: the tip the receipt has a line for, down to one cent (a blank line takes any tip, a
+  // written one must match the charge's excess), or else nothing to share and, within a cent, rounding.
+  const addsTip = (extraC: number): boolean => receipt.tip !== null && extraC > 0 && (printedTipC > 0 ? Math.abs(extraC - printedTipC) <= 1 : extraC >= 1);
   // The tip inside the bill, the tip the charge adds to it, and the card payment for part of the bill (null: the whole bill).
   let billTipC = 0;
   let addedTipC = 0;
@@ -101,8 +104,7 @@ export function computeParts(
     // them has no explanation to share; a card payment below them is the part of the bill paid by card, and the subtotal must then agree.
     // A charge that adds the receipt's tip line to the card payment is that tip on top of the payment, not the printed tip inside the bill.
     const paidC = explicitPaidC ?? chargeC;
-    const extraC = chargeC - paidC;
-    if (explicitPaidC !== null && extraC > 1 && receipt.tip !== null && (printedTipC === 0 || Math.abs(extraC - printedTipC) <= 1)) addedTipC = extraC;
+    if (explicitPaidC !== null && addsTip(chargeC - paidC)) addedTipC = chargeC - paidC;
     else billTipC = printedTipC;
     const billC = itemsC + couponsC + taxC + billTipC;
     const billPaidC = chargeC - addedTipC;
@@ -110,15 +112,17 @@ export function computeParts(
     if (explicitPaidC !== null ? paidC < billC : chargeC < billC - 1) {
       const subC = receipt.subtotal === null ? null : cents(receipt.subtotal);
       if (subC === null || (Math.abs(subC - itemsC) > 1 && Math.abs(subC - itemsC - couponsC + lateFeesC) > 1)) return null;
-      if (Math.abs(billPaidC - paidC) > 1) return null;
       partialC = billPaidC;
     }
+    // The charge must be the printed card payment, plus the tip added above, whatever the reconstructed bill comes to.
+    if (explicitPaidC !== null && Math.abs(billPaidC - paidC) > 1) return null;
   } else {
     // The bill first: the total holds the items, fees, discounts and tax, plus the tip when the receipt says so. Money
     // beyond that is unexplained (never a fee), unless the receipt prints no tax and the gap is that tax.
     const totalC = cents(receipt.total);
     const gapC = totalC - itemsC - couponsC - taxC;
-    if (printedTipC > 0 && Math.abs(gapC - printedTipC) <= 1) billTipC = printedTipC;
+    // A gap of a cent or less is rounding, so a one-cent tip line is never read as a tip inside the total.
+    if (printedTipC > 0 && Math.abs(gapC) > 1 && Math.abs(gapC - printedTipC) <= 1) billTipC = printedTipC;
     else if (Math.abs(gapC) > 1) {
       // An unprinted tax is inferred only with evidence the merchandise is all there: a printed subtotal that equals the items,
       // fees and discounts it counts (a fee printed below it is not counted), and no printed tip whose share of the gap is unknowable.
@@ -133,10 +137,8 @@ export function computeParts(
     const extraC = chargeC - payC;
     if (billTipC > 0) {
       if (Math.abs(extraC) > 1) return null;
-    } else if (Math.abs(extraC) > 1) {
-      if (extraC > 0 && receipt.tip !== null && (printedTipC === 0 || Math.abs(extraC - printedTipC) <= 1)) addedTipC = extraC;
-      else return null;
-    }
+    } else if (addsTip(extraC)) addedTipC = extraC;
+    else if (Math.abs(extraC) > 1) return null;
     if (partialC !== null) partialC = chargeC - addedTipC;
   }
   const tipC = billTipC + addedTipC;
