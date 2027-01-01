@@ -197,6 +197,31 @@ describe('added-tip oracle: cents-level check of the split, with and without a t
   });
 });
 
+describe('one-cent tips with no card payment printed', () => {
+  const lines: Line[] = [{ d: 'DEODORANT', amount: 5, taxed: true, category: SUPPLIES }, { d: 'GROCERIES BAG', amount: 15, taxed: false, category: GROCERIES }];
+
+  it('reads a written one-cent tip that makes up the total\'s gap as inside the total: $22.01, shared over all items', () => {
+    const r = receipt(db, { total: 22.01, subtotal: 20, tax: 2, tip: 0.01, lines });
+    expect(splitOf(db, r, 22.01)).toEqual([[SUPPLIES, 7], [GROCERIES, 15.01]]);
+  });
+
+  it('reads a written two-cent and a written $4 tip inside the total the same way', () => {
+    expect(splitOf(db, receipt(db, { total: 22.02, subtotal: 20, tax: 2, tip: 0.02, lines }), 22.02)).toEqual([[SUPPLIES, 7.01], [GROCERIES, 15.01]]);
+    expect(splitOf(db, receipt(db, { total: 26, subtotal: 20, tax: 2, tip: 4, lines }), 26)).toEqual([[SUPPLIES, 8], [GROCERIES, 18]]);
+  });
+
+  it('keeps a one-cent excess over the total with a blank tip line and no card payment printed as rounding, shared like tax', () => {
+    const r = receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0, lines });
+    expect(splitOf(db, r, 22.01)).toEqual([[SUPPLIES, 7.01], [GROCERIES, 15]]);
+  });
+
+  it('takes a one-cent excess as a tip when a card payment is printed, or a written tip says so, and two cents with a blank line (shared over all items: 0.5 and 1.5 round to one cent each)', () => {
+    expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0, cardCharge: 22, lines }), 22.01)).toEqual([[SUPPLIES, 7], [GROCERIES, 15.01]]);
+    expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0.01, lines }), 22.01)).toEqual([[SUPPLIES, 7], [GROCERIES, 15.01]]);
+    expect(splitOf(db, receipt(db, { total: 22, subtotal: 20, tax: 2, tip: 0, lines }), 22.02)).toEqual([[SUPPLIES, 7.01], [GROCERIES, 15.01]]);
+  });
+});
+
 describe('discounts-and-fees', () => {
   it('keeps an item\'s own discount with that item and shares a whole-receipt coupon and a fee like tax', () => {
     // 10.00 supplies less its 2.00 discount; 10.00 groceries; a 3.00 whole-receipt coupon; tax 1.60; a 1.00 bag fee.

@@ -92,9 +92,11 @@ export function computeParts(
   let taxC = receipt.tax && receipt.tax > 0 ? cents(receipt.tax) : 0;
   const printedTipC = receipt.tip && receipt.tip > 0 ? cents(receipt.tip) : 0;
   const explicitPaidC = receipt.card_charge === null || receipt.card_charge === undefined ? null : cents(receipt.card_charge);
-  // What a charge above the card payment is: the tip the receipt has a line for, down to one cent (a blank line takes any tip, a
-  // written one must match the charge's excess), or else nothing to share and, within a cent, rounding.
-  const addsTip = (extraC: number): boolean => receipt.tip !== null && extraC > 0 && (printedTipC > 0 ? Math.abs(extraC - printedTipC) <= 1 : extraC >= 1);
+  // What a charge above the payment is: the tip the receipt has a line for (a written one must match the excess), or else nothing to
+  // share and, within a cent, rounding. A blank tip line takes any excess of two cents or more; a single cent counts as a tip only
+  // when the receipt prints a card payment, which says the bill itself was paid to the cent.
+  const addsTip = (extraC: number): boolean =>
+    receipt.tip !== null && extraC > 0 && (printedTipC > 0 ? Math.abs(extraC - printedTipC) <= 1 : extraC >= (explicitPaidC !== null ? 1 : 2));
   // The tip inside the bill, the tip the charge adds to it, and the card payment for part of the bill (null: the whole bill).
   let billTipC = 0;
   let addedTipC = 0;
@@ -121,8 +123,9 @@ export function computeParts(
     // beyond that is unexplained (never a fee), unless the receipt prints no tax and the gap is that tax.
     const totalC = cents(receipt.total);
     const gapC = totalC - itemsC - couponsC - taxC;
-    // A gap of a cent or less is rounding, so a one-cent tip line is never read as a tip inside the total.
-    if (printedTipC > 0 && Math.abs(gapC) > 1 && Math.abs(gapC - printedTipC) <= 1) billTipC = printedTipC;
+    // A tip line inside the total is the gap itself; a cent of tolerance applies only to a real gap, so a one-cent tip line on a bill
+    // with no gap is a tip added to the charge, not one inside the total.
+    if (printedTipC > 0 && (gapC === printedTipC || (Math.abs(gapC) > 1 && Math.abs(gapC - printedTipC) <= 1))) billTipC = printedTipC;
     else if (Math.abs(gapC) > 1) {
       // An unprinted tax is inferred only with evidence the merchandise is all there: a printed subtotal that equals the items,
       // fees and discounts it counts (a fee printed below it is not counted), and no printed tip whose share of the gap is unknowable.
