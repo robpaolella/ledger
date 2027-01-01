@@ -161,7 +161,7 @@ afterAll(async () => {
 describe('a fee printed below the subtotal', () => {
   it('is kept as a line marked below the subtotal, and a complete bill reads without a missing-lines warning', async () => {
     replies = [() => ({ status: 200, content: '{"results":[]}' })];
-    const up = await upload([{ name: 'fee.pdf', data: textPdf(['FEE MART', '12/18/2026 09:10 AM', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 26.00', 'VISA ****4242 26.00'])}]);
+    const up = await upload([{ name: 'fee.pdf', data: textPdf(['FEE MART', '12/18/2026 09:10 AM', 'DEODORANT 5.00', 'GROCERIES BAG 15.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TIP 3.00', 'TOTAL 29.00', 'VISA ****4242 29.00'])}]);
     await waitForReads();
     const r = stored(up.data.receipts[0].id);
     expect(r.readError).toBeNull();
@@ -336,6 +336,23 @@ describe('fee rows below the subtotal, read from the receipt text', () => {
 
   it('never stores a tax row that mentions a fee as a second, fee line', () => {
     expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE TAX 2.00', 'TOTAL 22.00')).toEqual({ subtotal: 20, tax: 2, total: 22, items: [['MILK', 20, false]] });
+  });
+
+  const reductions = ['SERVICE FEE WAIVING', 'SERVICE FEE COMP', 'SERVICE FEE REDUCTION', 'SERVICE FEE REDUCED', 'LESS SERVICE FEE', 'SERVICE FEE REMOVED', 'SERVICE FEE RETURNED', 'SERVICE FEE MARKDOWN', 'SERVICE FEE RECREDIT'];
+  const genuine = ['FUEL ADJUSTMENT FEE', 'DAMAGE WAIVER FEE', 'REVERSAL FEE', 'CREDIT CARD SURCHARGE', 'CREDIT CARD FEE', 'DROP OFF FEE', 'CANCELLATION FEE', 'NON-REFUNDABLE DEPOSIT FEE', 'SMALL ORDER FEE', 'SERVICE CHARGE'];
+
+  it.each(reductions)('never stores the reduction row %s as a fee, whether or not the total reflects it', (label) => {
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', `${label} 3.00`, 'TOTAL 23.00').items).toEqual([['MILK', 20, false]]);
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', `${label} 3.00`, 'TOTAL 17.00').items).toEqual([['MILK', 20, false]]);
+  });
+
+  it.each(genuine)('keeps the genuine fee %s when the total adds up', (label) => {
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', `${label} 3.00`, 'TOTAL 23.00').items).toEqual([['MILK', 20, false], [label, 3, true]]);
+  });
+
+  it('stores no fee when the receipt total does not add up to subtotal, tax, tip and the fee', () => {
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 3.00', 'TAX 2.00', 'TOTAL 30.00').items).toEqual([['MILK', 20, false]]);
+    expect(read('MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 3.00', 'TAX 2.00', 'TOTAL 25.00').items).toEqual([['MILK', 20, false], ['SERVICE FEE', 3, true]]);
   });
 
   it('keeps a CARD PROCESSING FEE below the subtotal, and still keeps card payment rows out', () => {

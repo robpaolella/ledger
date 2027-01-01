@@ -574,16 +574,19 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
 
 /** A fee line: a whole-receipt charge that belongs to no item, whether printed in the item list or below the subtotal. */
 export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
-// A fee row can also be a reduction of one ("SERVICE FEE WAIVER 2.00", "DELIVERY FEE REFUNDED 2.00"). The whole class is matched by word stem and form, but only forms that mean money taken off:
-// "credit" and "off" are part of fee names (CREDIT CARD FEE, DROP OFF FEE) and reduce only as "FEE CREDIT" or "10% OFF"; "refundable", "cancellation", "removal" and "return" name real fees and stay fees.
-const FEE_REDUCED_RE = new RegExp([
-  String.raw`\b(?:discount|saving|coupon|promo(?:tion)?|waive|waiver|rebate|refund(?!able)|reimburse|adjust(?:ment|ed)?|deduct(?:ion|ed)?|forgiv(?:e|en|eness)|courtesy)\w*`,
-  String.raw`\b(?:revers(?:al|ed)|comped?|void(?:ed)?|cancel(?:l?ed)|no\s+charge|free)\b`,
-  String.raw`\bcredit(?:s|ed)?\b(?!\s+cards?\b)`,
-  String.raw`(?:%|\$\s*\d[\d.,]*)\s*off\b`,
-  String.raw`\b(?:fees?|charges?|surcharges?)\s+(?:\w+\s+)?off\b`,
-].join('|'), 'i');
-export const isFeeLine = (description: string): boolean => FEE_LINE_RE.test(description) && !FEE_REDUCED_RE.test(description);
+// A row below the subtotal that names a fee is a charge only when the fee is what the row is: its label ends in a fee noun ("DAMAGE WAIVER FEE", "CREDIT CARD SURCHARGE", "DROP OFF FEE")
+// or in a plain qualifier of one ("SERVICE FEE NONREFUNDABLE"). "SERVICE FEE WAIVER", "... REFUNDED" or "... COMP" end in what happened to the fee, whatever the spelling, and a label that opens
+// with a reduction word ("LESS SERVICE FEE", "WAIVED FEE") is no charge either. Receipt arithmetic then has the last word: see the reconciliation where the rows are read.
+const FEE_NOUNS = new Set(['FEE', 'FEES', 'SURCHARGE', 'SURCHARGES', 'CHARGE', 'CHARGES']);
+const FEE_QUALIFIERS = new Set(['NONREFUNDABLE', 'NON-REFUNDABLE', 'APPLIED', 'ADDED', 'REQUIRED', 'MANDATORY']);
+const LEADING_REDUCTIONS = new Set(['LESS', 'MINUS', 'NO', 'WAIVED', 'REFUNDED', 'DISCOUNTED', 'CREDITED', 'REVERSED', 'REMOVED', 'VOIDED', 'COMPED', 'REDUCED']);
+export const isFeeLine = (description: string): boolean => {
+  if (!FEE_LINE_RE.test(description)) return false;
+  const words = description.toUpperCase().match(/[A-Z]+(?:[-'][A-Z]+)*/g) ?? [];
+  if (!words.length || LEADING_REDUCTIONS.has(words[0] ?? '') || (words[0] === 'WAIVER' && words[1] === 'OF')) return false;
+  const last = words[words.length - 1] ?? '';
+  return FEE_NOUNS.has(last) || FEE_QUALIFIERS.has(last);
+};
 
 /** feeRows: a row that is a fee by its label is an item even when it opens with a tender word ("CARD PROCESSING FEE"); a payment row has no fee label, so it stays out. */
 function parseItems(lines: string[], stopAt: number, feeRows = false): ParsedItem[] {
@@ -839,7 +842,14 @@ export function parseReceiptText(text: string): ParsedReceipt {
     const tenderAt = lines.findIndex((_, i) => i > subtotalAt && tenderRow(i));
     const end = Math.min(...[totalAt, paymentStart, tenderAt].filter((i) => i > subtotalAt), lines.length);
     const below = lines.slice(subtotalAt + 1, end).filter((_, k) => !classified.has(subtotalAt + 1 + k));
-    out.items.push(...parseItems(below, below.length, true).filter((i) => i.amount > 0 && isFeeLine(i.description)).map((i) => ({ ...i, afterSubtotal: true })));
+    let fees = parseItems(below, below.length, true).filter((i) => i.amount > 0 && isFeeLine(i.description));
+    // The fees are kept only when they are what the bill still owes: total = subtotal + tax + tip + fees. A receipt that does not add up that way, or whose labels cannot be told from reductions,
+    // stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides; no charge amount is ever changed here.
+    if (fees.length && out.total !== null && out.subtotal !== null) {
+      const owed = cents(out.total - out.subtotal - (out.tax ?? 0) - (out.tip ?? 0));
+      if (Math.abs(cents(fees.reduce((sum, f) => sum + f.amount, 0)) - owed) > 0.02) fees = [];
+    }
+    out.items.push(...fees.map((i) => ({ ...i, afterSubtotal: true })));
   }
   return out;
 }
