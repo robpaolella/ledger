@@ -47,7 +47,7 @@ async function call(who: string, method: string, url: string, body?: unknown): P
     headers: { Authorization: `Bearer ${tokens[who]}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, json: await res.json() };
+  return { status: res.status, json: (await res.json()) as { data?: { receipts: { id: number }[] } } };
 }
 
 async function upload(files: { name: string; data: Buffer }[], fields: Record<string, string> = {}) {
