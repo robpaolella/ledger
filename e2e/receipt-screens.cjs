@@ -28,26 +28,27 @@ async function main() {
 
   const dark = process.env.CAPTURE_THEME === 'dark';
   const browser = await chromium.launch({ channel: 'chrome' });
-  const context = await browser.newContext({ viewport: desktop, colorScheme: dark ? 'dark' : 'light' });
-  const page = await context.newPage();
-  page.setDefaultTimeout(12000);
   const errors = [];
-  page.on('pageerror', (e) => errors.push(String(e)));
+  let context = null, page = null;
 
   async function shot(name) {
     await page.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].filter((i) => i.complete && i.naturalWidth).map((i) => i.decode().catch(() => {}))); });
     await page.waitForTimeout(250);
     await page.screenshot({ path: path.join(output, `${name}-${dark ? 'dark' : 'light'}-${page.viewportSize().width}.png`), animations: 'disabled', fullPage: false });
   }
-  async function login(user) {
-    await context.clearCookies();
-    await page.goto(`${url}/login`);
-    await page.evaluate(() => { localStorage.removeItem('token'); localStorage.removeItem('user'); });
+  // Each person signs in in a browser context of their own, so nothing from the last sign-in can race the next one.
+  async function login(user, role) {
+    if (context) await context.close();
+    context = await browser.newContext({ viewport: desktop, colorScheme: dark ? 'dark' : 'light' });
+    page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', (e) => errors.push(String(e)));
     await page.goto(`${url}/login`);
     await page.locator('input[autocomplete="username"]').fill(user);
     await page.locator('input[autocomplete="current-password"]').fill('password1');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.waitForURL(`${url}/`);
+    assert.equal((await api('GET', '/auth/me')).body.data.role, role, `signed in as ${user}`);
   }
   const token = () => page.evaluate(() => localStorage.getItem('token'));
   async function api(method, p, body) {
@@ -55,31 +56,48 @@ async function main() {
     const res = await fetch(`${url}/api${p}`, { method, headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, body: await res.json() };
   }
+  // Fails when the badge is missing or shows another number.
+  const badgeShows = (n) => page.waitForFunction((want) => [...document.querySelectorAll('a[href="/receipts"]')]
+    .some((a) => a.textContent.replace(/\s+/g, '') === `Receipts${want}`), n);
   const rowsShown = (n) => page.waitForFunction((want) => document.querySelectorAll('[role="link"]').length === want, n);
   const sizes = async (fn) => { for (const v of [desktop, phone]) { await page.setViewportSize(v); await fn(v); } await page.setViewportSize(desktop); };
   const theme = async () => { if (dark) { await page.evaluate(() => localStorage.setItem('ledger-theme', 'dark')); await page.reload(); } };
 
   try {
-    await login('john');
+    await login('john', 'owner');
     await theme();
 
-    // Two charges fit the Target receipt: same card, same amount, two days.
     const receipts = (await api('GET', '/receipts')).body.data;
     const target = receipts.find((r) => r.storeName === 'TARGET');
+    const publix = receipts.find((r) => r.storeName === 'PUBLIX');
     const unreadable = receipts.find((r) => r.reason === 'unreadable');
-    assert(target && unreadable, 'the demo receipts are present');
+    assert(target && publix && unreadable, 'the demo receipts are present');
+    // The sample bank data is dated from today, so on some days it holds a charge that happens to fit a sample
+    // receipt. Those are removed so the only charges that fit are the two this journey adds for Target.
+    for (const r of [target, publix]) {
+      for (const c of (await api('GET', `/receipts/${r.id}/candidates`)).body.data) {
+        assert.equal((await api('DELETE', `/transactions/${c.transactionId}`)).status, 200);
+      }
+    }
+    // Two charges fit the Target receipt: same card, same amount, two days.
     const accounts = (await api('GET', '/accounts')).body.data;
     const visa = accounts.find((a) => a.last_four === '7733') ?? accounts[0];
     const cat = (await api('GET', '/categories')).body.data[0];
     const make = async (date) => (await api('POST', '/transactions', { accountId: visa.id, date, description: 'TARGET 00028456', amount: 25.7, categoryId: cat.id })).body.data;
-    const first = await make(target.purchaseDate), second = await make(new Date(Date.parse(target.purchaseDate) + 86400000).toISOString().slice(0, 10));
+    await make(target.purchaseDate);
+    const second = await make(new Date(Date.parse(target.purchaseDate) + 86400000).toISOString().slice(0, 10));
+    const stage = async (r) => (await api('GET', `/receipts/${r.id}`)).body.data.reason;
+    assert.equal(await stage(target), 'pick');
+    assert.equal(await stage(publix), 'waiting_for_bank');
+    const needIds = (await api('GET', '/receipts?stage=needs')).body.data.map((r) => r.id).sort();
+    assert.deepEqual(needIds, [target.id, unreadable.id].sort(), 'Target (pick) and the unreadable photo need the person');
 
     // ── Inbox
     await page.goto(`${url}/receipts`);
-    await page.getByRole('heading', { name: 'Needs you', exact: true }).waitFor();
-    const needs = await page.locator('section[aria-label="Needs you"] [role="link"]').count();
-    assert.equal(needs, 2, 'Target (pick) and the unreadable photo need the person');
-    assert(await page.getByRole('link', { name: /Receipts.*2/ }).first().isVisible().catch(() => true));
+    const needsYou = page.locator('section[aria-label="Needs you"]');
+    await needsYou.locator('[role="link"]', { hasText: 'TARGET' }).waitFor();
+    await needsYou.locator('[role="link"]', { hasText: 'Unreadable photo' }).waitFor();
+    await badgeShows(needIds.length);
     await sizes(() => shot('inbox-all'));
 
     await page.getByRole('button', { name: /Status/ }).click();
@@ -139,7 +157,7 @@ async function main() {
 
     // ── Waiting, delete
     await page.goto(`${url}/receipts`);
-    await page.locator('[role="link"]', { hasText: 'PUBLIX' }).click();
+    await page.locator('section[aria-label="Waiting for the bank"] [role="link"]', { hasText: 'PUBLIX' }).click();
     await page.getByText('Waiting for the bank').first().waitFor();
     await sizes(() => shot('receipt-waiting'));
     await page.getByRole('button', { name: 'Set aside' }).click();
@@ -155,7 +173,7 @@ async function main() {
     await sizes(() => shot('settings-receipts'));
 
     // ── The limited member can edit transactions, so the entry is there
-    await login('member');
+    await login('member', 'member');
     await theme();
     await page.goto(`${url}/receipts`);
     await page.getByRole('heading', { name: /Set aside|Needs you|Waiting/ }).first().waitFor();
@@ -165,7 +183,7 @@ async function main() {
     assert.deepEqual(errors, [], 'no page errors');
     console.log('receipt screens journey: PASS');
   } catch (e) {
-    await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
+    if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
     throw e;
   } finally {
     await browser.close();
