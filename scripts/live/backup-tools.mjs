@@ -246,7 +246,22 @@ function undoCopies(created) {
   return left;
 }
 
+/**
+ * Reading the backup read-only leaves an empty log and index beside it. Those this run made are removed at the end;
+ * a log the backup came with may hold its last changes and stays.
+ */
 async function restore(file) {
+  const source = path.resolve(file);
+  const made = ['-wal', '-shm'].filter(side => !fs.existsSync(`${source}${side}`));
+  try { await restoreBackup(file); } finally {
+    for (const side of made) {
+      const name = `${source}${side}`;
+      if (fs.existsSync(name) && (side === '-shm' || fs.statSync(name).size === 0)) fs.rmSync(name, { force: true });
+    }
+  }
+}
+
+async function restoreBackup(file) {
   const source = path.resolve(file);
   plainFile(source);
   const generation = restoreGeneration(source);

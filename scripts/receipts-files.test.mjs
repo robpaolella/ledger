@@ -80,7 +80,6 @@ test('backup captures rows still in the WAL, then restore brings database and pi
   assert.equal(backup.status, 0, backup.stderr + backup.stdout);
   assert.match(backup.stdout, /Receipt files backed up .*\(1 new\)/);
   const file = backupFile(dir);
-  assert.deepEqual(values(path.join(dir, 'backups', file)), ['one', 'two']);
 
   db.prepare('INSERT INTO t VALUES (?)').run('three'); db.close();
   fs.rmSync(path.join(data, 'receipts'), { recursive: true });
@@ -94,6 +93,10 @@ test('backup captures rows still in the WAL, then restore brings database and pi
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['one', 'two']);
   assert.equal(fs.readFileSync(path.join(data, 'receipts', 'dd', `${hash('d')}.jpg`), 'utf8'), 'picture');
   const saved = fs.readdirSync(path.join(dir, 'backups')).find(n => n.startsWith('ledger-pre-restore-'));
+  // Listed before this test reads the backup itself, which leaves its own log and index beside it.
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).sort(), [file, saved, 'receipts'].sort(),
+    'the restore leaves only the backup, the saved current database and the pictures in the backups folder');
+  assert.deepEqual(values(path.join(dir, 'backups', file)), ['one', 'two']);
   assert.deepEqual(values(path.join(dir, 'backups', saved)), ['one', 'two', 'three']);
 });
 
@@ -165,9 +168,11 @@ test('restore reads rows that exist only in the backup\'s write-ahead log', () =
   fs.copyFileSync(path.join(dir, 'crashed.db'), path.join(dir, 'backups/ledger-1.db'));
   fs.copyFileSync(path.join(dir, 'crashed.db-wal'), path.join(dir, 'backups/ledger-1.db-wal'));
   live.close();
+  const log = fs.readFileSync(path.join(dir, 'backups/ledger-1.db-wal'));
   const restored = run(dir, 'db-restore.sh', ['backups/ledger-1.db'], 'y\n');
   assert.equal(restored.status, 0, restored.stderr + restored.stdout);
   assert.deepEqual(values(path.join(data, 'ledger.db')), ['in main file', 'only in the log']);
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'backups/ledger-1.db-wal')), log, 'the log the backup came with stays beside it');
 });
 
 test('a failure while putting the restored database in place brings the old one back, including rows only in its log', () => {
