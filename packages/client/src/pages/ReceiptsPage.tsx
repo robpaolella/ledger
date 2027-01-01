@@ -186,7 +186,7 @@ export default function ReceiptsPage() {
         </>
       )}
 
-      <ResponsiveModal isOpen={statusOpen} onClose={() => setStatusOpen(false)} title="Status" description="Show receipts in one group." maxWidth="max-w-[560px]">
+      <ResponsiveModal isOpen={statusOpen} onClose={() => setStatusOpen(false)} title="Status" description="Show receipts in one group." maxWidth="560px">
         <div role="radiogroup" aria-label="Status" className="flex flex-col gap-1 -mx-2">
           {[{ id: null, label: 'All receipts', n: receipts?.length ?? 0 }, ...STAGES.map((s) => ({ id: s.id as ReceiptStage | null, label: s.label, n: counts[s.id] }))].map((o) => {
             const on = filter === o.id;
