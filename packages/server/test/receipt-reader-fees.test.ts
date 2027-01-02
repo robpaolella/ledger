@@ -837,6 +837,18 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(phone.readError).toBeNull();
   });
 
+  it('saves a real unpriced RECEIPT BOOK as a purchase, since only what a row prints marks store details', async () => {
+    const r = await readAs(7780, lines('FEE MART', 'MILK 20.00', 'RECEIPT BOOK', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['RECEIPT BOOK', 4])]);
+    expect(named(r).map(([d]) => d)).toEqual(['MILK', 'RECEIPT BOOK']);
+    expect(r.readError).toBeNull();
+  });
+
+  it('keeps a reread of a priced fee-named line out of fee matching, so a distinct reworded surcharge still takes its own printed row', async () => {
+    const r = await readAs(7820, lines('FEE MART', 'MILK 20.00', 'NY FEE 4.00', 'SUBTOTAL 24.00', 'NY SURCHARGE 4.00', 'TAX 2.00'), [() => ({ status: 200, content: JSON.stringify({ total: 30, items: [{ description: 'MILK', amount: 20 }, { description: 'NY FEE', amount: 4 }, { description: 'NY SURCHARGE APPLIED', amount: 4 }] }) })]);
+    expect(withPosition(r)).toEqual([[20, false], [4, false], [4, true]]);
+    expect(r.readError).toBeNull();
+  });
+
   it('pairs a reread line with the priced row it repeats and still recovers the unpriced row of the same name', async () => {
     const r = await readAs(7700, lines('FEE MART', 'MILK 20.00', 'EGGS 3.00', 'EGGS', 'SUBTOTAL 27.00', 'TAX 2.00', 'TOTAL 29.00', 'VISA ****4242 29.00'), [() => items(['MILK', 20], ['EGGS', 3], ['EGGS', 4])]);
     expect([...amounts(r)].sort((x, y) => x - y)).toEqual([3, 4, 20]);

@@ -278,7 +278,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       const itemRows = unpricedItems.filter((r) => r.scan === index);
       // A reread line that repeats a line the picture already priced is that line's, not a claim on an unpriced row.
       const repeats = new Set(recovered.filter((it) => scans[index].items.some((p) => nameKey(p.description) === nameKey(it.description) && near(p, it))));
-      const open = recovered.filter((it) => !exact.has(it) && printed.some((p) => near(p, it)));
+      const open = recovered.filter((it) => !exact.has(it) && !repeats.has(it) && printed.some((p) => near(p, it)));
       const claimants = recovered.filter((it) => !exact.has(it) && !repeats.has(it));
       const wordsOf = (it: ParsedItem) => nameKey(it.description).split(' ');
       const generic = new Set(['FEE', 'FEES', 'CHARGE', 'CHARGES', 'SURCHARGE', 'SURCHARGES']);
@@ -291,13 +291,14 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       // Lines whose words are exactly a printed item row's keep that row against longer lines that only extend it. Each printed row serves one line: extra identical lines are dropped, and lines at different
       // prices for fewer rows are ambiguous and all left out.
       const rowsNamed = (it: ParsedItem) => itemRows.filter((r) => r.words.join(' ') === nameKey(it.description));
-      const kept = new Set<ParsedItem>(repeats);
+      const kept = new Set<ParsedItem>();
       for (const group of Object.values(recovered.filter((it) => !exact.has(it) && !repeats.has(it) && rowsNamed(it).length).reduce<Record<string, ParsedItem[]>>((acc, it) => { (acc[nameKey(it.description)] ??= []).push(it); return acc; }, {}))) {
         const rows = rowsNamed(group[0]).length;
         if (group.length <= rows || group.every((it) => Math.abs(it.amount - group[0].amount) <= 0.005 && it.taxed === group[0].taxed)) group.slice(0, rows).forEach((it) => kept.add(it));
       }
       recovered = recovered.flatMap((it) => {
         if (exact.has(it)) return exact.get(it) ? [exact.get(it) as ParsedItem] : [];
+        if (repeats.has(it)) return [it];
         const own = rowsNamed(it).length > 0;
         if (own && kept.has(it)) return [it];
         if (!own && !open.includes(it)) return [it];
