@@ -249,6 +249,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     const aiFields: FieldValues = {};
     const aiPages = new Map<number, ParsedItem[]>();
     let modelFeesLeftOut = false;
+    // A reread purchase that could not be tied to one printed item row: flagged even when a fee elsewhere is confirmed, since the fee being settled says nothing about the purchase.
+    let claimsLeftOut = false;
     const typedItems = hasTypedItems(sqlite, receiptId);
     const started = Date.now();
     const askModel = async (index: number): Promise<boolean> => {
@@ -262,10 +264,11 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       let recovered = withoutOverlap(ai.items ?? [], scans[index].overlap);
       // A reread line that is a fee row this picture prints below its subtotal is matched to that row (name without punctuation, and price), wherever the subtotal falls on the picture.
       const printed = printedFeesLeftOut.filter((p) => p.scan === index).map((p) => ({ ...p, used: false }));
-      // A reread line priced like a printed fee row below the subtotal is paired with at most one printed row, judged across the whole picture before any row is consumed so the model's order never matters.
-      // Exact fee names pair first. Any other line is a purchase when its words extend exactly one printed unpriced item row above the subtotal (BAG FEE; CHOCOLATE EGGS for EGGS) that no other line also
-      // fits, and otherwise, if it reads as a fee, it is a printed fee row under another name when it shares a distinguishing word with exactly one unused row that no other line also fits. Anything else is left
-      // out and flagged, and a paired fee keeps the printed row's words.
+      // Each reread line is judged against the whole picture before any printed row is consumed, so the model's order never matters, and one line occupies one printed row.
+      // Claims settle in three steps. Lines that repeat what the picture already priced, and lines that name a printed fee row or a printed unpriced item row exactly, take those rows first.
+      // Then any other line is a purchase when its words extend exactly one still-free printed item row (BAG FEE; CHOCOLATE EGGS for EGGS) that no other line also fits. Only lines that are not purchases
+      // compete for the printed fee rows: a fee-named line is a printed fee row under another name when it shares a distinguishing word with exactly one unused row that no other such line also fits.
+      // Anything else is left out and flagged, and a paired fee keeps the printed row's words.
       const near = (p: { amount: number }, it: ParsedItem) => it.amount > 0 && Math.abs(p.amount - it.amount) <= 0.005;
       const exact = new Map<ParsedItem, ParsedItem | null>();
       for (const it of recovered) {
@@ -275,42 +278,50 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         if (row) row.used = true; else modelFeesLeftOut = true;
         exact.set(it, row ? { ...it, description: row.description, afterSubtotal: true } : null);
       }
-      const itemRows = unpricedItems.filter((r) => r.scan === index);
+      const itemRows = unpricedItems.filter((r) => r.scan === index).map((r) => ({ ...r, taken: false }));
       // A reread line that repeats a line the picture already priced is that line's, not a claim on an unpriced row.
       const repeats = new Set(recovered.filter((it) => scans[index].items.some((p) => nameKey(p.description) === nameKey(it.description) && near(p, it))));
-      const open = recovered.filter((it) => !exact.has(it) && !repeats.has(it) && printed.some((p) => near(p, it)));
-      const claimants = recovered.filter((it) => !exact.has(it) && !repeats.has(it));
-      const wordsOf = (it: ParsedItem) => nameKey(it.description).split(' ');
+      const nameOf = (it: ParsedItem) => nameKey(it.description);
+      const wordsOf = (it: ParsedItem) => nameOf(it).split(' ');
       const generic = new Set(['FEE', 'FEES', 'CHARGE', 'CHARGES', 'SURCHARGE', 'SURCHARGES']);
-      const itemHits = new Map(claimants.map((it) => [it, itemRows.filter((r) => r.words.every((w) => wordsOf(it).includes(w)))]));
-      const feeHits = new Map(open.filter((it) => !itemRows.some((r) => r.words.join(' ') === nameKey(it.description))).map((it) => [it, isFeeLine(it.description) ? printed.filter((p) => near(p, it) && !p.used && p.recognised && p.name.split(' ').some((w) => !generic.has(w) && wordsOf(it).includes(w))) : []]));
-      const sole = <R,>(hits: Map<ParsedItem, R[]>, it: ParsedItem): R | null => {
-        const [row] = hits.get(it) ?? [];
-        return hits.get(it)?.length === 1 && claimants.filter((o) => hits.get(o)?.includes(row)).length === 1 ? row : null;
-      };
       // Lines whose words are exactly a printed item row's keep that row against longer lines that only extend it. Each printed row serves one line: extra identical lines are dropped, and lines at different
-      // prices for fewer rows are ambiguous and all left out.
-      const rowsNamed = (it: ParsedItem) => itemRows.filter((r) => r.words.join(' ') === nameKey(it.description));
+      // prices for fewer rows are ambiguous and all left out. Either way the named rows are occupied.
+      const rowsNamed = (it: ParsedItem) => itemRows.filter((r) => r.words.join(' ') === nameOf(it));
+      const groups = Object.values(recovered.filter((it) => !exact.has(it) && !repeats.has(it) && rowsNamed(it).length).reduce<Record<string, ParsedItem[]>>((acc, it) => { (acc[nameOf(it)] ??= []).push(it); return acc; }, {}));
       const kept = new Set<ParsedItem>();
-      for (const group of Object.values(recovered.filter((it) => !exact.has(it) && !repeats.has(it) && rowsNamed(it).length).reduce<Record<string, ParsedItem[]>>((acc, it) => { (acc[nameKey(it.description)] ??= []).push(it); return acc; }, {}))) {
-        const rows = rowsNamed(group[0]).length;
-        if (group.length <= rows || group.every((it) => Math.abs(it.amount - group[0].amount) <= 0.005 && it.taxed === group[0].taxed)) group.slice(0, rows).forEach((it) => kept.add(it));
+      for (const group of groups) {
+        const rows = rowsNamed(group[0]);
+        if (group.length <= rows.length || group.every((it) => Math.abs(it.amount - group[0].amount) <= 0.005 && it.taxed === group[0].taxed)) group.slice(0, rows.length).forEach((it) => kept.add(it));
+        rows.forEach((r) => { r.taken = true; });
       }
+      const claimants = recovered.filter((it) => !exact.has(it) && !repeats.has(it) && !groups.some((g) => g.includes(it)));
+      const rowsFor = (it: ParsedItem) => itemRows.filter((r) => r.words.every((w) => wordsOf(it).includes(w)));
+      const freeRowsFor = (it: ParsedItem) => rowsFor(it).filter((r) => !r.taken);
+      const soleRow = (it: ParsedItem) => {
+        const [row] = freeRowsFor(it);
+        return freeRowsFor(it).length === 1 && claimants.filter((o) => freeRowsFor(o).includes(row)).length === 1;
+      };
+      const purchases = new Set(claimants.filter(soleRow));
+      const open = claimants.filter((it) => !purchases.has(it) && printed.some((p) => near(p, it)));
+      const feeHits = new Map(open.map((it) => [it, isFeeLine(it.description) ? printed.filter((p) => near(p, it) && !p.used && p.recognised && p.name.split(' ').some((w) => !generic.has(w) && wordsOf(it).includes(w))) : []]));
+      const soleFee = (it: ParsedItem) => {
+        const [row] = feeHits.get(it) ?? [];
+        return feeHits.get(it)?.length === 1 && open.filter((o) => feeHits.get(o)?.includes(row)).length === 1 ? row : null;
+      };
       recovered = recovered.flatMap((it) => {
         if (exact.has(it)) return exact.get(it) ? [exact.get(it) as ParsedItem] : [];
         if (repeats.has(it)) return [it];
-        const own = rowsNamed(it).length > 0;
-        if (own && kept.has(it)) return [it];
-        if (!own && sole(itemHits, it)) return [it];
-        if (!own && !open.includes(it)) {
-          // Not fee-priced, but it fits a printed item row that another line also fits: one row serves one line, so the claim is unresolved.
-          if (!itemHits.get(it)?.length) return [it];
-          modelFeesLeftOut = true;
+        if (kept.has(it) || purchases.has(it)) return [it];
+        const claimed = groups.some((g) => g.includes(it)) || rowsFor(it).length > 0;
+        if (!open.includes(it)) {
+          // Not fee-priced: a line that fits no printed item row is an ordinary purchase; one that fits only rows another line occupies is unresolved.
+          if (!claimed) return [it];
+          claimsLeftOut = true;
           return [];
         }
-        const fee = own ? null : sole(feeHits, it);
+        const fee = soleFee(it);
         if (fee) { fee.used = true; return [{ ...it, description: fee.description, afterSubtotal: true }]; }
-        modelFeesLeftOut = true;
+        if (isFeeLine(it.description)) modelFeesLeftOut = true; else claimsLeftOut = true;
         return [];
       });
       // Any other fee-named line on a picture after the one holding the subtotal is known to print below it; one that is not a recognised fee (a reduction, a name after the fee) gets the whole-receipt
@@ -431,7 +442,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       else if (known('total') !== null && base.length) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     }
     // Fees the totals could not support were left out above; with nothing else said, the receipt still tells a person the lines may be incomplete.
-    if ((parsed.feesWithheld || droppedFees || modelFeesLeftOut) && !itemsNote && !items.some((it) => it.afterSubtotal)) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
+    if (((parsed.feesWithheld || droppedFees || modelFeesLeftOut) && !items.some((it) => it.afterSubtotal) || claimsLeftOut) && !itemsNote) itemsNote = 'The item lines could not be checked against the receipt totals; some may be missing.';
     // The model never fills the card's amount or digits for a payment the built-in rules found ambiguous or not a bank card.
     if (parsed.tender === 'split' || parsed.tender === 'other' || parsed.tender === 'cash') { delete aiFields.cardCharge; delete aiFields.cardLastFour; }
     if (Object.keys(aiFields).length || items.some((it) => modelMade.has(it))) readBy = 'ollama';
