@@ -283,7 +283,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       const wordsOf = (it: ParsedItem) => nameKey(it.description).split(' ');
       const generic = new Set(['FEE', 'FEES', 'CHARGE', 'CHARGES', 'SURCHARGE', 'SURCHARGES']);
       const itemHits = new Map(claimants.map((it) => [it, itemRows.filter((r) => r.words.every((w) => wordsOf(it).includes(w)))]));
-      const feeHits = new Map(open.map((it) => [it, isFeeLine(it.description) ? printed.filter((p) => near(p, it) && !p.used && p.recognised && p.name.split(' ').some((w) => !generic.has(w) && wordsOf(it).includes(w))) : []]));
+      const feeHits = new Map(open.filter((it) => !itemRows.some((r) => r.words.join(' ') === nameKey(it.description))).map((it) => [it, isFeeLine(it.description) ? printed.filter((p) => near(p, it) && !p.used && p.recognised && p.name.split(' ').some((w) => !generic.has(w) && wordsOf(it).includes(w))) : []]));
       const sole = <R,>(hits: Map<ParsedItem, R[]>, it: ParsedItem): R | null => {
         const [row] = hits.get(it) ?? [];
         return hits.get(it)?.length === 1 && claimants.filter((o) => hits.get(o)?.includes(row)).length === 1 ? row : null;
@@ -301,8 +301,13 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         if (repeats.has(it)) return [it];
         const own = rowsNamed(it).length > 0;
         if (own && kept.has(it)) return [it];
-        if (!own && !open.includes(it)) return [it];
         if (!own && sole(itemHits, it)) return [it];
+        if (!own && !open.includes(it)) {
+          // Not fee-priced, but it fits a printed item row that another line also fits: one row serves one line, so the claim is unresolved.
+          if (!itemHits.get(it)?.length) return [it];
+          modelFeesLeftOut = true;
+          return [];
+        }
         const fee = own ? null : sole(feeHits, it);
         if (fee) { fee.used = true; return [{ ...it, description: fee.description, afterSubtotal: true }]; }
         modelFeesLeftOut = true;

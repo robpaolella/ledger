@@ -849,6 +849,21 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(r.readError).toBeNull();
   });
 
+  it('takes a numbered invoice row under the store name as store details, and a real item named PHONE (BLACK) as a purchase', async () => {
+    const inv = await readAs(7860, lines('SERVICE MART #42', 'INVOICE NO. 4907', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['INVOICE NO. 4907', 4])]);
+    expect(amounts(inv)).toEqual([20]);
+    expect(inv.readError).toMatch(/may be missing/);
+    const phone = await readAs(7864, lines('FEE MART', 'MILK 20.00', 'PHONE (BLACK)', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['PHONE (BLACK)', 4])]);
+    expect(named(phone).map(([d]) => d)).toEqual(['MILK', 'PHONE (BLACK)']);
+    expect(phone.readError).toBeNull();
+  });
+
+  it('keeps a purchase matched to an unpriced row out of fee matching, so a distinct reworded surcharge still takes its own printed row', async () => {
+    const r = await readAs(7900, lines('FEE MART', 'MILK 20.00', 'NY FEE', 'SUBTOTAL 24.00', 'NY SURCHARGE 4.00', 'TAX 2.00'), [() => ({ status: 200, content: JSON.stringify({ total: 30, items: [{ description: 'MILK', amount: 20 }, { description: 'NY FEE', amount: 4 }, { description: 'NY SURCHARGE APPLIED', amount: 4 }] }) })]);
+    expect(withPosition(r)).toEqual([[20, false], [4, false], [4, true]]);
+    expect(r.readError).toBeNull();
+  });
+
   it('pairs a reread line with the priced row it repeats and still recovers the unpriced row of the same name', async () => {
     const r = await readAs(7700, lines('FEE MART', 'MILK 20.00', 'EGGS 3.00', 'EGGS', 'SUBTOTAL 27.00', 'TAX 2.00', 'TOTAL 29.00', 'VISA ****4242 29.00'), [() => items(['MILK', 20], ['EGGS', 3], ['EGGS', 4])]);
     expect([...amounts(r)].sort((x, y) => x - y)).toEqual([3, 4, 20]);
