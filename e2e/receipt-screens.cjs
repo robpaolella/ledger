@@ -213,6 +213,41 @@ async function main() {
     assert.equal(context.pages().length, tabs, 'Download PDF opens no tab');
     assert.equal(page.url(), receiptUrl, 'Download PDF leaves the receipt page in place');
 
+    // ── Two photos of one receipt that hold nothing to read (plain paper). The approved unreadable page
+    // (design/457-receipts) says "2 photos · added <time>" under its title and "2 photos, one receipt"
+    // beside the page strip.
+    const blankId = await page.evaluate(async () => {
+      const paper = (shade) => new Promise((done) => {
+        const c = Object.assign(document.createElement('canvas'), { width: 420, height: 640 });
+        const g = c.getContext('2d'); g.fillStyle = shade; g.fillRect(0, 0, c.width, c.height);
+        c.toBlob(done, 'image/png');
+      });
+      const body = new FormData();
+      body.append('files', await paper('#f1efe8'), 'page-1.png');
+      body.append('files', await paper('#e9e5da'), 'page-2.png');
+      body.append('combine', 'true');
+      const res = await fetch('/api/receipts', { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }, body });
+      return res.status === 201 ? (await res.json()).data.receipts[0].id : `upload answered ${res.status}`;
+    });
+    assert.equal(typeof blankId, 'number', String(blankId));
+    let blank;
+    for (let i = 0; i < 120; i++) {
+      blank = (await api('GET', `/receipts/${blankId}`)).body.data;
+      if (blank.reason !== 'reading') break;
+      await page.waitForTimeout(500);
+    }
+    assert.deepEqual([blank.files.length, blank.reason, blank.storeName], [2, 'unreadable', null], 'two blank photos make one unreadable receipt');
+    await page.goto(`${url}/receipts/${blankId}`);
+    await page.getByText('Couldn’t read this photo').first().waitFor();
+    await sizes(async () => {
+      await page.getByText(/^2 photos · added [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s[AP]M$/).waitFor();
+      const label = await page.getByText('2 photos, one receipt', { exact: true }).boundingBox();
+      const strip = await page.getByRole('button', { name: 'Page 2', exact: true }).boundingBox();
+      assert.ok(label && label.y < strip.y + strip.height && label.y + label.height > strip.y, '2 photos, one receipt sits beside the page strip');
+      await shot('receipt-unread-pages');
+    });
+    assert.equal((await api('DELETE', `/receipts/${blankId}`)).status, 200, 'the two-photo receipt is deleted again');
+
     // ── Settings
     await page.goto(`${url}/settings?panel=receipts`);
     // Exact: the Local AI model row also names the built-in reader.

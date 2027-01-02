@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import Button from '../Button';
 import { FileKindTile } from './FileThumbnail';
 import { fetchReceiptPicture, releaseReceiptPicture, type ReceiptPicture as Loaded } from '../../lib/receiptPicture';
-import type { ReceiptFile } from '../../lib/receipts';
+import { countFiles, type ReceiptFile } from '../../lib/receipts';
 
 // The kinds the server stores (CONTENT_TYPE in receiptFiles.ts). Anything else is drawn as unavailable.
 const PICTURE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -73,13 +73,16 @@ export default function ReceiptViewer({ receiptId, files, title }: { receiptId: 
         <ReceiptPicture receiptId={receiptId} file={current} alt={`${title}, page ${page + 1} of ${files.length}`} className="max-h-[480px] w-full rounded-[6px]" downloadName={`receipt-${receiptId}-page-${page + 1}.pdf`} />
       </div>
       {files.length > 1 && (
-        <div className="flex gap-2 mt-3 flex-wrap" role="group" aria-label="Pages">
-          {files.map((f, i) => (
-            <button key={f.id} type="button" onClick={() => setPage(i)} aria-pressed={i === page} aria-label={`Page ${i + 1}`}
-              className={`w-12 h-14 rounded-[8px] overflow-hidden bg-surface-2 border-2 ${i === page ? 'border-primary' : 'border-line'}`}>
-              <ReceiptPicture receiptId={receiptId} file={f} alt="" className="w-full h-full" />
-            </button>
-          ))}
+        <div className="flex items-center gap-3 mt-3 flex-wrap">
+          <div className="flex gap-2 flex-wrap" role="group" aria-label="Pages">
+            {files.map((f, i) => (
+              <button key={f.id} type="button" onClick={() => setPage(i)} aria-pressed={i === page} aria-label={`Page ${i + 1}`}
+                className={`w-12 h-14 rounded-[8px] overflow-hidden bg-surface-2 border-2 ${i === page ? 'border-primary' : 'border-line'}`}>
+                <ReceiptPicture receiptId={receiptId} file={f} alt="" className="w-full h-full" />
+              </button>
+            ))}
+          </div>
+          <span className="text-[13px] text-content-3">{countFiles(files)}, one receipt</span>
         </div>
       )}
     </div>

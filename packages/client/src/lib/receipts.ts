@@ -69,6 +69,11 @@ export const fmtAdded = (iso: string): string => {
   const d = new Date(`${iso.replace(' ', 'T')}Z`);
   return d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 };
+/** A receipt's files in words: photos, or files once one of them is a PDF, which is not a photo. */
+export const countFiles = (files: { kind: string }[]): string => {
+  const noun = files.some((f) => f.kind === 'pdf') ? 'file' : 'photo';
+  return `${files.length} ${noun}${files.length === 1 ? '' : 's'}`;
+};
 
 export const STAGES: { id: ReceiptStage; label: string }[] = [
   { id: 'needs', label: 'Needs you' },

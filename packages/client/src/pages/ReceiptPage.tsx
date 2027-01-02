@@ -14,7 +14,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiFetch, ApiError } from '../lib/api';
 import {
-  fmtAdded, fmtLongDate, fmtReceiptMoney, fmtShortDate, notifyReceiptsChanged, reasonChip, receiptTitle,
+  countFiles, fmtAdded, fmtLongDate, fmtReceiptMoney, fmtShortDate, notifyReceiptsChanged, reasonChip, receiptTitle,
   type Candidate, type ChargeInfo, type ReceiptDetail,
 } from '../lib/receipts';
 import { formatMoney } from '@ledger/shared';
@@ -137,7 +137,9 @@ export default function ReceiptPage() {
 
   const title = receiptTitle(r);
   const amount = r.cardCharge ?? r.total;
-  const subtitle = [r.purchaseDate ? fmtLongDate(r.purchaseDate) : null, amount != null ? fmtReceiptMoney(amount) : null, r.cardLastFour ? `····${r.cardLastFour}` : null].filter(Boolean).join(' · ');
+  const details = [r.purchaseDate ? fmtLongDate(r.purchaseDate) : null, amount != null ? fmtReceiptMoney(amount) : null, r.cardLastFour ? `····${r.cardLastFour}` : null].filter(Boolean).join(' · ');
+  // Until Ledger has any purchase details, as when it could not read the photos, the line names what was added and when (approved design).
+  const subtitle = details || (r.files.length > 0 ? `${countFiles(r.files)} · added ${fmtAdded(r.createdAt)}` : '');
   const chip = reasonChip({ stage: r.stage, reason: r.reason, state: r.state });
   const mayDelete = r.uploadedBy === user?.id || hasPermission('transactions.delete');
   const pickedOk = picked !== null && candidates.some((c) => c.transactionId === picked);
