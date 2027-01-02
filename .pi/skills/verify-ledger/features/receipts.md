@@ -38,7 +38,7 @@ with no link to search Transactions; the transaction's receipt icon, Receipt sec
 and the suggestion that comes back after Unmatch; Type the details on the unreadable receipt, with
 the status card gone and Cancel and Save beside What Ledger read at both widths; Set aside and Delete; a PDF receipt's tile in the inbox and on its page, and
 that Download PDF saves the exact uploaded file without opening a tab; a receipt of two blank
-photos, with "2 photos · added <time>" under its title and "2 photos, one receipt" beside its page
+photos, titled Unreadable photo in the inbox and on its page, with "2 photos · added <time>" under its title and "2 photos, one receipt" beside its page
 strip at both widths, then deleted again; and Settings > Receipts.
 It then signs in as the sample member, who can edit, and checks the inbox offers Add receipt.
 
