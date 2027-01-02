@@ -292,7 +292,8 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       for (const group of groups) {
         const rows = rowsNamed(group[0]);
         if (group.length <= rows.length || group.every((it) => Math.abs(it.amount - group[0].amount) <= 0.005 && it.taxed === group[0].taxed)) group.slice(0, rows.length).forEach((it) => kept.add(it));
-        rows.forEach((r) => { r.taken = true; });
+        // Accepted lines occupy that many rows; an ambiguous group blocks all of them.
+        (kept.size && group.some((it) => kept.has(it)) ? rows.slice(0, group.filter((it) => kept.has(it)).length) : rows).forEach((r) => { r.taken = true; });
       }
       const claimants = recovered.filter((it) => !exact.has(it) && !repeats.has(it) && !groups.some((g) => g.includes(it)));
       const rowsFor = (it: ParsedItem) => itemRows.filter((r) => r.words.every((w) => wordsOf(it).includes(w)));
@@ -321,7 +322,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         }
         const fee = soleFee(it);
         if (fee) { fee.used = true; return [{ ...it, description: fee.description, afterSubtotal: true }]; }
-        if (isFeeLine(it.description)) modelFeesLeftOut = true; else claimsLeftOut = true;
+        if (isFeeLine(it.description) && !claimed) modelFeesLeftOut = true; else claimsLeftOut = true;
         return [];
       });
       // Any other fee-named line on a picture after the one holding the subtotal is known to print below it; one that is not a recognised fee (a reduction, a name after the fee) gets the whole-receipt

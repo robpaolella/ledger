@@ -855,6 +855,24 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(inv.readError).toMatch(/may be missing/);
   });
 
+  it('takes a numbered invoice row with a copy suffix as store details, not a purchase', async () => {
+    const r = await readAs(7872, lines('SERVICE MART #42', 'INVOICE NO. 4907 (COPY)', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['INVOICE NO. 4907 (COPY)', 4])]);
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it('gives an exact line one of two identically named printed rows and lets a longer line take the other', async () => {
+    const r = await readAs(8100, lines('FEE MART', 'MILK 20.00', 'APPLE', 'APPLE', 'SUBTOTAL 29.00', 'TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00'), [() => items(['MILK', 20], ['APPLE', 4], ['ORGANIC APPLE', 5])]);
+    expect(named(r).map(([d]) => d)).toEqual(['MILK', 'APPLE', 'ORGANIC APPLE']);
+    expect(r.readError).toBeNull();
+  });
+
+  it('warns when a fee-named reread line fits an occupied purchase row and no printed fee, even though another fee is confirmed', async () => {
+    const r = await readAs(8140, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 25.00', 'DELIVERY FEE 3.00', 'SERVICE FEE WAIVER 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'), [() => items(['MILK', 20], ['EGGS', 5], ['EGGS FEE', 4], ['DELIVERY FEE', 3])]);
+    expect(named(r).map(([d]) => d)).toEqual(['MILK', 'DELIVERY FEE', 'EGGS']);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
   it.each([['PHONE (BLACK)', 7864], ['TICKET 2 ADULTS', 7868]] as [string, number][])('saves a real item named %s, whose name only resembles a store detail, as a purchase', async (name, seed) => {
     const r = await readAs(seed, lines('FEE MART', 'MILK 20.00', name, 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], [name, 4])]);
     expect(named(r).map(([d]) => d)).toEqual(['MILK', name]);
