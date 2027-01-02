@@ -789,10 +789,32 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(amounts(same)).toEqual([20]);
     expect(same.readError).toMatch(/may be missing/);
     const pictures = [lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00'), lines('SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')];
-    const across = await readAs(6400 + k * 40, pictures, keyed(items(['MILK', 20]), items([label, 4])));
-    expect(across.asked).toBeGreaterThan(0);
+    const rows = [items(['MILK', 20]), items([label, 4])];
+    const reached: number[] = [];
+    const across = await readAs(6400 + k * 40, pictures, rows.map(() => (body: Ask) => { const at = sentPictures.indexOf(body.messages[1]?.images?.[0] ?? ''); reached.push(at); return rows[at] ?? reply({ items: [] }); }));
+    expect(reached).toContain(1);
     expect(amounts(across)).toEqual([20]);
     expect(across.readError).toMatch(/may be missing/);
+  });
+
+  it('saves a reread purchase whose name only partly matches a printed item row that has no price, never as the printed fee', async () => {
+    const r = await readAs(6800, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['CHOCOLATE EGGS', 4])]);
+    expect(withPosition(r)).toEqual([[20, false], [4, false]]);
+    expect(named(r).map(([d]) => d)).toEqual(['MILK', 'CHOCOLATE EGGS']);
+    expect(r.readError).toBeNull();
+  });
+
+  it('never takes a reread line for a purchase because an unpriced row below the subtotal has its name', async () => {
+    const r = await readAs(6840, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['SERVICE', 4])]);
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it('sends a fee a later picture prints under another label to the balance check as that printed row', async () => {
+    const r = await readAs(6880, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('SERVICE FEE 4.00', 'TAX 2.00')],
+      [() => items(), () => ({ status: 200, content: JSON.stringify({ total: 26, items: [{ description: 'SERVICE CHARGE', amount: 4 }] }) })]);
+    expect(withPosition(r)).toEqual([[20, false], [4, true]]);
+    expect(r.readError).toBeNull();
   });
 
   it('still saves a distinct recovered purchase priced like a printed fee when a printed row names it, or when no printed fee has that price', async () => {
