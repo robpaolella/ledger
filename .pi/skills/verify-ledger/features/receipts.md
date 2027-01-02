@@ -11,7 +11,10 @@ pictures, but gets no Add receipt, no Attach and no Settings > Receipts.
 - **Receipt page** (`/receipts/:id`): the picture on one side and a status card on the other.
   When more than one charge fits, nothing is preselected and Attach stays disabled until a
   person picks. Matched receipts show why they fit, with Change match and Unmatch. Unreadable
-  receipts offer Type the details, Add another photo and Read again. Correct and Type the details
+  receipts offer Type the details, Add another photo and Read again. Until Ledger has a date,
+  total or card, the line under the title says how many photos were added and when; a receipt of
+  several photos says "N photos, one receipt" beside its page strip (files, once one is a PDF).
+  Correct and Type the details
   put Cancel and Save beside What Ledger read, and the status card steps aside until the
   correction is saved or cancelled; a failed save keeps what was typed. A PDF has no picture: it
   shows as a PDF tile in the inbox and on its page, where Download PDF saves the file as it was
@@ -34,7 +37,9 @@ none preselected and Attach disabled until a pick; the matched card's Change mat
 with no link to search Transactions; the transaction's receipt icon, Receipt section and Unmatch,
 and the suggestion that comes back after Unmatch; Type the details on the unreadable receipt, with
 the status card gone and Cancel and Save beside What Ledger read at both widths; Set aside and Delete; a PDF receipt's tile in the inbox and on its page, and
-that Download PDF saves the exact uploaded file without opening a tab; and Settings > Receipts.
+that Download PDF saves the exact uploaded file without opening a tab; a receipt of two blank
+photos, with "2 photos · added <time>" under its title and "2 photos, one receipt" beside its page
+strip at both widths, then deleted again; and Settings > Receipts.
 It then signs in as the sample member, who can edit, and checks the inbox offers Add receipt.
 
 It does not check these; try them by hand on the same launch:
