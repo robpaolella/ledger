@@ -140,7 +140,7 @@ const BRAND_WORDS: [CardBrand, RegExp][] = [['VISA', /\bvisa\b/i], ['MASTERCARD'
  */
 // An X run counts as a mask only when it starts a word; a later segment never starts at a price.
 const ID_SEGMENT = '(?:(?<![a-z])x+|[*#.\\-\\d])(?:x|[*#.\\-\\d])*';
-const LABEL_SRC = '\\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\\s*saver|ref(?:erence)?|order|invoice|trans(?:action)?|auth(?:orization)?|approval|seq|ticket|terminal|check)\\b'
+const LABEL_SRC = '\\b(?:loyalty|rewards?|member(?:ship)?|club|points?|fuel\\s*saver|ref(?:erence)?|order|invoice|trans(?:action)?|auth(?:orization)?|approval|seq|ticket|terminal|check|mid|tid|merchant|mer|device|term)\\b'
   + '(?:\\s*:?\\s*(?:account|acct|card|number|no\\.?|id|code|#|ending(?:\\s+in)?))*';
 const LABELLED_ID_SRC = LABEL_SRC + '\\s*:?\\s*'
   + `(?!${PRICE})(?=[*#.\\-x\\d\\s]*\\d{3})${ID_SEGMENT}(?:\\s*-\\s*(?!${PRICE})${ID_SEGMENT}|\\s+(?=[*#]|x{2,}|x\\s?\\d{4}\\b|\\d{4}\\b(?![.,]\\d))${ID_SEGMENT})*`;
@@ -209,7 +209,12 @@ function joinWrappedIds(rows: string[]): string[] {
 const MASK_THEN_COMMA_RE = /((?:\*+|x{2,}|(?<![a-z])x|\.{2,}|#|(?<![a-z])ending(?:\s+in)?|acct|account|card)\s*:?\s*\d{4}),(?=\d)/gi;
 const withoutLabelledIds = (line: string): string => line.replace(LABELLED_ID_RE, ' ').replace(MASK_THEN_COMMA_RE, '$1 ').replace(/\s+/g, ' ').trim();
 /** The one digit syntax for a masked card number, so conflict checks and extraction accept the same forms. A four-digit price such as CARD 1250.00 is an amount, never digits; a comma between a mask and its price (X1111,50.00) is split off before any scanning. */
-const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|(?<![a-z])ending(?:\\s+in)?|acct|account|card)\\s*:?\\s*(\\d{4})\\b(?!\\.\\d)';
+const CARD_WORDS_SRC = 'visa|master\\s*card|mc|amex|american\\s+express|discover';
+const CARD_DIGITS_SRC = '(?:\\*+|x{2,}|(?<![a-z])x|\\.{2,}|#|(?<![a-z])ending(?:\\s+in)?|acct|account|card'
+  + '|(?:\\*+|x{2,})-' // dashed mask: XXXX-XXXX-XXXX-4821
+  + `|\\b(?:${CARD_WORDS_SRC}|card|acct|account)\\s*:?\\s*(?=[kx*•.]*[k•])[kx*•.]{3,}[\\s-]*` // a mask the reader turned into letters; asterisk and X runs alone are read by the alternatives above, so a brand before them is not part of the match
+  + `|\\b(?:${CARD_WORDS_SRC})\\s+` // brand then bare digits: VISA 4821
+  + ')\\s*:?\\s*(\\d{4})\\b(?!\\.\\d)';
 /** "PAID VISA ****1111 50.00" and "PAID BY CARD X1111 50.00" name a payment of their own; "AMOUNT 80.00 VISA ****1111" only prices the tender above it, brand or not. */
 const PAYMENT_WORD_RE = /^\s*(?:paid|payment)\b/i;
 const BARE_CARD_PAYMENT_RE = /^\s*(?:paid|payment)\s+(?:(?:by|with|via)\s+)?card\b/i;
@@ -570,6 +575,28 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
   return null;
 }
 
+/** A tax label: Tax, Taxes, TAX1, TX, TX2. Taxable, exempt and before-tax rows are not tax amounts. */
+const TAX_ROW_RE = /\b(?:tax(?:es)?|tx)\s?\d?\b/i;
+const TAX_NOT_AMOUNT_RE = /taxable|exempt|before\s+tax/i;
+const RATE_RE = /\d+(?:\.\d+)?\s*%/;
+const LEADING_DECIMAL_RE = /(?<![\d.])\.\d{2}\b/g;
+/**
+ * The amount on a tax row. A rate ("8.75%") beside it is never the amount, and a printed ".96" with no
+ * leading zero is money. Only tax rows are read this way, so the shared money pattern and fee balancing keep
+ * their meaning. A rate alone on the row leaves the amount to a bare price on the next row.
+ */
+function taxRowAmount(line: string, next: string | undefined): number | undefined {
+  const priced = (text: string): number[] => {
+    const bare = text.replace(new RegExp(RATE_RE, 'g'), ' ');
+    return [...bare.matchAll(new RegExp(`${MONEY}|${LEADING_DECIMAL_RE.source}`, 'g'))].map((m) => toNumber(m[0].startsWith('.') ? `0${m[0]}` : m[0])).filter(Number.isFinite);
+  };
+  const here = priced(line);
+  if (here.length) return here[here.length - 1];
+  if (!RATE_RE.test(line) || next === undefined) return undefined;
+  const nextAmounts = /^\s*(?:\$?\s?[\d,]*\.\d{2})\s*$/.test(next) ? priced(next) : [];
+  return nextAmounts.length ? nextAmounts[0] : undefined;
+}
+
 function parseItems(lines: string[], stopAt: number): ParsedItem[] {
   const items: ParsedItem[] = [];
   for (const line of lines.slice(0, stopAt)) {
@@ -625,6 +652,10 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const taxLines: { line: string; amount: number }[] = [];
   for (const [i, line] of lines.entries()) {
     const clean = withoutTrailingFee(line);
+    const taxAmount = TAX_ROW_RE.test(clean) && !TAX_NOT_AMOUNT_RE.test(clean) && !SUBTOTAL_RE.test(clean) && !TIP_LABEL_RE.test(clean)
+      ? taxRowAmount(clean, lines[i + 1])
+      : undefined;
+    if (taxAmount !== undefined) { taxLines.push({ line, amount: taxAmount }); continue; }
     const amounts = moneyIn(clean);
     // A tip line with nothing written on it still says the receipt has one: the tip is 0 until a number is printed.
     if (!amounts.length && TIP_LABEL_RE.test(line) && out.tip === null) out.tip = 0;

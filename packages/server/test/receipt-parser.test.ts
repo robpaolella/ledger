@@ -622,3 +622,50 @@ describe('parseReceiptText tender', () => {
 
 });
 
+
+describe('parseReceiptText card rows and tax rows (LEDG-119 fixes)', () => {
+  const slip = (...rows: string[]) => ['CORNER CAFE', '1/1/2026', 'SUBTOTAL 10.00', 'TOTAL 10.00', ...rows].join('\n');
+
+  it('never takes a masked merchant or terminal id as a card, so one mobile payment stays one card payment', () => {
+    const r = parseReceiptText(slip('AMEX MOBILE 10.00', 'AUTH: 123456', 'MID: ******4521 TID: ****0192'));
+    expect(r.tender).toBe('card');
+    expect(r.cardBrand).toBe('AMEX');
+    expect(r.cardCharge).toBe(10);
+    expect(r.cardLastFour).toBeNull();
+    const merchant = parseReceiptText(slip('VISA ****4821 10.00', 'MERCHANT ID: XXXXXXXX4521', 'TERMINAL ID: ****0192'));
+    expect(merchant.cardLastFour).toBe('4821');
+    expect(merchant.tender).toBe('card');
+  });
+
+  it.each([
+    ['brand then bare digits', 'VISA 4821 10.00'],
+    ['dashed mask', 'CARD XXXX-XXXX-XXXX-4821 10.00'],
+    ['dashed mask after a brand', 'VISA XXXX-XXXX-XXXX-4821 10.00'],
+    ['asterisks read as letters', 'VISA kkkk 4821 10.00'],
+  ])('reads card digits from %s', (_name, row) => {
+    expect(parseReceiptText(slip(row)).cardLastFour).toBe('4821');
+  });
+
+  it('does not read a price, phone number or year beside a brand as card digits', () => {
+    expect(parseReceiptText(slip('VISA 10.00', 'CALL 1-800-555-1234')).cardLastFour).toBeNull();
+    expect(parseReceiptText(slip('VISA 1250.00')).cardLastFour).toBeNull();
+    expect(parseReceiptText(slip('VISA 10.00', 'TEL 555 1234')).cardLastFour).toBeNull();
+  });
+
+  it.each([
+    ['a rate with a leading-decimal amount', 'TAX 8.75% .96'],
+    ['Taxes', 'Taxes .96'],
+    ['TAX1', 'TAX1 .96'],
+    ['TX', 'TX .96'],
+    ['a rate on one row, the amount on the next', 'TAX 8.75%\n.96'],
+    ['a rate with a leading-zero amount', 'SALES TAX 8.75% 0.96'],
+  ])('reads tax from %s, never the rate', (_name, rows) => {
+    expect(parseReceiptText(['CORNER CAFE', '1/1/2026', 'SUBTOTAL 10.00', rows, 'TOTAL 10.96'].join('\n')).tax).toBe(0.96);
+  });
+
+  it('keeps a leading-decimal price on a non-tax row out of the tax', () => {
+    const r = parseReceiptText(['CORNER CAFE', '1/1/2026', 'COFFEE .96', 'SUBTOTAL 10.00', 'TAX 0.00', 'TOTAL 10.00'].join('\n'));
+    expect(r.tax).toBe(0);
+    expect(r.items.map((i) => i.amount)).not.toContain(0.96);
+  });
+});
