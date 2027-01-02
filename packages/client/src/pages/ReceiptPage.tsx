@@ -167,9 +167,6 @@ export default function ReceiptPage() {
             </div>
           )}
           {c?.noted && <p className="text-[12.5px] text-content-3 m-0 leading-snug">Ledger learned that card ····{c.noted.lastFour} belongs to {c.noted.accountName}. Unmatching forgets that.</p>}
-          <p className="text-[13px] text-content-3 m-0 leading-snug">
-            {t ? <Link to={`/transactions?search=${encodeURIComponent(t.description)}`} className="text-primary font-semibold">See it in Transactions</Link> : null}
-          </p>
           {canEdit && (
             <div className="flex flex-wrap gap-2.5">
               <Button variant="outline" onClick={() => setUnmatchOpen(true)}>Change match</Button>

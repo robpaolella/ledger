@@ -126,6 +126,10 @@ async function main() {
     await page.getByText('Receipt attached').first().waitFor();
     await page.getByText('Matched', { exact: true }).first().waitFor();
     assert.equal((await api('GET', `/receipts/${target.id}`)).body.data.match.transactionId, second.id ?? second, 'the picked charge is the linked one');
+    // The approved matched card (design/457-receipts) ends with Change match and Unmatch, and offers no search by the charge's description.
+    await page.getByRole('button', { name: 'Change match' }).waitFor();
+    await page.getByRole('button', { name: 'Unmatch', exact: true }).waitFor();
+    assert.equal(await page.getByRole('link', { name: 'See it in Transactions' }).count(), 0, 'the matched card has no Transactions search link');
     await sizes(() => shot('receipt-matched'));
 
     // ── Transactions: the row tag and the Receipt section
