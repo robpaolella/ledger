@@ -148,8 +148,10 @@ Live data and database | Stores the household's real financial history, which mu
 ## Watch out for
 - `data/` holds Robert's live financial data (`ledger.db` plus `ledger.db-wal`, which holds the
   most recent changes). Never write to, reset, migrate or delete it, and never point the dev
-  server, Docker, tests or scripts at it; use test data or a copy. `npm run db:backup` copies
-  only `ledger.db` and misses recent data, so ask Robert before any backup or restore.
+  server, Docker, tests or scripts at it; use test data or a copy. `npm run db:backup` saves a
+  consistent snapshot that includes recent changes in the write-ahead log, and copies the receipt
+  pictures that receipts refer to into `backups/receipts/`; still ask Robert before any backup or
+  restore.
 - Amount sign convention is not intuitive: positive = money out, negative = money in, for
   every category type. Never infer income/expense from the amount sign — check
   `categories.type` instead. Display every amount with `formatMoney()`
@@ -172,10 +174,11 @@ Live data and database | Stores the household's real financial history, which mu
 ## Personal live instance
 
 When Robert asks, agents may run `bash scripts/live.sh start [offline-source-folder]`,
-`stop`, `status`, or `update`. First start copies only the database/WAL/SHM, uploads and JWT
-secret from a **stopped, immutable source**; it never overwrites an existing working
-folder. Each start backs up before the app can migrate data; the newest 30 backups
-are retained. The dedicated checkout builds once; updating it is separate work.
+`stop`, `status`, or `update`. First start copies only the database/WAL/SHM, uploads, the
+`receipts/` folder and JWT secret from a **stopped, immutable source**; it never overwrites an
+existing working folder. Each start backs up before the app can migrate data, and that backup
+mirrors the receipt files the database refers to into `backups/receipts/` (files are only added
+there, never removed or replaced); the newest 30 backups are retained. The dedicated checkout builds once; updating it is separate work.
 Defaults: `~/ledger-live/live`, sibling `backups/` and `logodev-token/token.txt`,
 `/git/ledger-worktrees/live-instance`, port 3001. Overrides: `LEDGER_LIVE_DIR`,
 `LEDGER_LIVE_CHECKOUT`, `LEDGER_LIVE_PORT` (use isolated paths for testing).
