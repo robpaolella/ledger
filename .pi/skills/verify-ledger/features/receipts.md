@@ -11,7 +11,9 @@ pictures, but gets no Add receipt, no Attach and no Settings > Receipts.
 - **Receipt page** (`/receipts/:id`): the picture on one side and a status card on the other.
   When more than one charge fits, nothing is preselected and Attach stays disabled until a
   person picks. Matched receipts show why they fit, with Change match and Unmatch. Unreadable
-  receipts offer Type the details, Add another photo and Read again. A PDF has no picture: it
+  receipts offer Type the details, Add another photo and Read again. Correct and Type the details
+  put Cancel and Save beside What Ledger read, and the status card steps aside until the
+  correction is saved or cancelled; a failed save keeps what was typed. A PDF has no picture: it
   shows as a PDF tile in the inbox and on its page, where Download PDF saves the file as it was
   uploaded. Ledger never opens an uploaded file in a browser tab.
 - **Transactions**: a matched charge shows a receipt icon beside its amount, and its detail
@@ -28,9 +30,10 @@ running launch in a local Chrome (install `playwright-core` in a scratch prefix 
 `NODE_PATH`). Set `CAPTURE_THEME=dark` for the dark set. It adds two charges to the sample data,
 so use a fresh launch for each run, and clean the launch up afterwards. As the owner it checks
 the inbox bands, sidebar badge, Status filter and search; a receipt with two fitting charges,
-none preselected and Attach disabled until a pick; the transaction's receipt icon, Receipt
-section and Unmatch, and the suggestion that comes back after Unmatch; Type the details on the
-unreadable receipt; Set aside and Delete; a PDF receipt's tile in the inbox and on its page, and
+none preselected and Attach disabled until a pick; the matched card's Change match and Unmatch,
+with no link to search Transactions; the transaction's receipt icon, Receipt section and Unmatch,
+and the suggestion that comes back after Unmatch; Type the details on the unreadable receipt, with
+the status card gone and Cancel and Save beside What Ledger read at both widths; Set aside and Delete; a PDF receipt's tile in the inbox and on its page, and
 that Download PDF saves the exact uploaded file without opening a tab; and Settings > Receipts.
 It then signs in as the sample member, who can edit, and checks the inbox offers Add receipt.
 
