@@ -237,9 +237,9 @@ async function main() {
       await page.waitForTimeout(500);
     }
     assert.deepEqual([blank.files.length, blank.reason, blank.storeName], [2, 'unreadable', null], 'two blank photos make one unreadable receipt');
-    // The sample's own unreadable receipt was typed above, so this is the only one in the inbox.
+    // The PDF above is unreadable too, so the row is told apart by its photo count.
     await page.goto(`${url}/receipts`);
-    await page.getByRole('link', { name: 'Unreadable photo, Couldn’t read this photo', exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Unreadable photo, Couldn’t read this photo', exact: true }).filter({ hasText: '2 photos · added' }).waitFor();
     await page.goto(`${url}/receipts/${blankId}`);
     await page.getByText('Couldn’t read this photo').first().waitFor();
     await sizes(async () => {
