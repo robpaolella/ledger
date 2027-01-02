@@ -207,17 +207,14 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // The rows printed below the subtotal row the parser itself found (a priced one), as (picture, row) places. The owner of a confirmed fee is the first such row that reads as exactly that fee; a row that
     // merely contains its words or amount, or one above the real subtotal, is never it.
     const below: { at: string; scan: number; row: ParsedItem }[] = [];
-    // Item rows printed without a readable price, after the first priced item and above the subtotal row (so never a heading or a total): the only rows that can say a reread line is a real purchase whose price
-    // the built-in reader missed.
+    // Item rows printed without a readable price above the subtotal row (not a total or tax row): the only rows that can say a reread line is a real purchase whose price the built-in reader missed.
     const unpricedItems: { scan: number; words: string[]; used: boolean }[] = [];
     let pastSubtotal = false;
-    let pricedItem = false;
     scans.forEach((scan, i) => scan.text.split('\n').forEach((line, k) => {
       if (!pastSubtotal) {
         pastSubtotal = isSubtotalRow(line);
         const key = nameKey(line);
-        if (/\d[.,]\d{2}\b/.test(line)) pricedItem = true;
-        else if (!pastSubtotal && pricedItem && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key)) unpricedItems.push({ scan: i, words: key.split(' '), used: false });
+        if (!pastSubtotal && !/\d[.,]\d{2}\b/.test(line) && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key)) unpricedItems.push({ scan: i, words: key.split(' '), used: false });
         return;
       }
       const row = feeRowOf(line);
@@ -258,9 +255,10 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       let recovered = withoutOverlap(ai.items ?? [], scans[index].overlap);
       // A reread line that is a fee row this picture prints below its subtotal is matched to that row (name without punctuation, and price), wherever the subtotal falls on the picture.
       const printed = printedFeesLeftOut.filter((p) => p.scan === index).map((p) => ({ ...p, used: false }));
-      // A printed fee row below the subtotal is paired with at most one reread line, exact names first so the outcome never depends on the model's order. A reread line priced like such a row that no exact name
-      // claims is a purchase only when it matches one printed unpriced item row above the subtotal that no other line has claimed (BAG FEE, EGGS for CHOCOLATE EGGS); otherwise, if it reads as a fee and exactly one
-      // printed row of that price is left, it is that row under another name. Anything else is left out and flagged, and a paired line keeps the printed row's words.
+      // A reread line priced like a printed fee row below the subtotal is paired with at most one printed row, judged across the whole picture before any row is consumed so the model's order never matters.
+      // Exact fee names pair first. Any other line is a purchase when its words extend exactly one printed unpriced item row above the subtotal (BAG FEE; CHOCOLATE EGGS for EGGS) that no other line also
+      // fits, and otherwise, if it reads as a fee, it is a printed fee row under another name when it shares a distinguishing word with exactly one unused row that no other line also fits. Anything else is left
+      // out and flagged, and a paired fee keeps the printed row's words.
       const near = (p: { amount: number }, it: ParsedItem) => it.amount > 0 && Math.abs(p.amount - it.amount) <= 0.005;
       const exact = new Map<ParsedItem, ParsedItem | null>();
       for (const it of recovered) {
@@ -271,14 +269,25 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         exact.set(it, row ? { ...it, description: row.description, afterSubtotal: true } : null);
       }
       const itemRows = unpricedItems.filter((r) => r.scan === index);
+      const open = recovered.filter((it) => !exact.has(it) && printed.some((p) => near(p, it)));
+      const wordsOf = (it: ParsedItem) => nameKey(it.description).split(' ');
+      const generic = new Set(['FEE', 'FEES', 'CHARGE', 'CHARGES']);
+      const itemHits = new Map(open.map((it) => [it, itemRows.filter((r) => r.words.every((w) => wordsOf(it).includes(w)))]));
+      const feeHits = new Map(open.map((it) => [it, isFeeLine(it.description) ? printed.filter((p) => near(p, it) && !p.used && p.recognised && p.name.split(' ').some((w) => !generic.has(w) && wordsOf(it).includes(w))) : []]));
+      const sole = <R,>(hits: Map<ParsedItem, R[]>, it: ParsedItem): R | null => {
+        const [row] = hits.get(it) ?? [];
+        return hits.get(it)?.length === 1 && open.filter((o) => hits.get(o)?.includes(row)).length === 1 ? row : null;
+      };
+      // A line whose words are exactly a printed item row's keeps that row against longer lines that only extend it.
+      const same = (it: ParsedItem) => itemRows.find((r) => r.words.join(' ') === nameKey(it.description));
       recovered = recovered.flatMap((it) => {
         if (exact.has(it)) return exact.get(it) ? [exact.get(it) as ParsedItem] : [];
-        if (!printed.some((p) => near(p, it))) return [it];
-        const words = nameKey(it.description).split(' ');
-        const item = itemRows.filter((r) => !r.used && (r.words.every((w) => words.includes(w)) || words.every((w) => r.words.includes(w))));
-        if (item.length === 1) { item[0].used = true; return [it]; }
-        const left = printed.filter((p) => near(p, it) && !p.used);
-        if (isFeeLine(it.description) && left.length === 1 && left[0].recognised) { left[0].used = true; return [{ ...it, description: left[0].description, afterSubtotal: true }]; }
+        if (!open.includes(it)) return [it];
+        const own = same(it);
+        if (own && !own.used) { own.used = true; return [it]; }
+        if (!own && sole(itemHits, it) && !itemRows.some((r) => sole(itemHits, it) === r && r.used)) return [it];
+        const fee = own ? null : sole(feeHits, it);
+        if (fee) { fee.used = true; return [{ ...it, description: fee.description, afterSubtotal: true }]; }
         modelFeesLeftOut = true;
         return [];
       });
