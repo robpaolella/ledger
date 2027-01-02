@@ -637,7 +637,7 @@ describe('a model reread never erases a fee the receipt text confirmed, and neve
     const rows = [[['MILK', 20], ['EGGS', 5], ['SERVICE FEE', 4]], [['SERVICE FEE', 4]]] as [string, number][][];
     const reached: number[] = [];
     const split = await readAs(3402, [F7B[0], lines('SUBTOTAL 25.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00')],
-      rows.map(() => (body: Ask) => { const k = sentPictures.indexOf(body.messages[1]?.images?.[0] ?? ''); reached.push(k); return items(...rows[k]); }));
+      rows.map(() => (body: Ask) => { const k = sentPictures.indexOf(body.messages[1]?.images?.[0] ?? ''); reached.push(k); return items(...(rows[k] ?? [])); }));
     expect(reached.sort()).toEqual([0, 1]);
     expect(settled(split)).toEqual(settled(one));
   });
@@ -766,6 +766,20 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(r.asked).toBe(1);
     expect(amounts(r)).toEqual([20]);
     expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it('keeps both of two identical printed fee rows when the model recovers the total and lists both', async () => {
+    const r = await readAs(3800, lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'SERVICE FEE 4.00', 'TAX 2.00'), [() => ({ status: 200, content: JSON.stringify({ total: 30, items: [{ description: 'SERVICE FEE', amount: 4 }, { description: 'SERVICE FEE', amount: 4 }] }) })]);
+    expect(r.asked).toBe(1);
+    expect(withPosition(r)).toEqual([[20, false], [4, true], [4, true]]);
+    expect(r.readError).toBeNull();
+  });
+
+  it('keeps a later-picture fee the model labels with other punctuation once its printed row is matched', async () => {
+    const r = await readAs(3820, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('SERVICE FEE 4.00', 'TAX 2.00')],
+      [() => items(), () => ({ status: 200, content: JSON.stringify({ total: 26, items: [{ description: 'SERVICE-FEE', amount: 4 }] }) })]);
+    expect(withPosition(r)).toEqual([[20, false], [4, true]]);
+    expect(r.readError).toBeNull();
   });
 
   it('leaves a fee out and warns when a card payment disagrees with GRAND TOTAL, though an item name contains cash', async () => {
