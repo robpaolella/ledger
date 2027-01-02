@@ -7,7 +7,7 @@ import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
 import { failClosedTender } from './receiptPaymentGuard.js';
-import { FEE_LINE_RE, feeBalance, feeRowOf, isFeeLine, isSubtotalRow, parseReceiptText, paymentFigures, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
+import { FEE_LINE_RE, feeBalance, feeRowOf, isFeeLine, isSubtotalRow, parseReceiptText, paymentFigures, storeRowOf, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
 
@@ -114,8 +114,6 @@ function overlapLength(previous: string[], page: string[]): number {
   return 0;
 }
 /** A fee name compared without case, spacing or punctuation. */
-/** Rows that print the store's details, never a purchase. */
-const RECEIPT_HEADER_RE = /\b(welcome|thank|receipt|invoice|tel|phone|www\.|\.com|store\s*#)\b|^\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|hwy)\b/i;
 const nameKey = (description: string): string => description.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 /** A fee on a picture after the subtotal's is printed below the subtotal. */
 const markLateFees = (items: ParsedItem[]): ParsedItem[] => items.map((it) => (it.amount > 0 && isFeeLine(it.description) ? { ...it, afterSubtotal: true } : it));
@@ -210,13 +208,20 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // merely contains its words or amount, or one above the real subtotal, is never it.
     const below: { at: string; scan: number; row: ParsedItem }[] = [];
     // Item rows printed without a readable price above the subtotal row (not a total or tax row): the only rows that can say a reread line is a real purchase whose price the built-in reader missed.
+    // The row the parser took for the store name is receipt metadata, not an item, whatever a reread calls it.
+    const storeRow = storeRowOf(texts.join('\n'));
+    let storeRowSeen = false;
+    const isStoreRow = (line: string): boolean => {
+      if (storeRowSeen || storeRow === null || line.replace(/\s+/g, ' ').trim() !== storeRow) return false;
+      return (storeRowSeen = true);
+    };
     const unpricedItems: { scan: number; words: string[] }[] = [];
     let pastSubtotal = false;
     scans.forEach((scan, i) => scan.text.split('\n').forEach((line, k) => {
       if (!pastSubtotal) {
         pastSubtotal = isSubtotalRow(line);
         const key = nameKey(line);
-        if (!pastSubtotal && !/\d[.,]\d{2}\b/.test(line) && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key) && key !== nameKey(parsed.storeName ?? '') && !RECEIPT_HEADER_RE.test(line)) unpricedItems.push({ scan: i, words: key.split(' ') });
+        if (!pastSubtotal && !/\d[.,]\d{2}\b/.test(line) && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key) && !isStoreRow(line)) unpricedItems.push({ scan: i, words: key.split(' ') });
         return;
       }
       const row = feeRowOf(line);
@@ -284,15 +289,15 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       // prices for fewer rows are ambiguous and all left out.
       const rowsNamed = (it: ParsedItem) => itemRows.filter((r) => r.words.join(' ') === nameKey(it.description));
       const kept = new Set<ParsedItem>();
-      for (const group of Object.values(open.filter((it) => rowsNamed(it).length).reduce<Record<string, ParsedItem[]>>((acc, it) => { (acc[nameKey(it.description)] ??= []).push(it); return acc; }, {}))) {
+      for (const group of Object.values(recovered.filter((it) => !exact.has(it) && rowsNamed(it).length).reduce<Record<string, ParsedItem[]>>((acc, it) => { (acc[nameKey(it.description)] ??= []).push(it); return acc; }, {}))) {
         const rows = rowsNamed(group[0]).length;
-        if (group.length <= rows || group.every((it) => Math.abs(it.amount - group[0].amount) <= 0.005)) group.slice(0, rows).forEach((it) => kept.add(it));
+        if (group.length <= rows || group.every((it) => Math.abs(it.amount - group[0].amount) <= 0.005 && it.taxed === group[0].taxed)) group.slice(0, rows).forEach((it) => kept.add(it));
       }
       recovered = recovered.flatMap((it) => {
         if (exact.has(it)) return exact.get(it) ? [exact.get(it) as ParsedItem] : [];
-        if (!open.includes(it)) return [it];
         const own = rowsNamed(it).length > 0;
         if (own && kept.has(it)) return [it];
+        if (!own && !open.includes(it)) return [it];
         if (!own && sole(itemHits, it)) return [it];
         const fee = own ? null : sole(feeHits, it);
         if (fee) { fee.used = true; return [{ ...it, description: fee.description, afterSubtotal: true }]; }

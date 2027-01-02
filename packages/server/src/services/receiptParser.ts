@@ -95,16 +95,23 @@ function datesIn(line: string): string[] {
   return out;
 }
 
-function findStore(lines: string[]): string | null {
+function storeRow(lines: string[]): string | null {
   for (const line of lines.slice(0, 8)) {
     const letters = (line.match(/[A-Za-z]/g) ?? []).length;
     if (letters < 3 || letters / line.length < 0.5) continue;
     if (datesIn(line).length || /\b(welcome|thank|receipt|invoice|tel|phone|www\.|\.com|store\s*#)\b/i.test(line)) continue;
     if (/^\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|hwy)\b/i.test(line)) continue;
-    return line.replace(/\s+#?\d{2,}$/, '').trim();
+    return line;
   }
   return null;
 }
+
+function findStore(lines: string[]): string | null {
+  return storeRow(lines)?.replace(/\s+#?\d{2,}$/, '').trim() ?? null;
+}
+
+/** The printed row the store name is taken from, as the parser reads it (spacing collapsed), so a caller can tell that row from an item. */
+export const storeRowOf = (text: string): string | null => storeRow(text.split(/\r?\n/).map((l) => withoutBalanceNote(l.replace(/\s+/g, ' ').trim())).filter(Boolean));
 
 /** A price followed by a tax mark, or a leading product code: an item line, never a tender line. */
 const ITEM_LINE_RE = /\d\.\d{2}\s*-?\s+[A-Za-z]$|\s[A-Za-z]\s+-?\$?\d+\.\d{2}$|^\s*\d{6,}\s/;

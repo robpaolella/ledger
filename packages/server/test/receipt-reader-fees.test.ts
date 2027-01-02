@@ -819,6 +819,30 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(r.readError).toMatch(/may be missing/);
   });
 
+  it('identifies the store heading by its printed row, so one that carries a store number is still no purchase, while a real unpriced PHONE CASE is', async () => {
+    const head = await readAs(7012, lines('SERVICE MART #42', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['SERVICE MART #42', 4])]);
+    expect(amounts(head)).toEqual([20]);
+    expect(head.readError).toMatch(/may be missing/);
+    const phone = await readAs(7014, lines('FEE MART', 'MILK 20.00', 'PHONE CASE', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['PHONE CASE', 4])]);
+    expect(named(phone).map(([d]) => d)).toEqual(['MILK', 'PHONE CASE']);
+    expect(phone.readError).toBeNull();
+  });
+
+  it.each([[[4, 5]], [[5, 4]]] as [number[]][])('compares every reread claim on a printed item row before the fee-price filter, whichever comes first: %j', async (order) => {
+    const r = await readAs(order[0] === 4 ? 7500 : 7540, lines('FEE MART', 'MILK 20.00', 'EGGS', 'APPLES', 'SUBTOTAL 29.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00'), [() => items(['MILK', 20], ...order.map((a): [string, number] => ['EGGS', a]))]);
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it('leaves two reread copies of one purchase out when their tax marks differ, rather than choosing by reply order', async () => {
+    const reply2 = (first: boolean) => ({ status: 200, content: JSON.stringify({ items: [{ description: 'MILK', amount: 20 }, { description: 'EGGS', amount: 4, taxed: first }, { description: 'EGGS', amount: 4, taxed: !first }] }) });
+    for (const [seed, first] of [[7580, true], [7620, false]] as [number, boolean][]) {
+      const r = await readAs(seed, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => reply2(first)]);
+      expect(amounts(r)).toEqual([20]);
+      expect(r.readError).toMatch(/may be missing/);
+    }
+  });
+
   it.each([[[4, 5]], [[5, 4]]] as [number[]][])('leaves two reread lines of one printed name at different prices out, whichever comes first: %j', async (order) => {
     const r = await readAs(order[0] === 4 ? 7300 : 7340, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'DELIVERY FEE 5.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ...order.map((a): [string, number] => ['EGGS', a]))]);
     expect(amounts(r)).toEqual([20]);
