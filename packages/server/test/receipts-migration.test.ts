@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { runMigrations } from '../src/db/migrate.js';
 import { migrateReceipts } from '../src/db/migrate-receipts.js';
 import { migrateReceiptMatching } from '../src/db/migrate-receipt-matching.js';
+import { migrateReceiptAfterSubtotal } from '../src/db/migrate-receipt-after-subtotal.js';
 
 // Intent (LEDG-41, receipt-storage): the receipt tables arrive by additive migrations that are safe on
 // a v1.0.2 database and on a new one, and a link records the transaction's earlier state for undo.
@@ -127,6 +128,31 @@ describe('receipt tables', { timeout: 60_000 }, () => {
       expect(db.prepare('SELECT store_name, total, card_last_four, card_brand, wallet FROM receipts WHERE id = ?').get(id))
         .toEqual({ store_name: 'TARGET', total: 25.7, card_last_four: '7733', card_brand: null, wallet: null });
       expect(tables(db)).toEqual(expect.arrayContaining(['receipt_card_evidence', 'receipt_card_refusals']));
+      expect(db.pragma('foreign_key_check')).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('add the fee position to a receipt row stored before it existed, leave the row and its linked charge as they were, and a second boot changes nothing', () => {
+    const db = small();
+    try {
+      db.exec('CREATE TABLE merchants (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)');
+      migrateReceipts(db);
+      migrateReceiptMatching(db);
+      expect((db.pragma('table_info(receipt_items)') as { name: string }[]).map((c) => c.name)).not.toContain('after_subtotal');
+      const txn = Number(db.prepare("INSERT INTO transactions (account_id, date, description, amount) VALUES (1, '2026-12-19', 'TARGET', 25.7)").run().lastInsertRowid);
+      const receipt = Number(db.prepare("INSERT INTO receipts (store_name, total, subtotal, card_last_four) VALUES ('TARGET', 25.7, 24, '4416')").run().lastInsertRowid);
+      db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, taxed) VALUES (?, 0, 'SERVICE FEE', 4, NULL)").run(receipt);
+      db.prepare("INSERT INTO receipt_matches (receipt_id, transaction_id, before_json) VALUES (?, ?, '{}')").run(receipt, txn);
+
+      migrateReceiptAfterSubtotal(db);
+      expect(db.prepare('SELECT after_subtotal FROM receipt_items WHERE receipt_id = ?').all(receipt)).toEqual([{ after_subtotal: 0 }]);
+      // A fee stored below the subtotal after the first boot must survive the next one.
+      db.prepare("INSERT INTO receipt_items (receipt_id, position, description, amount, taxed, after_subtotal) VALUES (?, 1, 'CARD PROCESSING FEE', 2, NULL, 1)").run(receipt);
+      migrateReceiptAfterSubtotal(db);
+      expect(db.prepare('SELECT description, amount, taxed, after_subtotal FROM receipt_items WHERE receipt_id = ? ORDER BY position').all(receipt))
+        .toEqual([{ description: 'SERVICE FEE', amount: 4, taxed: null, after_subtotal: 0 }, { description: 'CARD PROCESSING FEE', amount: 2, taxed: null, after_subtotal: 1 }]);
+      expect(db.prepare('SELECT transaction_id FROM receipt_matches WHERE receipt_id = ?').get(receipt)).toEqual({ transaction_id: txn });
+      expect(db.prepare('SELECT amount, description FROM transactions WHERE id = ?').get(txn)).toEqual({ amount: 25.7, description: 'TARGET' });
       expect(db.pragma('foreign_key_check')).toEqual([]);
     } finally { db.close(); }
   });

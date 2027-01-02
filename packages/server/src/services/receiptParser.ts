@@ -11,6 +11,8 @@ export interface ParsedItem {
   amount: number;
   /** true/false when the receipt marks the line, null when it marks none. */
   taxed: boolean | null;
+  /** A fee printed below the subtotal: part of the bill, but not of the subtotal the item lines add up to. */
+  afterSubtotal?: boolean;
 }
 
 /** card: one bank card payment; cash: cash only; other: gift card or store credit only; split: several payments, or a bank card beside a gift or cash payment without its own amount, which one is whose is left to a person. */
@@ -28,6 +30,8 @@ export interface ParsedReceipt {
   tip: number | null;
   /** The amount on the card tender line, which differs from the total when several payments were used. */
   cardCharge: number | null;
+  /** The card took only part of the bill: a cash, gift or store-credit payment is printed beside it (several cards are a split tender, not this). */
+  partialCard: boolean;
   cardLastFour: string | null;
   /** VISA, MASTERCARD, AMEX or DISCOVER, as printed on a card line; a hint only, since it can be misread. */
   cardBrand: CardBrand | null;
@@ -36,6 +40,8 @@ export interface ParsedReceipt {
   /** How the receipt was paid, null when the payment is unreadable. */
   tender: Tender | null;
   isRefund: boolean;
+  /** Fee-looking rows printed below the subtotal were left out because the receipt's own totals do not support them; a person should look. */
+  feesWithheld: boolean;
   items: ParsedItem[];
   /** 0..1 per field name, for the fields that were found. */
   confidence: Record<string, number>;
@@ -89,16 +95,31 @@ function datesIn(line: string): string[] {
   return out;
 }
 
-function findStore(lines: string[]): string | null {
+/** A row of store details, not an item, by what it prints rather than a word it contains: a date, a web address, a store or document number, a phone number or a street address. */
+export const isHeaderRow = (raw: string): boolean => headerShape(raw.trim());
+const headerShape = (line: string): boolean => datesIn(line).length > 0
+  || /\b(www\.|\.com)/i.test(line)
+  || /^(store|invoice|receipt|order|transaction|trans|ticket|check|register|reg|terminal)\b\W*(no\b|number\b|#)?\W*[\w-]*\d[\w-]*\W*(\(?(copy|duplicate|reprint|original)\)?\W*)?$/i.test(line)
+  || /\b(tel|phone)\b\W*\(?\d|\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b/i.test(line)
+  || /^\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|hwy)\b/i.test(line);
+
+function storeRow(lines: string[]): string | null {
   for (const line of lines.slice(0, 8)) {
     const letters = (line.match(/[A-Za-z]/g) ?? []).length;
     if (letters < 3 || letters / line.length < 0.5) continue;
     if (datesIn(line).length || /\b(welcome|thank|receipt|invoice|tel|phone|www\.|\.com|store\s*#)\b/i.test(line)) continue;
     if (/^\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|hwy)\b/i.test(line)) continue;
-    return line.replace(/\s+#?\d{2,}$/, '').trim();
+    return line;
   }
   return null;
 }
+
+function findStore(lines: string[]): string | null {
+  return storeRow(lines)?.replace(/\s+#?\d{2,}$/, '').trim() ?? null;
+}
+
+/** The printed row the store name is taken from, as the parser reads it (spacing collapsed), so a caller can tell that row from an item. */
+export const storeRowOf = (text: string): string | null => storeRow(text.split(/\r?\n/).map((l) => withoutBalanceNote(l.replace(/\s+/g, ' ').trim())).filter(Boolean));
 
 /** A price followed by a tax mark, or a leading product code: an item line, never a tender line. */
 const ITEM_LINE_RE = /\d\.\d{2}\s*-?\s+[A-Za-z]$|\s[A-Za-z]\s+-?\$?\d+\.\d{2}$|^\s*\d{6,}\s/;
@@ -570,7 +591,53 @@ function findLastFour(lines: string[]): { value: string; strong: boolean } | nul
   return null;
 }
 
-function parseItems(lines: string[], stopAt: number): ParsedItem[] {
+/** A fee line: a whole-receipt charge that belongs to no item, whether printed in the item list or below the subtotal. */
+export const FEE_LINE_RE = /\b(?:fees?|surcharges?|service\s+charge)\b/i;
+// A row below the subtotal that names a fee is a charge only when the fee is what the row is: its label ends in a fee noun ("DAMAGE WAIVER FEE", "CREDIT CARD SURCHARGE", "DROP OFF FEE")
+// or in a plain qualifier of one ("SERVICE FEE NONREFUNDABLE"). "SERVICE FEE WAIVER", "... REFUNDED" or "... COMP" end in what happened to the fee, whatever the spelling, and a label that opens
+// with a reduction word ("LESS SERVICE FEE", "WAIVED FEE") is no charge either. Receipt arithmetic then has the last word: see the reconciliation where the rows are read.
+const FEE_NOUNS = new Set(['FEE', 'FEES', 'SURCHARGE', 'SURCHARGES', 'CHARGE', 'CHARGES']);
+const FEE_QUALIFIERS = new Set(['NONREFUNDABLE', 'NON-REFUNDABLE', 'APPLIED', 'ADDED', 'REQUIRED', 'MANDATORY']);
+const LEADING_REDUCTIONS = new Set(['LESS', 'MINUS', 'NO', 'WAIVED', 'REFUNDED', 'DISCOUNTED', 'CREDITED', 'REVERSED', 'REMOVED', 'VOIDED', 'COMPED', 'REDUCED']);
+/** The figures a receipt prints for what was paid: a card charge that is the whole bill (not one share of a payment split over tenders) and any GRAND TOTAL, each without a trailing note ("INCLUDES SERVICE FEE 4"). */
+export const paymentFigures = (lines: string[], r: Pick<ParsedReceipt, 'cardCharge' | 'tender' | 'partialCard'>): number[] => {
+  const wholeCard = r.cardCharge !== null && r.tender !== 'split' && !r.partialCard;
+  return [...(wholeCard ? [r.cardCharge!] : []), ...lines.filter((l) => /\bgrand\s+total\b/i.test(l)).flatMap((l) => moneyIn(withoutTrailingFee(withoutBalanceNote(l.replace(/\s+/g, ' ').trim()))))];
+};
+/**
+ * What the bill still owes below the subtotal: total - subtotal - tax, less the tip when it is inside the total. A tip printed after a TOTAL that leaves it out is believed only when every payment figure
+ * equals the total plus the tip, and payment figures that differ from one another leave the balance unknown (null). Read from the whole receipt, wherever its pictures split it; null when the total or subtotal is unknown.
+ */
+export const feeBalance = (f: { total: number | null; subtotal: number | null; tax: number | null; tip: number | null; paid: number[] }): number | null => {
+  if (f.total === null || f.subtotal === null) return null;
+  const tip = f.tip ?? 0;
+  const withTip = (m: number): boolean => Math.abs(m - cents(f.total! + tip)) <= 0.02;
+  // Whole-payment figures (a whole-bill card charge, any GRAND TOTAL; callers leave out the card part of a split tender) that differ from each other settle nothing: no balance is confirmed against either, whether or not a tip is printed.
+  if (f.paid.some((m) => Math.abs(m - f.paid[0]) > 0.02)) return null;
+  const tipOutside = tip > 0 && f.paid.length > 0 && f.paid.every(withTip);
+  return cents(f.total - f.subtotal - (f.tax ?? 0) - (tipOutside ? 0 : tip));
+};
+/** Whether a printed row is a priced subtotal row, the row where the parser starts reading fees below it. */
+export const isSubtotalRow = (line: string): boolean => {
+  const clean = withoutTrailingFee(line.replace(/\s+/g, ' ').trim());
+  return moneyIn(clean).length > 0 && SUBTOTAL_RE.test(clean);
+};
+/** The item a single printed row reads as (as it would below a subtotal), or null; lets a caller find which picture printed a fee the whole receipt confirmed. */
+export const feeRowOf = (line: string): ParsedItem | null => parseItems([withoutBalanceNote(line.replace(/\s+/g, ' ').trim())], 1, true).filter((i) => i.amount > 0)[0] ?? null;
+const REDUCTION_HEADS = new Set(['DISCOUNT', 'DISCOUNTS', 'CREDIT', 'CREDITS', 'WAIVER', 'REFUND', 'REBATE', 'COUPON', 'PROMO', 'PROMOTION', 'ADJUSTMENT', 'REDUCTION', 'COMP', 'ALLOWANCE', 'REVERSAL']);
+const REDUCTION_LINKS = new Set(['ON', 'OF', 'FOR', 'TO']);
+export const isFeeLine = (description: string): boolean => {
+  if (!FEE_LINE_RE.test(description)) return false;
+  const words = description.toUpperCase().match(/[A-Z]+(?:[-'][A-Z]+)*/g) ?? [];
+  if (!words.length || LEADING_REDUCTIONS.has(words[0] ?? '')) return false;
+  // The explicit construction "<reduction> on/of/for/to <fee>" names a reduction of a fee; "DAMAGE WAIVER FEE" or "CREDIT CARD FEE" carry the same words without it and stay fees.
+  if (REDUCTION_HEADS.has(words[0] ?? '') && REDUCTION_LINKS.has(words[1] ?? '')) return false;
+  const last = words[words.length - 1] ?? '';
+  return FEE_NOUNS.has(last) || FEE_QUALIFIERS.has(last);
+};
+
+/** feeRows: a row that is a fee by its label is an item even when it opens with a tender word ("CARD PROCESSING FEE"); a payment row has no fee label, so it stays out. */
+function parseItems(lines: string[], stopAt: number, feeRows = false): ParsedItem[] {
   const items: ParsedItem[] = [];
   for (const line of lines.slice(0, stopAt)) {
     const qty = line.match(QTY_RE);
@@ -590,7 +657,7 @@ function parseItems(lines: string[], stopAt: number): ParsedItem[] {
     if (mark && !TAXED_MARKS.has(mark) && !UNTAXED_MARKS.has(mark)) continue; // not a tax mark: probably not an item line
     description = description.replace(/^\d{6,}\s+/, '').trim(); // leading product code
     // A tax-marked row is a purchase even when it is named CARD, the one tender word a product can share.
-    if (!/[A-Za-z]{2}/.test(description) || (NON_ITEM_RE.test(description) && !(mark && /^card\b/i.test(description) && !FEE_ROW_RE.test(description) && !/\b(?:payment|processing)\b/i.test(description)))) continue;
+    if (!/[A-Za-z]{2}/.test(description) || (NON_ITEM_RE.test(description) && !(feeRows && isFeeRow(line)) && !(mark && /^card\b/i.test(description) && !FEE_ROW_RE.test(description) && !/\b(?:payment|processing)\b/i.test(description)))) continue;
     const amount = toNumber(m[2]);
     if (!Number.isFinite(amount)) continue;
     items.push({
@@ -608,7 +675,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   const confidence: Record<string, number> = {};
   const out: ParsedReceipt = {
     storeName: null, purchaseDate: null, total: null, subtotal: null, tax: null, tip: null,
-    cardCharge: null, cardLastFour: null, cardBrand: null, wallet: null, tender: null, isRefund: false, items: [], confidence,
+    cardCharge: null, partialCard: false, cardLastFour: null, cardBrand: null, wallet: null, tender: null, isRefund: false, feesWithheld: false, items: [], confidence,
   };
 
   out.storeName = findStore(lines);
@@ -623,6 +690,8 @@ export function parseReceiptText(text: string): ParsedReceipt {
   let subtotalAt = -1;
   let totalAt = -1;
   const taxLines: { line: string; amount: number }[] = [];
+  // Rows already read as subtotal, tip, tax or total: the fee scan below never reads them again ("SERVICE FEE TAX 2.00" is tax).
+  const classified = new Set<number>();
   for (const [i, line] of lines.entries()) {
     const clean = withoutTrailingFee(line);
     const amounts = moneyIn(clean);
@@ -631,12 +700,16 @@ export function parseReceiptText(text: string): ParsedReceipt {
     if (!amounts.length) continue;
     const last = amounts[amounts.length - 1];
     if (SUBTOTAL_RE.test(clean)) {
+      classified.add(i);
       if (out.subtotal === null) { out.subtotal = last; subtotalAt = i; }
     } else if (TIP_LABEL_RE.test(clean) && out.tip === null) {
+      classified.add(i);
       out.tip = last;
     } else if (/\btax\b/i.test(clean) && !/taxable|exempt|before\s+tax/i.test(clean)) {
+      classified.add(i);
       taxLines.push({ line, amount: last });
     } else if (TOTAL_RE.test(clean) && !NOT_TOTAL_RE.test(clean) && !isFeeRow(clean) && totalAt < 0) {
+      classified.add(i);
       out.total = last; totalAt = i;
     }
   }
@@ -767,6 +840,7 @@ export function parseReceiptText(text: string): ParsedReceipt {
   if (payments.length === 1 && !payments[0].ambiguous) {
     const only = payments[0];
     out.cardCharge = only.amount;
+    out.partialCard = nonBank !== null;
     brand = findBrandAndWallet(only.lines).brand;
     wallet = findBrandAndWallet(only.lines).wallet;
     const four = findLastFour(only.lines);
@@ -808,6 +882,32 @@ export function parseReceiptText(text: string): ParsedReceipt {
   if (out.items.length) {
     const sum = cents(out.items.reduce((s, i) => s + i.amount, 0));
     confidence.items = out.subtotal !== null && Math.abs(sum - out.subtotal) < 0.005 ? 0.95 : 0.7;
+  }
+  // A fee printed between the subtotal and the total is part of the bill but outside the item section; it is kept as a line so the split
+  // can share it like tax (a fee above the subtotal is already an item line).
+  // The rows run to the total or the tender below the subtotal; a total printed above the subtotal bounds nothing here.
+  if (subtotalAt >= 0) {
+    // The tender is found from the subtotal down, wherever the total is printed, so a fee restated on the payment slip is never read again.
+    const tenderAt = lines.findIndex((_, i) => i > subtotalAt && tenderRow(i));
+    const end = Math.min(...[totalAt, paymentStart, tenderAt].filter((i) => i > subtotalAt), lines.length);
+    const below = lines.slice(subtotalAt + 1, end).filter((_, k) => !classified.has(subtotalAt + 1 + k));
+    const rows = parseItems(below, below.length, true).filter((i) => i.amount > 0);
+    // One rule for what the bill still owes below the subtotal (the balance): total - subtotal - tax, less the tip when the tip is inside the total. A tip printed after a TOTAL that leaves it out
+    // is believed only when every payment figure the receipt prints (the card charge, any GRAND TOTAL) equals the total plus the tip; figures that disagree with one another settle no balance, and none leaves the tip inside the total.
+    // Exactly one reading is used, so a corroborated outside tip never also matches the inside reading.
+    const balance = feeBalance({ ...out, paid: paymentFigures(lines, out) });
+    const total = (list: ParsedItem[]): number => cents(list.reduce((acc, f) => acc + f.amount, 0));
+    // The fees are kept only when they are exactly that balance. A receipt that does not add up that way stores no fee line, so the reader's own check reports the lines as possibly missing and a person decides;
+    // no charge amount is ever changed here.
+    let fees = rows.filter((i) => isFeeLine(i.description));
+    if (fees.length && (balance === null || Math.abs(total(fees) - balance) > 0.02)) fees = [];
+    // Any row that names a fee and was not kept leaves the person told, unless the totals account for it: nothing is owed, or the balance is exactly the rows taken off.
+    const left = rows.filter((i) => FEE_LINE_RE.test(i.description) && !fees.includes(i));
+    if (left.length) {
+      const remaining = balance === null ? null : cents(balance - total(fees));
+      if (remaining === null || (Math.abs(remaining) > 0.02 && Math.abs(remaining + total(left)) > 0.02)) out.feesWithheld = true;
+    }
+    out.items.push(...fees.map((i) => ({ ...i, afterSubtotal: true })));
   }
   return out;
 }
