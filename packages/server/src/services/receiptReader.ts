@@ -248,9 +248,15 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       let recovered = withoutOverlap(ai.items ?? [], scans[index].overlap);
       // A reread line that is a fee row this picture prints below its subtotal is matched to that row (name without punctuation, and price), wherever the subtotal falls on the picture.
       const printed = printedFeesLeftOut.filter((p) => p.scan === index).map((p) => ({ ...p, used: false }));
+      // A line printed without a price names what the model may have recovered the price of (BAG FEE), so an equal-price line that matches one is a real purchase.
+      const unpriced = new Set(scans[index].text.split('\n').filter((l) => !/\d[.,]\d{2}\b/.test(l)).map(nameKey));
       recovered = recovered.flatMap((it) => {
         const same = it.amount > 0 ? printed.filter((p) => p.name === nameKey(it.description) && Math.abs(p.amount - it.amount) <= 0.005) : [];
-        if (!same.length) return [it];
+        if (!same.length) {
+          // Not a printed fee row by name, but priced like one this picture prints below its subtotal and named by no unpriced printed row: which row it is cannot be told, so it is never a purchase.
+          if (it.amount > 0 && !unpriced.has(nameKey(it.description)) && printed.some((p) => Math.abs(p.amount - it.amount) <= 0.005)) { modelFeesLeftOut = true; return []; }
+          return [it];
+        }
         // A recognised printed row takes the first unused matching occurrence and is offered once to the balance check as a fee; an unrecognised row, and a copy beyond the printed count, are never purchases.
         const row = same.find((p) => p.recognised && !p.used);
         if (row) { row.used = true; return [{ ...it, afterSubtotal: true }]; }

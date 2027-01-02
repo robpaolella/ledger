@@ -782,6 +782,27 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(r.readError).toBeNull();
   });
 
+  it.each([['SERVICE CHARGE', 0], ['SVC FEE', 1], ['SERVICE FEES', 2], ['SERVICE', 3]] as [string, number][])('never saves a reworded %s as the purchase missing beside a printed fee of the same price, and says lines may be missing', async (label, k) => {
+    const text = lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00');
+    const same = await readAs(6000 + k * 40, text, [() => items(['MILK', 20], [label, 4])]);
+    expect(same.asked).toBe(1);
+    expect(amounts(same)).toEqual([20]);
+    expect(same.readError).toMatch(/may be missing/);
+    const pictures = [lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00'), lines('SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00')];
+    const across = await readAs(6400 + k * 40, pictures, keyed(items(['MILK', 20]), items([label, 4])));
+    expect(across.asked).toBeGreaterThan(0);
+    expect(amounts(across)).toEqual([20]);
+    expect(across.readError).toMatch(/may be missing/);
+  });
+
+  it('still saves a distinct recovered purchase priced like a printed fee when a printed row names it, or when no printed fee has that price', async () => {
+    const named = await readAs(4700, lines('FEE MART', 'MILK 20.00', 'BAG FEE', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['BAG FEE', 4])]);
+    expect(amounts(named)).toEqual([20, 4]);
+    const other = await readAs(4720, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 25.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00'), [() => items(['MILK', 20], ['EGGS', 5])]);
+    expect([...amounts(other)].sort((a, b) => a - b)).toEqual([4, 5, 20]);
+    expect(other.readError).toBeNull();
+  });
+
   it('leaves a fee out and warns when a card payment disagrees with GRAND TOTAL, though an item name contains cash', async () => {
     const r = await readAs(3720, lines('FEE MART', 'PAPER CASH ENVELOPES 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'GRAND TOTAL 29.00', 'VISA ****4242 26.00'));
     expect(amounts(r)).toEqual([20]);
