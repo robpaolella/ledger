@@ -314,22 +314,26 @@ export default function ReceiptPage() {
         </div>
 
         <div className="flex flex-col gap-5">
-          {status}
+          {/* While a correction is open the status card steps aside (as in the approved design), so nothing
+              attaches or changes state against details that are about to change. */}
+          {!editing && status}
 
           <Card>
-            <CardHeader title="What Ledger read" divider={!editing} actions={canEdit && !editing && <Button variant="outline" size="row" onClick={() => setEditing(true)}>Correct</Button>} />
             {editing ? (
               <EditFields r={r} onCancel={() => setEditing(false)} onSave={async (body) => { if (await run('save', () => patch(body), 'Receipt updated')) setEditing(false); }} saving={saving === 'save'} />
             ) : (
-              <dl className="m-0 px-4 md:px-6 py-2">
-                {readRows.map(([k, v]) => (
-                  <div key={k} className="flex items-center gap-4 py-3 border-b border-line last:border-b-0 text-sm">
-                    <dt className="w-24 shrink-0 text-[12.5px] text-content-3">{k}</dt>
-                    <dd className="m-0 text-content font-medium tabular-nums">{v}</dd>
-                  </div>
-                ))}
-                {r.readError && <div className="py-3 text-[12.5px] text-content-3">{r.readError}</div>}
-              </dl>
+              <>
+                <CardHeader title="What Ledger read" divider actions={canEdit && <Button variant="outline" size="row" onClick={() => setEditing(true)}>Correct</Button>} />
+                <dl className="m-0 px-4 md:px-6 py-2">
+                  {readRows.map(([k, v]) => (
+                    <div key={k} className="flex items-center gap-4 py-3 border-b border-line last:border-b-0 text-sm">
+                      <dt className="w-24 shrink-0 text-[12.5px] text-content-3">{k}</dt>
+                      <dd className="m-0 text-content font-medium tabular-nums">{v}</dd>
+                    </div>
+                  ))}
+                  {r.readError && <div className="py-3 text-[12.5px] text-content-3">{r.readError}</div>}
+                </dl>
+              </>
             )}
           </Card>
 
@@ -397,18 +401,20 @@ function EditFields({ r, onCancel, onSave, saving }: { r: ReceiptDetail; onCance
     <label className="flex items-center gap-4 py-2 text-sm"><span className="w-24 shrink-0 text-[12.5px] text-content-3">{label}</span><span className="flex-1">{field}</span></label>
   );
   return (
-    <div className="px-4 md:px-6 pb-5">
-      <div className="flex justify-end gap-2 pb-2 -mt-2">
+    <>
+      <CardHeader title="What Ledger read" divider actions={<>
         <Button variant="outline" size="row" onClick={onCancel}>Cancel</Button>
         <Button size="row" loading={saving} disabled={!cardOk} onClick={submit}>{saving ? 'Saving…' : 'Save'}</Button>
+      </>} />
+      <div className="px-4 md:px-6 pt-3 pb-5">
+        {row('Store', <input className={inputCls} value={store} onChange={(e) => setStore(e.target.value)} />)}
+        {row('Date', <input className={inputCls} type="date" value={date} onChange={(e) => setDate(e.target.value)} />)}
+        {row('Total', <CurrencyInput value={total} onChange={setTotal} className={inputCls} />)}
+        {row('Card', <input className={inputCls} inputMode="numeric" maxLength={4} placeholder="Last four digits" value={card} aria-invalid={!cardOk} onChange={(e) => setCard(e.target.value.replace(/\D/g, ''))} />)}
+        {row('Tax', <CurrencyInput value={tax} onChange={setTax} className={inputCls} />)}
+        <InlineNotification type="info" className="mt-3" message="Changing the total or card re-checks the charges that fit. A match you set by hand stays until you unmatch it." />
       </div>
-      {row('Store', <input className={inputCls} value={store} onChange={(e) => setStore(e.target.value)} />)}
-      {row('Date', <input className={inputCls} type="date" value={date} onChange={(e) => setDate(e.target.value)} />)}
-      {row('Total', <CurrencyInput value={total} onChange={setTotal} className={inputCls} />)}
-      {row('Card', <input className={inputCls} inputMode="numeric" maxLength={4} placeholder="Last four digits" value={card} aria-invalid={!cardOk} onChange={(e) => setCard(e.target.value.replace(/\D/g, ''))} />)}
-      {row('Tax', <CurrencyInput value={tax} onChange={setTax} className={inputCls} />)}
-      <InlineNotification type="info" className="mt-3" message="Changing the total or card re-checks the charges that fit. A match you set by hand stays until you unmatch it." />
-    </div>
+    </>
   );
 }
 

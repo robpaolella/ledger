@@ -154,6 +154,15 @@ async function main() {
     await page.getByLabel('Store').fill('Corner Cafe');
     await page.locator('input[type="date"]').fill(unreadable.createdAt.slice(0, 10));
     await page.getByPlaceholder('$0.00').first().fill('12.40');
+    // The approved Correct state (design/457-receipts): the status card steps aside, and Cancel and Save sit beside What Ledger read.
+    await sizes(async () => {
+      assert.equal(await page.getByText('Couldn’t read this photo').count(), 0, 'the status card steps aside while correcting');
+      const title = await page.getByText('What Ledger read', { exact: true }).boundingBox();
+      for (const name of ['Cancel', 'Save']) {
+        const b = await page.getByRole('button', { name, exact: true }).boundingBox();
+        assert.ok(b.y < title.y + title.height && b.y + b.height > title.y, `${name} sits beside What Ledger read`);
+      }
+    });
     await shot('receipt-edit');
     await page.getByRole('button', { name: 'Save' }).click();
     await page.getByText('Receipt updated').first().waitFor();
