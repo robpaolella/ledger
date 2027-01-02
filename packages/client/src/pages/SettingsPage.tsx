@@ -19,6 +19,7 @@ import CategoriesPanel, { type Category, type Group } from '../components/settin
 import ProfilePanel from '../components/settings/ProfilePanel';
 import SecurityPanel from '../components/settings/SecurityPanel';
 import ContributionsPanel from '../components/settings/ContributionsPanel';
+import ReceiptsPanel from '../components/settings/ReceiptsPanel';
 import RulesPanel from '../components/settings/RulesPanel';
 import NotificationsPanel from '../components/settings/NotificationsPanel';
 import UsersPanel from '../components/settings/UsersPanel';
@@ -26,7 +27,7 @@ import AiPanel from '../components/settings/AiPanel';
 import { Card, CardHeader, LoadError, PanelHeader, btnPrimarySm, btnRow, ICON } from '../components/settings/ui';
 import { TYPE_LABEL, sfLabel } from '../components/settings/simplefin';
 
-type PanelId = 'profile' | 'security' | 'notifications' | 'accounts' | 'bank' | 'categories' | 'contributions' | 'merchants' | 'rules' | 'users' | 'extras';
+type PanelId = 'profile' | 'security' | 'notifications' | 'accounts' | 'bank' | 'categories' | 'contributions' | 'merchants' | 'receipts' | 'rules' | 'users' | 'extras';
 
 const NAV_ICON: Record<PanelId, ReactNode> = {
   profile: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></svg>,
@@ -37,6 +38,7 @@ const NAV_ICON: Record<PanelId, ReactNode> = {
   categories: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z" /><circle cx="7.5" cy="7.5" r="1.5" /></svg>,
   contributions: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 17h3v2a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3a3.2 3.2 0 0 0 2-2h1a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1h-1a5 5 0 0 0-2-4V3a4 4 0 0 0-3.2 1.6l-.3.4H11a6 6 0 0 0-6 6v1a5 5 0 0 0 2 4v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1z" /><path d="M16 10h.01M2 8v1a2 2 0 0 0 2 2h1" /></svg>,
   merchants: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l1.5-5h15L21 9M3 9v11h18V9M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M9 20v-6h6v6" /></svg>,
+  receipts: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 2v20l2-1.5L8 22l2-1.5L12 22l2-1.5L16 22l2-1.5L20 22V2l-2 1.5L16 2l-2 1.5L12 2l-2 1.5L8 2 6 3.5 4 2Z" /><path d="M8 8h8M8 12h8M8 16h5" /></svg>,
   rules: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" /></svg>,
   users: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM22 20v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8" /></svg>,
   extras: <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" /><circle cx="12" cy="12" r="4" /></svg>,
@@ -70,6 +72,7 @@ export default function SettingsPage() {
       { id: 'contributions', label: 'Contributions', show: hasPermission('categories.edit') },
       { id: 'merchants', label: 'Merchants', show: hasPermission('transactions.edit') },
       { id: 'rules', label: 'Rules', show: hasPermission('transactions.edit') },
+      { id: 'receipts', label: 'Receipts', show: hasPermission('transactions.edit') },
     ] },
     { title: 'Admin', items: [
       { id: 'users', label: 'Users & permissions', show: admin },
@@ -219,6 +222,7 @@ export default function SettingsPage() {
           {panel === 'notifications' && <NotificationsPanel />}
           {panel === 'merchants' && <MerchantsPanel />}
           {panel === 'rules' && <RulesPanel />}
+          {panel === 'receipts' && <ReceiptsPanel />}
           {panel === 'users' && <UsersPanel />}
           {panel === 'extras' && <AiPanel />}
           {panel === 'categories' && (loadFailed ? (

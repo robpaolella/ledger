@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { useToast } from './context/ToastContext';
@@ -17,12 +17,16 @@ import SettingsPage from './pages/SettingsPage';
 import RecurringPage from './pages/RecurringPage';
 import InvestmentsPage from './pages/InvestmentsPage';
 import ReviewsPage from './pages/ReviewsPage';
+import ReceiptsPage from './pages/ReceiptsPage';
+import ReceiptPage from './pages/ReceiptPage';
 import MobileHeader from './components/MobileHeader';
 import Sidebar from './components/Sidebar';
+import ReceiptCapture from './components/receipts/ReceiptCapture';
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import Spinner from './components/Spinner';
 import { apiFetch } from './lib/api';
 import { loadCategoryEmojis } from './lib/categoryMeta';
+import { notifyReceiptsChanged } from './lib/receipts';
 
 function FullScreenLoading() {
   return (
@@ -50,6 +54,17 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function CaptureEntry() {
+  const [params, setParams] = useSearchParams();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  if (params.get('addReceipt') !== '1') return null;
+  const close = () => setParams(current => { const next = new URLSearchParams(current); next.delete('addReceipt'); return next; }, { replace: true });
+  // The new receipts land in the inbox, wherever the person started.
+  const saved = () => { notifyReceiptsChanged(); if (pathname === '/receipts') close(); else navigate('/receipts', { replace: true }); };
+  return <ReceiptCapture onClose={close} onSaved={saved} />;
+}
+
 function AppShell() {
   const { addToast } = useToast();
 
@@ -71,6 +86,7 @@ function AppShell() {
   return (
     <div className="flex app-shell-height bg-bg font-sans">
       <Sidebar />
+      <CaptureEntry />
 
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto flex flex-col min-h-0">
@@ -88,6 +104,8 @@ function AppShell() {
             <Route path="/recurring" element={<RecurringPage />} />
             <Route path="/investments" element={<InvestmentsPage />} />
             <Route path="/import" element={<ImportPage />} />
+            <Route path="/receipts" element={<ReceiptsPage />} />
+            <Route path="/receipts/:id" element={<ReceiptPage />} />
             <Route path="/reviews" element={<ReviewsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />

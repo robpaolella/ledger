@@ -7,6 +7,7 @@ import Popover from './Popover';
 import NotificationBell, { useUnreadNotifications } from './NotificationBell';
 import { NAV_ITEMS, icons } from '../lib/navItems';
 import { useOpenReviewCount } from '../hooks/useOpenReviewCount';
+import { useReceiptsNeedingYou } from '../hooks/useReceiptsNeedingYou';
 
 const RAIL = 64;   // collapsed rail width
 const FULL = 236;  // expanded width
@@ -51,6 +52,8 @@ export default function Sidebar() {
   const [bellOpen, setBellOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const reviewCount = useOpenReviewCount();
+  const receiptCount = useReceiptsNeedingYou();
+  const badgeFor = (to: string) => (to === '/reviews' ? reviewCount : to === '/receipts' ? receiptCount : 0);
   const unreadCount = useUnreadNotifications();
   const leaveTimer = useRef<number | null>(null);
 
@@ -163,7 +166,7 @@ export default function Sidebar() {
               >
                 <span className="shrink-0 flex relative">
                   {item.icon}
-                  {item.to === '/reviews' && reviewCount > 0 && (
+                  {badgeFor(item.to) > 0 && (
                     <span
                       className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-primary"
                       style={{ opacity: expanded ? 0 : 1, transition: 'opacity 150ms ease' }}
@@ -172,9 +175,9 @@ export default function Sidebar() {
                 </span>
                 <span className="flex-1 flex items-center gap-2.5 whitespace-nowrap" style={fadeStyle(expanded)}>
                   {item.label}
-                  {item.to === '/reviews' && reviewCount > 0 && (
+                  {badgeFor(item.to) > 0 && (
                     <span className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-primary text-on-primary text-[11px] font-bold inline-flex items-center justify-center">
-                      {reviewCount}
+                      {badgeFor(item.to)}
                     </span>
                   )}
                 </span>

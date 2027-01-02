@@ -1,3 +1,4 @@
+import './services/restoreGuard.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -35,6 +36,10 @@ import benchmarkRoutes from './routes/benchmarks.js';
 import setupRoutes from './routes/setup.js';
 import twofaRoutes from './routes/twofa.js';
 import recurringRoutes from './routes/recurring.js';
+import receiptRoutes from './routes/receipts.js';
+import { resumeReceiptReads } from './services/receiptReader.js';
+import { recoverStagedFiles } from './services/receiptStorage.js';
+import { stopSandboxesOnSignals } from './services/receiptSandbox.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { startDailyScheduler } from './services/scheduler.js';
 import { configureTrustProxy } from './utils/trustProxy.js';
@@ -97,6 +102,7 @@ app.use('/api/llm', llmRoutes);
 app.use('/api/amazon', amazonRoutes);
 app.use('/api/refunds', refundRoutes);
 app.use('/api/benchmarks', benchmarkRoutes);
+app.use('/api/receipts', receiptRoutes);
 
 // Uploaded images (account avatars, merchant logos) — public (referenced by <img>),
 // served in dev + prod, before the SPA catch-all. Harden the response so a stored
@@ -129,5 +135,14 @@ app.listen(PORT, () => {
 // Daily SimpleFIN auto-pull (+ benchmark prices + budget-exceeded sweep) with
 // boot catch-up + retry — guarantees at-least-once per day the server is up.
 startDailyScheduler();
+
+// Files a deletion or upload left half-done when the server last stopped, before any request can see them.
+const recovered = recoverStagedFiles((sha) => sqlite.prepare('SELECT 1 FROM receipt_files WHERE sha256 = ? LIMIT 1').get(sha) !== undefined);
+if (recovered.strays.length) console.warn(`${recovered.strays.length} receipt file(s) are not referenced by any receipt and were left in place (they are not backed up): ${recovered.strays.slice(0, 20).join(', ')}${recovered.strays.length > 20 ? ', …' : ''}`);
+
+// Receipts still waiting to be read when the server last stopped.
+resumeReceiptReads(sqlite);
+
+stopSandboxesOnSignals();
 
 export { app, db };

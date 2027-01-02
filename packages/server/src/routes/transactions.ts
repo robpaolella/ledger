@@ -9,6 +9,7 @@ import { findOrCreateMerchant } from '../db/merchants.js';
 import { resolveReview, openReviewAssignees, syncReviewNotification, ensureUncategorizedReviews } from '../services/reviews.js';
 import { checkBudgetExceededForMonths } from '../services/budgetAlerts.js';
 import { recordCategoryFeedback } from '../services/feedback.js';
+import { chargeAccountChanged } from '../services/receiptMatch.js';
 import { validateSplits, saveSplits, resolveLegMerchantId } from '../services/splits.js';
 import { isValidYmd, likeEscape, clampInt } from '../utils/validate.js';
 import { pairNewCredits, forgetCopiedCategory, reconcileRefundLinks, releaseRefundsOfPurchases, refundFilterSql, refundTags, refundQuestionIds } from '../services/refundPairing.js';
@@ -707,6 +708,8 @@ router.put('/:id', requirePermission('transactions.edit'), (req: Request, res: R
         .where(eq(transactions.id, id))
         .run();
     }
+
+    if (accountId !== undefined && accountId !== existing[0].account_id) chargeAccountChanged(sqlite, id);
 
     return reconcileRefundLinks(sqlite, [id]);
     })();
