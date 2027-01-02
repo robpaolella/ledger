@@ -7,7 +7,7 @@ import { receiptChangedQuietly } from './receiptMatch.js';
 import { openReceiptFile, type ReceiptKind } from './receiptStorage.js';
 import { Sandbox } from './receiptSandbox.js';
 import { failClosedTender } from './receiptPaymentGuard.js';
-import { FEE_LINE_RE, feeBalance, feeRowOf, isFeeLine, isSubtotalRow, parseReceiptText, paymentFigures, storeRowOf, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
+import { FEE_LINE_RE, feeBalance, feeRowOf, isFeeLine, isSubtotalRow, parseReceiptText, isHeaderRow, paymentFigures, storeRowOf, type ParsedItem, type ParsedReceipt } from './receiptParser.js';
 import { applyFields, hasTypedItems, replaceItems, type FieldValues, type FieldSource } from './receipts.js';
 import { categorizeItems, readWithVision, verifiedVision } from './receiptAi.js';
 
@@ -208,7 +208,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // merely contains its words or amount, or one above the real subtotal, is never it.
     const below: { at: string; scan: number; row: ParsedItem }[] = [];
     // Item rows printed without a readable price above the subtotal row (not a total or tax row): the only rows that can say a reread line is a real purchase whose price the built-in reader missed.
-    // The row the parser took for the store name is receipt metadata, not an item, whatever a reread calls it.
+    // The row the parser took for the store name, and rows of store details, are receipt metadata, not items, whatever a reread calls them.
     const storeRow = storeRowOf(texts.join('\n'));
     let storeRowSeen = false;
     const isStoreRow = (line: string): boolean => {
@@ -221,7 +221,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       if (!pastSubtotal) {
         pastSubtotal = isSubtotalRow(line);
         const key = nameKey(line);
-        if (!pastSubtotal && !/\d[.,]\d{2}\b/.test(line) && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key) && !isStoreRow(line)) unpricedItems.push({ scan: i, words: key.split(' ') });
+        if (!pastSubtotal && !/\d[.,]\d{2}\b/.test(line) && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key) && !isStoreRow(line) && !isHeaderRow(line)) unpricedItems.push({ scan: i, words: key.split(' ') });
         return;
       }
       const row = feeRowOf(line);
@@ -276,20 +276,23 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
         exact.set(it, row ? { ...it, description: row.description, afterSubtotal: true } : null);
       }
       const itemRows = unpricedItems.filter((r) => r.scan === index);
+      // A reread line that repeats a line the picture already priced is that line's, not a claim on an unpriced row.
+      const repeats = new Set(recovered.filter((it) => scans[index].items.some((p) => nameKey(p.description) === nameKey(it.description) && near(p, it))));
       const open = recovered.filter((it) => !exact.has(it) && printed.some((p) => near(p, it)));
+      const claimants = recovered.filter((it) => !exact.has(it) && !repeats.has(it));
       const wordsOf = (it: ParsedItem) => nameKey(it.description).split(' ');
       const generic = new Set(['FEE', 'FEES', 'CHARGE', 'CHARGES', 'SURCHARGE', 'SURCHARGES']);
-      const itemHits = new Map(open.map((it) => [it, itemRows.filter((r) => r.words.every((w) => wordsOf(it).includes(w)))]));
+      const itemHits = new Map(claimants.map((it) => [it, itemRows.filter((r) => r.words.every((w) => wordsOf(it).includes(w)))]));
       const feeHits = new Map(open.map((it) => [it, isFeeLine(it.description) ? printed.filter((p) => near(p, it) && !p.used && p.recognised && p.name.split(' ').some((w) => !generic.has(w) && wordsOf(it).includes(w))) : []]));
       const sole = <R,>(hits: Map<ParsedItem, R[]>, it: ParsedItem): R | null => {
         const [row] = hits.get(it) ?? [];
-        return hits.get(it)?.length === 1 && open.filter((o) => hits.get(o)?.includes(row)).length === 1 ? row : null;
+        return hits.get(it)?.length === 1 && claimants.filter((o) => hits.get(o)?.includes(row)).length === 1 ? row : null;
       };
       // Lines whose words are exactly a printed item row's keep that row against longer lines that only extend it. Each printed row serves one line: extra identical lines are dropped, and lines at different
       // prices for fewer rows are ambiguous and all left out.
       const rowsNamed = (it: ParsedItem) => itemRows.filter((r) => r.words.join(' ') === nameKey(it.description));
-      const kept = new Set<ParsedItem>();
-      for (const group of Object.values(recovered.filter((it) => !exact.has(it) && rowsNamed(it).length).reduce<Record<string, ParsedItem[]>>((acc, it) => { (acc[nameKey(it.description)] ??= []).push(it); return acc; }, {}))) {
+      const kept = new Set<ParsedItem>(repeats);
+      for (const group of Object.values(recovered.filter((it) => !exact.has(it) && !repeats.has(it) && rowsNamed(it).length).reduce<Record<string, ParsedItem[]>>((acc, it) => { (acc[nameKey(it.description)] ??= []).push(it); return acc; }, {}))) {
         const rows = rowsNamed(group[0]).length;
         if (group.length <= rows || group.every((it) => Math.abs(it.amount - group[0].amount) <= 0.005 && it.taxed === group[0].taxed)) group.slice(0, rows).forEach((it) => kept.add(it));
       }

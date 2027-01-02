@@ -95,6 +95,11 @@ function datesIn(line: string): string[] {
   return out;
 }
 
+/** A row of store details, not an item: a date, a street address, a phone number or a greeting. */
+export const isHeaderRow = (line: string): boolean => datesIn(line).length > 0
+  || /\b(welcome|thank|receipt|invoice|www\.|\.com|store\s*#)|\b(tel|phone)\b\W*[\d(]/i.test(line)
+  || /^\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|hwy)\b/i.test(line);
+
 function storeRow(lines: string[]): string | null {
   for (const line of lines.slice(0, 8)) {
     const letters = (line.match(/[A-Za-z]/g) ?? []).length;
