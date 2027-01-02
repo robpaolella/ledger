@@ -813,6 +813,24 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(heading.readError).toMatch(/may be missing/);
   });
 
+  it('takes no store heading as purchase evidence even when the reread line is exactly the heading', async () => {
+    const r = await readAs(7010, lines('SERVICE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['SERVICE MART', 4])]);
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it.each([[[4, 5]], [[5, 4]]] as [number[]][])('leaves two reread lines of one printed name at different prices out, whichever comes first: %j', async (order) => {
+    const r = await readAs(order[0] === 4 ? 7300 : 7340, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'DELIVERY FEE 5.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ...order.map((a): [string, number] => ['EGGS', a]))]);
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
+  it('gives each of two identically named printed item rows its own reread line', async () => {
+    const r = await readAs(7380, lines('FEE MART', 'MILK 20.00', 'EGGS', 'EGGS', 'SUBTOTAL 28.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 30.00', 'VISA ****4242 30.00'), [() => items(['MILK', 20], ['EGGS', 4], ['EGGS', 4])]);
+    expect(amounts(r)).toEqual([20, 4, 4]);
+    expect(r.readError).toBeNull();
+  });
+
   it('saves a reread purchase that extends the first printed row, even when that row has no price and comes before every priced one', async () => {
     const r = await readAs(7020, lines('FEE MART', 'EGGS', 'MILK 20.00', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['CHOCOLATE EGGS', 4])]);
     expect(withPosition(r)).toEqual([[20, false], [4, false]]);
@@ -842,6 +860,14 @@ describe('the four reader repros: a printed fee survives the model, picture orde
       [() => items(), () => ({ status: 200, content: JSON.stringify({ total: 30, items: order.map((description) => ({ description, amount: 4 })) }) })]);
     expect(withPosition(r)).toEqual([[20, false], [4, true], [4, true]]);
     expect(named(r).map(([d]) => d).sort()).toEqual(['DELIVERY FEE', 'MILK', 'SERVICE FEE']);
+    expect(r.readError).toBeNull();
+  });
+
+  it('keeps two printed surcharges when the model rewords both with the same trailing word', async () => {
+    const r = await readAs(7420, [lines('FEE MART', 'MILK 20.00', 'SUBTOTAL 20.00'), lines('SERVICE SURCHARGE 4.00', 'DELIVERY SURCHARGE 4.00', 'TAX 2.00')],
+      [() => items(), () => ({ status: 200, content: JSON.stringify({ total: 30, items: [{ description: 'SERVICE SURCHARGE APPLIED', amount: 4 }, { description: 'DELIVERY SURCHARGE APPLIED', amount: 4 }] }) })]);
+    expect(withPosition(r)).toEqual([[20, false], [4, true], [4, true]]);
+    expect(named(r).map(([d]) => d).sort()).toEqual(['DELIVERY SURCHARGE', 'MILK', 'SERVICE SURCHARGE']);
     expect(r.readError).toBeNull();
   });
 

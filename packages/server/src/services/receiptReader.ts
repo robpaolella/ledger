@@ -114,6 +114,8 @@ function overlapLength(previous: string[], page: string[]): number {
   return 0;
 }
 /** A fee name compared without case, spacing or punctuation. */
+/** Rows that print the store's details, never a purchase. */
+const RECEIPT_HEADER_RE = /\b(welcome|thank|receipt|invoice|tel|phone|www\.|\.com|store\s*#)\b|^\d+\s+\w+\s+(st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|hwy)\b/i;
 const nameKey = (description: string): string => description.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 /** A fee on a picture after the subtotal's is printed below the subtotal. */
 const markLateFees = (items: ParsedItem[]): ParsedItem[] => items.map((it) => (it.amount > 0 && isFeeLine(it.description) ? { ...it, afterSubtotal: true } : it));
@@ -208,13 +210,13 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // merely contains its words or amount, or one above the real subtotal, is never it.
     const below: { at: string; scan: number; row: ParsedItem }[] = [];
     // Item rows printed without a readable price above the subtotal row (not a total or tax row): the only rows that can say a reread line is a real purchase whose price the built-in reader missed.
-    const unpricedItems: { scan: number; words: string[]; used: boolean }[] = [];
+    const unpricedItems: { scan: number; words: string[] }[] = [];
     let pastSubtotal = false;
     scans.forEach((scan, i) => scan.text.split('\n').forEach((line, k) => {
       if (!pastSubtotal) {
         pastSubtotal = isSubtotalRow(line);
         const key = nameKey(line);
-        if (!pastSubtotal && !/\d[.,]\d{2}\b/.test(line) && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key)) unpricedItems.push({ scan: i, words: key.split(' '), used: false });
+        if (!pastSubtotal && !/\d[.,]\d{2}\b/.test(line) && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key) && key !== nameKey(parsed.storeName ?? '') && !RECEIPT_HEADER_RE.test(line)) unpricedItems.push({ scan: i, words: key.split(' ') });
         return;
       }
       const row = feeRowOf(line);
@@ -271,21 +273,27 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       const itemRows = unpricedItems.filter((r) => r.scan === index);
       const open = recovered.filter((it) => !exact.has(it) && printed.some((p) => near(p, it)));
       const wordsOf = (it: ParsedItem) => nameKey(it.description).split(' ');
-      const generic = new Set(['FEE', 'FEES', 'CHARGE', 'CHARGES']);
+      const generic = new Set(['FEE', 'FEES', 'CHARGE', 'CHARGES', 'SURCHARGE', 'SURCHARGES']);
       const itemHits = new Map(open.map((it) => [it, itemRows.filter((r) => r.words.every((w) => wordsOf(it).includes(w)))]));
       const feeHits = new Map(open.map((it) => [it, isFeeLine(it.description) ? printed.filter((p) => near(p, it) && !p.used && p.recognised && p.name.split(' ').some((w) => !generic.has(w) && wordsOf(it).includes(w))) : []]));
       const sole = <R,>(hits: Map<ParsedItem, R[]>, it: ParsedItem): R | null => {
         const [row] = hits.get(it) ?? [];
         return hits.get(it)?.length === 1 && open.filter((o) => hits.get(o)?.includes(row)).length === 1 ? row : null;
       };
-      // A line whose words are exactly a printed item row's keeps that row against longer lines that only extend it.
-      const same = (it: ParsedItem) => itemRows.find((r) => r.words.join(' ') === nameKey(it.description));
+      // Lines whose words are exactly a printed item row's keep that row against longer lines that only extend it. Each printed row serves one line: extra identical lines are dropped, and lines at different
+      // prices for fewer rows are ambiguous and all left out.
+      const rowsNamed = (it: ParsedItem) => itemRows.filter((r) => r.words.join(' ') === nameKey(it.description));
+      const kept = new Set<ParsedItem>();
+      for (const group of Object.values(open.filter((it) => rowsNamed(it).length).reduce<Record<string, ParsedItem[]>>((acc, it) => { (acc[nameKey(it.description)] ??= []).push(it); return acc; }, {}))) {
+        const rows = rowsNamed(group[0]).length;
+        if (group.length <= rows || group.every((it) => Math.abs(it.amount - group[0].amount) <= 0.005)) group.slice(0, rows).forEach((it) => kept.add(it));
+      }
       recovered = recovered.flatMap((it) => {
         if (exact.has(it)) return exact.get(it) ? [exact.get(it) as ParsedItem] : [];
         if (!open.includes(it)) return [it];
-        const own = same(it);
-        if (own && !own.used) { own.used = true; return [it]; }
-        if (!own && sole(itemHits, it) && !itemRows.some((r) => sole(itemHits, it) === r && r.used)) return [it];
+        const own = rowsNamed(it).length > 0;
+        if (own && kept.has(it)) return [it];
+        if (!own && sole(itemHits, it)) return [it];
         const fee = own ? null : sole(feeHits, it);
         if (fee) { fee.used = true; return [{ ...it, description: fee.description, afterSubtotal: true }]; }
         modelFeesLeftOut = true;
