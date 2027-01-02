@@ -99,11 +99,8 @@ export function reasonChip(r: Pick<ReceiptSummary, 'stage' | 'reason' | 'state'>
   }
 }
 
-export const receiptTitle = (r: { storeName: string | null; pages?: number; files?: unknown[] }): string => {
-  if (r.storeName) return r.storeName;
-  const n = r.pages ?? r.files?.length ?? 1;
-  return n > 1 ? 'Unreadable photos' : 'Unreadable photo';
-};
+// The approved design names a receipt without a store "Unreadable photo" whatever its page count.
+export const receiptTitle = (r: { storeName: string | null }): string => r.storeName || 'Unreadable photo';
 
 export const RECEIPTS_CHANGED = 'receipts-changed';
 export const notifyReceiptsChanged = (): void => { window.dispatchEvent(new Event(RECEIPTS_CHANGED)); };

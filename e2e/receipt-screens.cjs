@@ -213,9 +213,9 @@ async function main() {
     assert.equal(context.pages().length, tabs, 'Download PDF opens no tab');
     assert.equal(page.url(), receiptUrl, 'Download PDF leaves the receipt page in place');
 
-    // ── Two photos of one receipt that hold nothing to read (plain paper). The approved unreadable page
-    // (design/457-receipts) says "2 photos · added <time>" under its title and "2 photos, one receipt"
-    // beside the page strip.
+    // ── Two photos of one receipt that hold nothing to read (plain paper). The approved inbox row and page
+    // (design/457-receipts) call it "Unreadable photo", and the page says "2 photos · added <time>" under
+    // its title and "2 photos, one receipt" beside the page strip.
     const blankId = await page.evaluate(async () => {
       const paper = (shade) => new Promise((done) => {
         const c = Object.assign(document.createElement('canvas'), { width: 420, height: 640 });
@@ -237,9 +237,14 @@ async function main() {
       await page.waitForTimeout(500);
     }
     assert.deepEqual([blank.files.length, blank.reason, blank.storeName], [2, 'unreadable', null], 'two blank photos make one unreadable receipt');
+    // The sample's own unreadable receipt was typed above, so this is the only one in the inbox.
+    await page.goto(`${url}/receipts`);
+    await page.getByRole('link', { name: 'Unreadable photo, Couldn’t read this photo', exact: true }).waitFor();
     await page.goto(`${url}/receipts/${blankId}`);
     await page.getByText('Couldn’t read this photo').first().waitFor();
     await sizes(async () => {
+      assert.ok(await page.getByText('Unreadable photo', { exact: true }).count() > 0, 'the page is titled Unreadable photo');
+      assert.equal(await page.getByText('Unreadable photos').count(), 0, 'no plural title');
       await page.getByText(/^2 photos · added [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s[AP]M$/).waitFor();
       const label = await page.getByText('2 photos, one receipt', { exact: true }).boundingBox();
       const strip = await page.getByRole('button', { name: 'Page 2', exact: true }).boundingBox();
