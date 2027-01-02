@@ -96,7 +96,8 @@ function datesIn(line: string): string[] {
 }
 
 /** A row of store details, not an item, by what it prints rather than a word it contains: a date, a web address, a store or document number, a phone number or a street address. */
-export const isHeaderRow = (line: string): boolean => datesIn(line).length > 0
+export const isHeaderRow = (raw: string): boolean => headerShape(raw.trim());
+const headerShape = (line: string): boolean => datesIn(line).length > 0
   || /\b(www\.|\.com)/i.test(line)
   || /^(store|invoice|receipt|order|transaction|trans|ticket|check|register|reg|terminal)\b\W*(no\b|number\b|#)?\W*[\w-]*\d[\w-]*\W*(\(?(copy|duplicate|reprint|original)\)?\W*)?$/i.test(line)
   || /\b(tel|phone)\b\W*\(?\d|\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b/i.test(line)

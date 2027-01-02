@@ -861,6 +861,12 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(r.readError).toMatch(/may be missing/);
   });
 
+  it('takes an indented numbered invoice row as store details too', async () => {
+    const r = await readAs(7876, lines('SERVICE MART #42', '    INVOICE NO. 4907 (COPY)', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(['MILK', 20], ['INVOICE NO. 4907 (COPY)', 4])]);
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
   it('gives an exact line one of two identically named printed rows and lets a longer line take the other', async () => {
     const r = await readAs(8100, lines('FEE MART', 'MILK 20.00', 'APPLE', 'APPLE', 'SUBTOTAL 29.00', 'TAX 2.00', 'TOTAL 31.00', 'VISA ****4242 31.00'), [() => items(['MILK', 20], ['APPLE', 4], ['ORGANIC APPLE', 5])]);
     expect(named(r).map(([d]) => d)).toEqual(['MILK', 'APPLE', 'ORGANIC APPLE']);
