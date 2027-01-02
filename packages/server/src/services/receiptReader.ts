@@ -207,14 +207,17 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     // The rows printed below the subtotal row the parser itself found (a priced one), as (picture, row) places. The owner of a confirmed fee is the first such row that reads as exactly that fee; a row that
     // merely contains its words or amount, or one above the real subtotal, is never it.
     const below: { at: string; scan: number; row: ParsedItem }[] = [];
-    // Item rows printed without a readable price, above the subtotal row: the only rows that can say a reread line is a real purchase whose price the built-in reader missed.
-    const unpricedItems: { scan: number; words: string[] }[] = [];
+    // Item rows printed without a readable price, after the first priced item and above the subtotal row (so never a heading or a total): the only rows that can say a reread line is a real purchase whose price
+    // the built-in reader missed.
+    const unpricedItems: { scan: number; words: string[]; used: boolean }[] = [];
     let pastSubtotal = false;
+    let pricedItem = false;
     scans.forEach((scan, i) => scan.text.split('\n').forEach((line, k) => {
       if (!pastSubtotal) {
         pastSubtotal = isSubtotalRow(line);
         const key = nameKey(line);
-        if (!pastSubtotal && key && /[A-Z]/.test(key) && !/\d[.,]\d{2}\b/.test(line)) unpricedItems.push({ scan: i, words: key.split(' ') });
+        if (/\d[.,]\d{2}\b/.test(line)) pricedItem = true;
+        else if (!pastSubtotal && pricedItem && /[A-Z]/.test(key) && !/\b(TOTAL|TAX)\b/.test(key)) unpricedItems.push({ scan: i, words: key.split(' '), used: false });
         return;
       }
       const row = feeRowOf(line);
@@ -229,7 +232,7 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
     }
     // Fee-named rows a picture prints below its subtotal that no confirmed fee accounts for. A model reread of that picture offering the same row (same name and price) is never a purchase: the printed row
     // places it below the subtotal. A row the parser does not recognise as a fee is left out; a recognised one goes through the shared balance check as a fee. Each printed row accepts one reread line as its fee; further copies of it are never purchases.
-    const printedFeesLeftOut = below.filter((b) => !claimed.has(b.at) && FEE_LINE_RE.test(b.row.description)).map((b) => ({ scan: b.scan, name: nameKey(b.row.description), amount: b.row.amount, recognised: isFeeLine(b.row.description) }));
+    const printedFeesLeftOut = below.filter((b) => !claimed.has(b.at) && FEE_LINE_RE.test(b.row.description)).map((b) => ({ scan: b.scan, description: b.row.description, name: nameKey(b.row.description), amount: b.row.amount, recognised: isFeeLine(b.row.description) }));
     const paidFigures = paymentFigures(texts.join('\n').split('\n'), parsed);
     // Fail closed: a card payment that shows any hint of another payment goes to Needs you, with its card amount kept as the suggestion.
     parsed.tender = failClosedTender(parsed.tender, texts.join('\n'));
@@ -255,24 +258,27 @@ export async function readReceipt(sqlite: Database.Database, receiptId: number, 
       let recovered = withoutOverlap(ai.items ?? [], scans[index].overlap);
       // A reread line that is a fee row this picture prints below its subtotal is matched to that row (name without punctuation, and price), wherever the subtotal falls on the picture.
       const printed = printedFeesLeftOut.filter((p) => p.scan === index).map((p) => ({ ...p, used: false }));
-      // A reread line priced like a fee row this picture prints below its subtotal is a real purchase only when exactly one unpriced item row above the subtotal shares its words (BAG FEE, EGGS for CHOCOLATE
-      // EGGS). Otherwise it is that fee row under another name if exactly one unused row has its price, and goes to the balance check as that row's fee; any tie is left out and flagged.
+      // A printed fee row below the subtotal is paired with at most one reread line, exact names first so the outcome never depends on the model's order. A reread line priced like such a row that no exact name
+      // claims is a purchase only when it matches one printed unpriced item row above the subtotal that no other line has claimed (BAG FEE, EGGS for CHOCOLATE EGGS); otherwise, if it reads as a fee and exactly one
+      // printed row of that price is left, it is that row under another name. Anything else is left out and flagged, and a paired line keeps the printed row's words.
+      const near = (p: { amount: number }, it: ParsedItem) => it.amount > 0 && Math.abs(p.amount - it.amount) <= 0.005;
+      const exact = new Map<ParsedItem, ParsedItem | null>();
+      for (const it of recovered) {
+        const named = printed.filter((p) => near(p, it) && p.name === nameKey(it.description));
+        if (!named.length) continue;
+        const row = named.find((p) => p.recognised && !p.used);
+        if (row) row.used = true; else modelFeesLeftOut = true;
+        exact.set(it, row ? { ...it, description: row.description, afterSubtotal: true } : null);
+      }
       const itemRows = unpricedItems.filter((r) => r.scan === index);
       recovered = recovered.flatMap((it) => {
-        const priced = it.amount > 0 ? printed.filter((p) => Math.abs(p.amount - it.amount) <= 0.005) : [];
-        if (!priced.length) return [it];
-        const key = nameKey(it.description);
-        const words = key.split(' ');
-        const named = priced.filter((p) => p.name === key);
-        if (!named.length) {
-          const evidence = itemRows.filter((r) => r.words.every((w) => words.includes(w)) || words.every((w) => r.words.includes(w)));
-          if (evidence.length === 1) return [it];
-        }
-        // A recognised printed row takes the first unused occurrence and is offered once to the balance check as a fee; an unrecognised row, a copy beyond the printed count, and a reworded line that
-        // could be any of several rows are never purchases.
-        const pool = named.length ? named.filter((p) => !p.used) : priced.filter((p) => !p.used);
-        const row = named.length || pool.length === 1 ? pool.find((p) => p.recognised) : undefined;
-        if (row) { row.used = true; return [{ ...it, afterSubtotal: true }]; }
+        if (exact.has(it)) return exact.get(it) ? [exact.get(it) as ParsedItem] : [];
+        if (!printed.some((p) => near(p, it))) return [it];
+        const words = nameKey(it.description).split(' ');
+        const item = itemRows.filter((r) => !r.used && (r.words.every((w) => words.includes(w)) || words.every((w) => r.words.includes(w))));
+        if (item.length === 1) { item[0].used = true; return [it]; }
+        const left = printed.filter((p) => near(p, it) && !p.used);
+        if (isFeeLine(it.description) && left.length === 1 && left[0].recognised) { left[0].used = true; return [{ ...it, description: left[0].description, afterSubtotal: true }]; }
         modelFeesLeftOut = true;
         return [];
       });
