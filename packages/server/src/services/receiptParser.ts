@@ -30,7 +30,7 @@ export interface ParsedReceipt {
   tip: number | null;
   /** The amount on the card tender line, which differs from the total when several payments were used. */
   cardCharge: number | null;
-  /** The card took only part of the bill: a cash, gift or store-credit payment is printed beside it, or several cards paid. */
+  /** The card took only part of the bill: a cash, gift or store-credit payment is printed beside it (several cards are a split tender, not this). */
   partialCard: boolean;
   cardLastFour: string | null;
   /** VISA, MASTERCARD, AMEX or DISCOVER, as printed on a card line; a hint only, since it can be misread. */

@@ -758,6 +758,16 @@ describe('the four reader repros: a printed fee survives the model, picture orde
     expect(r.readError).toMatch(/may be missing/);
   });
 
+  it.each([
+    ['lists the fee twice', [['MILK', 20], ['SERVICE FEE', 4], ['SERVICE FEE', 4]]],
+    ['spells the fee with a hyphen', [['MILK', 20], ['SERVICE-FEE', 4]]],
+  ] as [string, [string, number][]][])('saves no unsupported printed fee as the missing purchase when the model %s', async (label, rows) => {
+    const r = await readAs(3740 + label.length * 20, lines('FEE MART', 'MILK 20.00', 'EGGS', 'SUBTOTAL 24.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'VISA ****4242 26.00'), [() => items(...rows)]);
+    expect(r.asked).toBe(1);
+    expect(amounts(r)).toEqual([20]);
+    expect(r.readError).toMatch(/may be missing/);
+  });
+
   it('leaves a fee out and warns when a card payment disagrees with GRAND TOTAL, though an item name contains cash', async () => {
     const r = await readAs(3720, lines('FEE MART', 'PAPER CASH ENVELOPES 20.00', 'SUBTOTAL 20.00', 'SERVICE FEE 4.00', 'TAX 2.00', 'TOTAL 26.00', 'GRAND TOTAL 29.00', 'VISA ****4242 26.00'));
     expect(amounts(r)).toEqual([20]);
